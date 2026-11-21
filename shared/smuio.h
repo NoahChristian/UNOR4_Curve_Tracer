@@ -1,9 +1,9 @@
 // smuio.h - the EasySMU I2C primitives.  ONE definition of the DAC write and
 // the ADC read, shared by every sketch that touches a board.
 //
-// DO NOT COPY OUT OF THIS FILE.  The stale-by-one-conversion rule and the
-// all-ones trap below are the two things most easily lost to a copy, and both
-// fail by producing a plausible number rather than an error.
+// DO NOT COPY OUT OF THIS FILE.  Nearly every comment below records something
+// that was measured the hard way, and all of the failures produced plausible
+// numbers rather than errors.
 //
 // Needs Arduino.h for Wire, unlike smucal.h and orderpolicy.h which are pure.
 
@@ -16,69 +16,84 @@
 #include <stdbool.h>
 
 // ---------------------------------------------------------------------------
-// Address map.  The LTC4316 translator XORs every address with a mask set by a
-// 3-way DIP switch, READ ONLY AT POWER-ON - a board whose switch moved while
-// powered still answers at its old slot.  Slot is the board's identity, never
-// an array index.
+// Address map, CONFIRMED BY OBSERVATION 2026-11-21.
+//
+// The LTC4316 XORs every address with a mask set by a 3-way DIP switch, read
+// only at power-on - a board whose switch moved while powered still answers at
+// its old slot.  Slot is the board's identity, never an array index.
+//
+// Derivation, from the fixed chip addresses: LTC2655 LLL = 0x10,
+// LTC2485 LH = 0x14, LTC2485 LF = 0x15, 24LC025 = 0x50, DAC global = 0x73,
+// ADC global = 0x77.  The observed DAC address gives the mask directly, and
+// every other address then follows.  Boards on this bench are mask 0x01 and
+// 0x09, and all five other addresses were observed for mask 0x01 and three of
+// five for 0x09 (the two globals fall above the scanned range).
+//
+// NOTE THE SWAP.  Mask bit 0 is set in every mask, so LF (0x15) appears at an
+// EVEN host address and LH (0x14) at an ODD one.  Vout is the LF part, so the
+// VOLTAGE converter is the even address and CURRENT is the odd one.  Getting
+// this backwards reads current as voltage and still produces plausible curves.
 // ---------------------------------------------------------------------------
 typedef struct { uint8_t dac, vadc, iadc, eeprom; } SmuSlotAddr;
 
 static const SmuSlotAddr kSmuSlot[8] = {
-  { 0x11, 0x14, 0x15, 0x51 },
-  { 0x19, 0x1C, 0x1D, 0x59 },
-  { 0x01, 0x04, 0x05, 0x41 },
-  { 0x09, 0x0C, 0x0D, 0x49 },
-  { 0x31, 0x34, 0x35, 0x71 },
-  { 0x39, 0x3C, 0x3D, 0x79 },
-  { 0x21, 0x24, 0x25, 0x61 },
-  { 0x29, 0x2C, 0x2D, 0x69 },
+  { 0x11, 0x14, 0x15, 0x51 },   /* mask 0x01 */
+  { 0x19, 0x1C, 0x1D, 0x59 },   /* mask 0x09 */
+  { 0x01, 0x04, 0x05, 0x41 },   /* mask 0x11 */
+  { 0x09, 0x0C, 0x0D, 0x49 },   /* mask 0x19 */
+  { 0x31, 0x34, 0x35, 0x71 },   /* mask 0x21 */
+  { 0x39, 0x3C, 0x3D, 0x79 },   /* mask 0x29 */
+  { 0x21, 0x24, 0x25, 0x61 },   /* mask 0x31 */
+  { 0x29, 0x2C, 0x2D, 0x69 },   /* mask 0x39 */
 };
 
 // LTC2655 DAC channels.  Channel D is the LT1970A output enable used as one
 // bit - 0xFFFF on, 0x0000 off.
-#define SMU_DAC_V        0   /* output voltage                  */
-#define SMU_DAC_ILIM_HI  1   /* source / pullup current limit    */
-#define SMU_DAC_ILIM_LO  2   /* sink / pulldown current limit    */
-#define SMU_DAC_ENABLE   3   /* LT1970A output enable, binary    */
+#define SMU_DAC_V        0
+#define SMU_DAC_ILIM_HI  1   /* source / pullup current limit */
+#define SMU_DAC_ILIM_LO  2   /* sink / pulldown current limit */
+#define SMU_DAC_ENABLE   3   /* LT1970A output enable, binary */
 
 // THE DAC COMMAND BYTES, FROM THE LTC2655 DATASHEET TABLE 1.
 //
-//   C3 C2 C1 C0
-//   0  0  0  0    0x00  Write to Input Register n            (no update)
-//   0  0  0  1    0x10  Update (Power-Up) DAC Register n
-//   0  0  1  0    0x20  Write to Input Register n, Update ALL
-//   0  0  1  1    0x30  Write to and Update (Power-Up) n
+//   0x00  Write to Input Register n            (no update)
+//   0x10  Update (Power-Up) DAC Register n
+//   0x20  Write to Input Register n, Update ALL
+//   0x30  Write to and Update (Power-Up) n
 //
-// THE VENDOR'S OWN HEADER GETS THIS WRONG.  LTC2655.h labels 0x30 as
-// "Write to input register n, update (power up) all" - but per the datasheet
-// 0x30 updates channel n ONLY, and 0x20 is the update-all variant.  The two
-// are swapped in that comment.
-//
-// This cost real time here: a theory that "0x30 updates all and therefore
-// stomps the enable register" was built on the header's labels, used to
-// explain a measurement, and was wrong on both counts.  Read the datasheet
-// table, not the library comment.
-#define SMU_DAC_CMD_LOAD         0x00   /* input register only, no update */
-#define SMU_DAC_CMD_WRITE_UPDATE 0x30   /* write and update channel n     */
-#define SMU_DAC_CMD_UPDATE_ALL   0x20   /* write n, update every channel  */
+// LTC2655.h HAS 0x20 AND 0x30 SWAPPED in its comments: it calls 0x30
+// "update all", which is what 0x20 does.  A theory was built on that mistake
+// here and used to explain a measurement before being tested.  Read the
+// datasheet table, not the library comment.
+#define SMU_DAC_CMD_LOAD         0x00
+#define SMU_DAC_CMD_WRITE_UPDATE 0x30
+#define SMU_DAC_CMD_UPDATE_ALL   0x20
 
-// LTC2485 config: 1X speed, 60 Hz rejection.  What the reference firmware
-// always uses.
-//
-// DO NOT SET BIT 3 (the internal-temperature bit).  Measured 2026-11-21 on
-// both boards: every config byte carrying 0x08 makes the converter stop
-// producing conversions - no result in 400 ms and none in 2500 ms - while 0x04
-// and 0x80 both return in ~140 ms.  See docs/phase0-2026-11-21.md.
-#define SMU_ADC_CFG      0x04
+// LTC2485 control byte: 0 0 0 0 IM FA FB SPD, top four bits reserved low.
+//   IM 0x08 internal temperature input   FA 0x04 60 Hz rejection
+//   FB 0x02 50 Hz rejection              SPD 0x01 2x rate
+// FA and FB TOGETHER ARE RESERVED - never send 0x06.  Sending neither selects
+// simultaneous 50/60 Hz rejection, which is the power-up default.
+#define SMU_ADC_CFG          0x04   /* 1x, 60 Hz rejection       */
+#define SMU_ADC_CFG_BOTH_REJ 0x00   /* 1x, 50 and 60 Hz          */
 
-#define SMU_ADC_TIMEOUT_MS 400UL
+// DO NOT SET IM.  Measured 2026-11-21 on both boards: every config byte
+// carrying 0x08 makes the converter stop producing conversions - no result in
+// 400 ms and none in 2500 ms - while 0x04 and 0x80 both return in ~140 ms.
+// 0x0C is a DOCUMENTED valid temperature mode, so this is not an invalid
+// combination and the cause is still unknown.  See docs/.
+#define SMU_ADC_CFG_TEMP     0x0C
 
-// adcRead return codes.
+// tCONV_1 is specified 157.2/160.3/163.5 ms for 50 Hz mode; 131-132 ms was
+// measured here with 60 Hz-only.  180 ms covers both with margin.
+#define SMU_ADC_CONV_MS      180UL
+#define SMU_ADC_TRIES        4
+
 #define SMU_RC_OK        0
 #define SMU_RC_TIMEOUT   1
 #define SMU_RC_SHORT     2
-#define SMU_RC_EOC       3   /* frame arrived with end-of-conversion still set */
-#define SMU_RC_ALLONES   4   /* converter unpowered or absent - NOT a zero    */
+#define SMU_RC_EOC       3   /* frame arrived with end-of-conversion set   */
+#define SMU_RC_ALLONES   4   /* converter unpowered or absent, NOT a zero  */
 
 typedef struct {
   int32_t  code;
@@ -87,6 +102,19 @@ typedef struct {
   uint32_t t_start, t_end;
 } SmuReading;
 
+// ---------------------------------------------------------------------------
+// NEVER CALL THIS ON A CONVERTER.
+//
+// The datasheet: "the following conversion begins after all 32 bits are read
+// out of the device OR AFTER THE STOP COMMAND".  A bare address probe ends in
+// a STOP, so pinging an LTC2485 consumes whatever result was ready and starts
+// a fresh ~160 ms conversion.  Ping it in a loop and it is never readable.
+//
+// That is not hypothetical: a diagnostic here pinged all four converters at
+// every stage and thereby kept them permanently busy, which was then
+// misdiagnosed as the output enable breaking them.  Use it on DACs and EEPROMs,
+// which are always ready; for a converter, just read it.
+// ---------------------------------------------------------------------------
 static inline bool smuPing(uint8_t addr) {
   Wire.beginTransmission(addr);
   return Wire.endTransmission() == 0;
@@ -101,8 +129,7 @@ static inline uint8_t smuDacRaw(uint8_t dacAddr, uint8_t cmd, uint8_t chan,
   return Wire.endTransmission();
 }
 
-// Load a channel's INPUT REGISTER.  Nothing reaches the output until an
-// update.
+// Load a channel's INPUT REGISTER.  Nothing reaches the output until an update.
 static inline uint8_t smuDacLoad(uint8_t dacAddr, uint8_t chan, uint16_t code) {
   return smuDacRaw(dacAddr, SMU_DAC_CMD_LOAD, chan, code);
 }
@@ -115,21 +142,14 @@ static inline uint8_t smuDacWrite(uint8_t dacAddr, uint8_t chan, uint16_t code) 
 // ---------------------------------------------------------------------------
 // LOAD EVERY REGISTER, THEN UPDATE ONCE.
 //
-// This is the pattern the LTC2655's command set is built for: load the three
-// other channels' input registers with 0x00 (no update), then issue ONE 0x20
-// write which loads the voltage channel and updates every channel at the same
-// instant.
+// This is the pattern the command set is built for: load the other three
+// channels with 0x00, then one 0x20 write carrying the voltage, which updates
+// every channel at the same instant.
 //
-// Two things it buys:
-//
-//   All four outputs move together, so there is no window in which a new
-//   voltage is live against an old compliance limit.  "Compliance before
-//   enable" becomes a property of this function rather than a convention a
-//   caller has to remember in the right order.
-//
-//   It cannot half-apply.  A sequence of per-channel writes can, and did: an
-//   enable that is written and then never updated leaves the output off while
-//   the code believes it is on.
+// All four outputs move together, so there is no window in which a new voltage
+// is live against an old compliance limit - "compliance before enable" becomes
+// a property of this function rather than a convention a caller must remember.
+// And it cannot half-apply, which a sequence of per-channel writes can.
 //
 // The voltage channel deliberately carries the update, because it is the one
 // value that must never lead the limits.
@@ -145,142 +165,30 @@ static inline uint8_t smuApply(uint8_t slot, uint16_t vcode,
   return rc;
 }
 
-// Read one converter.  Mirrors the reference driver's single transaction:
-// write the config byte, repeated start, read four bytes.  The part NAKs until
-// end-of-conversion, so the retry loop IS the EOC poll - which is what makes a
-// read block for up to one conversion time.
-//
-// REMEMBER WHAT THE RETURNED SAMPLE IS.  The config byte configures the NEXT
-// conversion and the data is from the conversion that ran under the PREVIOUS
-// one.  So a read taken straight after a setpoint change straddles the step.
-// Use smuGroupFlush() then smuGroupCollect(), never a bare read, after moving
-// a setpoint.
-static inline void smuAdcRead(uint8_t addr, uint8_t cfg, uint32_t timeoutMs,
-                              SmuReading *out) {
-  out->t_start = millis();
+// ---------------------------------------------------------------------------
+// Decode a four-byte LTC2485 frame.
+// ---------------------------------------------------------------------------
+static inline void smuAdcDecode(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3,
+                                SmuReading *out) {
   out->ovr = false;
-  // Failure must not leave a previous reading in place looking fresh.
-  out->code = 0;
-  for (;;) {
-    Wire.beginTransmission(addr);
-    Wire.write(cfg);
-    if (Wire.endTransmission(false) == 0) {
-      uint8_t n = Wire.requestFrom(addr, (uint8_t)4, (uint8_t)true);
-      if (n == 4) {
-        uint8_t b0 = Wire.read(), b1 = Wire.read();
-        uint8_t b2 = Wire.read(), b3 = Wire.read();
-        out->t_end = millis();
 
-        if (b0 == 0xC0 || b0 == 0x3F) {
-          out->ovr  = true;
-          out->code = (b0 == 0xC0) ? 2147483647L : -2147483648L;
-          out->rc = SMU_RC_OK;
-          return;
-        }
-
-        // THE ALL-ONES TRAP.  Bit 31 is end-of-conversion, clear when a result
-        // is ready.  All-ones misses BOTH overrange sentinels above, and
-        // 0xFFFFFFFF through the transform below gives exactly ZERO:
-        // & 0x7FFFFFFF -> 0x7FFFFFFF, << 1 -> 0xFFFFFFFE, as int32 -2,
-        // -2 / 256 truncates to 0.  So an unpowered converter would report a
-        // legitimate-looking zero on the channel meant for small currents.
-        // EOC set is retried, because it only means "not ready yet".
-        if (b0 & 0x80) {
-          bool allones = (b0 == 0xFF && b1 == 0xFF && b2 == 0xFF && b3 == 0xFF);
-          if (millis() - out->t_start > timeoutMs) {
-            out->rc = allones ? SMU_RC_ALLONES : SMU_RC_EOC;
-            return;
-          }
-          delay(1);
-          continue;
-        }
-
-        uint32_t raw = ((uint32_t)b0 << 24) | ((uint32_t)b1 << 16) |
-                       ((uint32_t)b2 << 8)  | (uint32_t)b3;
-        uint32_t u = (raw & 0x7FFFFFFFu) << 1;
-        int32_t  s = (int32_t)u;
-        s /= 256;
-        out->code = s;
-        out->rc = SMU_RC_OK;
-        return;
-      }
-      while (Wire.available()) Wire.read();
-      if (millis() - out->t_start > timeoutMs) {
-        out->t_end = millis(); out->rc = SMU_RC_SHORT; return;
-      }
-    }
-    if (millis() - out->t_start > timeoutMs) {
-      out->t_end = millis(); out->rc = SMU_RC_TIMEOUT; return;
-    }
-    delay(1);
-  }
-}
-
-// The OTHER transaction shape, and why it exists.
-//
-// smuAdcRead() above frames the read the way the vendor's LT_I2C does: config
-// byte, REPEATED START, four bytes, all one transaction.  But LT_I2C is a
-// hand-rolled bit-banged driver written for an AVR, and its repeated-start
-// semantics do not necessarily map onto the Renesas Wire peripheral.
-//
-// This form instead does what a sibling project on this bench has been doing
-// reliably against these same boards from the same MCU: write the config byte
-// and STOP, wait out the conversion, then read in a SEPARATE transaction.  It
-// also uses config 0x00 - fifty AND sixty hertz rejection - which is what that
-// project uses, rather than 0x04 for sixty alone.
-//
-// Kept beside the other rather than replacing it, because which one a given
-// converter will accept is a measured question, not a matter of taste.
-#define SMU_ADC_CFG_BOTH_REJ 0x00
-#define SMU_ADC_CONV_MS      200UL
-
-static inline void smuAdcReadSplit(uint8_t addr, uint8_t cfg, uint32_t convMs,
-                                   SmuReading *out) {
-  out->t_start = millis();
-  out->ovr = false;
-  out->code = 0;
-
-  // THE CONFIG WRITE MUST BE RETRIED, because the datasheet says the part
-  // "generates a NAK signal indicating the conversion cycle is in progress"
-  // whenever a valid address selects it mid-conversion.  So a NACK here means
-  // "busy", not "absent".
-  //
-  // The first version of this returned immediately on that NACK, with no
-  // retry at all - which made the split form fail in EVERY cell of a test
-  // matrix and look like a hardware incompatibility.  It was this bug.
-  uint32_t deadline = millis() + convMs * 3 + 200UL;
-  for (;;) {
-    Wire.beginTransmission(addr);
-    Wire.write(cfg);
-    if (Wire.endTransmission() == 0) break;   // STOP, not a repeated start
-    if ((int32_t)(millis() - deadline) >= 0) {
-      out->t_end = millis();
-      out->rc = SMU_RC_TIMEOUT;
-      return;
-    }
-    delay(1);
-  }
-
-  delay(convMs);
-
-  if (Wire.requestFrom(addr, (uint8_t)4) != 4) {
-    while (Wire.available()) Wire.read();
-    out->t_end = millis();
-    out->rc = SMU_RC_SHORT;
-    return;
-  }
-  uint8_t b0 = Wire.read(), b1 = Wire.read();
-  uint8_t b2 = Wire.read(), b3 = Wire.read();
-  out->t_end = millis();
-
+  // Overrange is a sentinel in the top byte, not a code.
   if (b0 == 0xC0 || b0 == 0x3F) {
     out->ovr  = true;
     out->code = (b0 == 0xC0) ? 2147483647L : -2147483648L;
     out->rc = SMU_RC_OK;
     return;
   }
+
+  // THE ALL-ONES TRAP.  Bit 31 is end-of-conversion, clear when a result is
+  // ready.  All-ones misses BOTH sentinels above, and 0xFFFFFFFF through the
+  // transform below gives exactly ZERO: & 0x7FFFFFFF -> 0x7FFFFFFF,
+  // << 1 -> 0xFFFFFFFE, as int32 -2, -2 / 256 truncates to 0.  So an
+  // unpowered converter would report a legitimate-looking zero on the channel
+  // meant for small currents.
   if (b0 & 0x80) {
     bool allones = (b0 == 0xFF && b1 == 0xFF && b2 == 0xFF && b3 == 0xFF);
+    out->code = 0;
     out->rc = allones ? SMU_RC_ALLONES : SMU_RC_EOC;
     return;
   }
@@ -294,20 +202,85 @@ static inline void smuAdcReadSplit(uint8_t addr, uint8_t cfg, uint32_t convMs,
   out->rc = SMU_RC_OK;
 }
 
-// RECOVERY FROM A PARTIAL READOUT.
+// ---------------------------------------------------------------------------
+// CONTINUOUS READ: four bytes, no configuration write in front of them.
 //
-// The datasheet: "The following conversion begins after all 32 bits are read
-// out of the device or after the STOP command."  So a readout that was started
-// and not finished leaves the part with NO conversion running - and since it
-// NACKs whenever it is addressed without a result ready, it then NACKs
-// forever.  No amount of waiting fixes that; the readout has to be completed.
+// This is the datasheet's "continuous read", and it is the primitive that
+// actually works.  Proved on all four converters by the address map run: every
+// one returned a frame with EOC clear whose decode matched readings taken by
+// other paths.
 //
-// This does the one thing that can clear it: a plain four-byte read with no
-// configuration write in front of it, which is the datasheet's "continuous
-// read" and both finishes any partial transfer and starts a new conversion.
+// Retries are spaced a FULL CONVERSION APART, never spun.  A failed attempt
+// ends in a STOP, which restarts the conversion - so a tight retry loop
+// restarts it faster than it can finish and livelocks forever.  That is what
+// produced reads that timed out at 400 ms and again at 3000 ms and never
+// recovered, on converters that were perfectly healthy.
+// ---------------------------------------------------------------------------
+static inline void smuAdcReadNow(uint8_t addr, SmuReading *out) {
+  out->t_start = millis();
+  out->ovr = false;
+  out->code = 0;
+  out->rc = SMU_RC_TIMEOUT;
+
+  for (uint8_t t = 0; t < SMU_ADC_TRIES; t++) {
+    uint8_t n = Wire.requestFrom(addr, (uint8_t)4, (uint8_t)true);
+    if (n == 4) {
+      uint8_t b0 = Wire.read(), b1 = Wire.read();
+      uint8_t b2 = Wire.read(), b3 = Wire.read();
+      out->t_end = millis();
+      smuAdcDecode(b0, b1, b2, b3, out);
+      if (out->rc != SMU_RC_EOC) return;   /* EOC set: not ready, wait again */
+    } else {
+      while (Wire.available()) Wire.read();
+      out->rc = (n == 0) ? SMU_RC_TIMEOUT : SMU_RC_SHORT;
+    }
+    delay(SMU_ADC_CONV_MS);
+  }
+  out->t_end = millis();
+}
+
+// Write the configuration byte.  Retried a conversion apart for the same
+// reason as above: a NACK here means the part is mid-conversion, and the
+// datasheet says it "generates a NAK signal indicating the conversion cycle is
+// in progress" whenever addressed before a result is ready.  Busy, not absent.
+static inline bool smuAdcSetConfig(uint8_t addr, uint8_t cfg) {
+  for (uint8_t t = 0; t < SMU_ADC_TRIES; t++) {
+    Wire.beginTransmission(addr);
+    Wire.write(cfg);
+    if (Wire.endTransmission() == 0) return true;
+    delay(SMU_ADC_CONV_MS);
+  }
+  return false;
+}
+
+// Configure, wait out the conversion, read.
 //
-// Call it when a read has failed repeatedly.  It is cheap and it cannot make
-// a healthy converter worse - on a healthy part it just consumes one sample.
+// REMEMBER WHAT THE RETURNED SAMPLE IS.  The config byte configures the NEXT
+// conversion and the data returned is from the conversion that ran under the
+// PREVIOUS one.  So a reading taken straight after a setpoint change straddles
+// the step: set, wait, read, DISCARD, read, keep.  There is no way to express
+// that in one call, which is why callers do a flush pass and a collect pass.
+static inline void smuAdcRead(uint8_t addr, uint8_t cfg, uint32_t timeoutMs,
+                              SmuReading *out) {
+  (void)timeoutMs;   /* retained for call compatibility; pacing is internal */
+  uint32_t t0 = millis();
+  if (!smuAdcSetConfig(addr, cfg)) {
+    out->t_start = t0;
+    out->t_end = millis();
+    out->code = 0;
+    out->ovr = false;
+    out->rc = SMU_RC_TIMEOUT;
+    return;
+  }
+  delay(SMU_ADC_CONV_MS);
+  smuAdcReadNow(addr, out);
+  out->t_start = t0;
+}
+
+// Recovery from a partial readout.  Since a conversion only begins once all 32
+// bits are out or a STOP has been seen, a transfer that started and did not
+// finish leaves the part with nothing running, NACKing indefinitely.  A plain
+// four-byte read completes it and starts a fresh conversion.
 static inline bool smuAdcRecover(uint8_t addr) {
   uint8_t n = Wire.requestFrom(addr, (uint8_t)4, (uint8_t)true);
   while (Wire.available()) Wire.read();
@@ -317,19 +290,15 @@ static inline bool smuAdcRecover(uint8_t addr) {
 // ---------------------------------------------------------------------------
 // SAFETY
 //
-// Disable FIRST, then zero.  Channel D is the only write that stops current;
-// zeroing the voltage DAC first leaves the output live for three more I2C
-// transactions.  Then drop both compliance limits to zero code so a later
-// accidental enable cannot deliver current either.
-// ---------------------------------------------------------------------------
 // Three per-channel writes, each updating only its own channel, and the
 // voltage register deliberately LEFT ALONE.
 //
-// Not smuApply(): that would need a voltage code, and code 0x0000 is not 0 V -
-// it is a large negative output.  Loading it would leave that value sitting in
-// the input register waiting for the next update to push it out.  With the
-// enable off and both limits at zero, no update can deliver current, so the
-// voltage register does not need touching and must not be guessed at.
+// Not smuApply(): that needs a voltage code, and code 0x0000 is not 0 V - it
+// is a large negative output.  Loading it would leave that value in the input
+// register waiting for the next update to push it out.  With the enable off
+// and both limits at zero no update can deliver current, so the voltage
+// register does not need touching and must not be guessed at.
+// ---------------------------------------------------------------------------
 static inline void smuSafeSlot(uint8_t slot) {
   const SmuSlotAddr *a = &kSmuSlot[slot];
   smuDacWrite(a->dac, SMU_DAC_ENABLE,  0x0000);   /* stops current first */

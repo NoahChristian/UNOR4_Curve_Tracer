@@ -1,0 +1,10 @@
+# capture - bring-up with corrected continuous-read path, UNEDITED. 2026-11-21. Survey clean; current converters stall once outputs are enabled.
+# CurveTracer bring-up - 2N2222 common emitter
+# UNCALIBRATED: both EEPROMs are blank, reference typicals in use
+# declared: base=slot1 collector=slot0
+# ilim_c_ma=20.0 vce_max=8.0 worst_mw=160
+# SAFE: pre-run
+survey disabled base_v=0.62002 base_ua=58.731 coll_v=0.00368 coll_ua=77.483
+# READFAIL rc=0,3,0,3 ovr=0000  rc: 1=timeout 2=short 3=eoc 4=all-ones
+# SAFE: role guard refused
+# CAPTURE: no output for 30 s before '# done'

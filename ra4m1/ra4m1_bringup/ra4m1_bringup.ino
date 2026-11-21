@@ -1,28 +1,13 @@
-// CurveTracer bring-up.  RA4M1.  The first sketch that writes a DAC.
+// CurveTracer bring-up.  RA4M1.  Writes DACs; drives a real DUT.
 //
-// DUT: 2N2222, common emitter, emitter to ground, one channel on the base and
-// one on the collector, no series base resistor.
+// DUT: 2N2222, common emitter, emitter to ground, no series base resistor.
 //
-// ---------------------------------------------------------------------------
-// SLOT ROLES ARE DECLARED, NOT DISCOVERED.
-//
-// Which card sits on which node is a static bench fact: the DIP switch is set
-// by hand and the leads are wired by hand.  So it is configuration, set once
-// here, and NOT something the firmware rediscovers on every run.  The real
-// sequencer takes the same information as a per-sweep role binding.
-//
-// What IS here is a one-shot guard, not a discovery phase.  It costs two
-// readings, and it refuses to sweep if the declaration contradicts the
-// hardware - naming the setting that would be right.  A guard is cheap; a
-// discovery mechanism would become architecture.
-//
-// Evidence so far (first run, 2026-11-21): with slot 1 commanded to 1.0 V and
-// slot 0 held at 0.200 V, slot 1 read 0.80832 V - 192 mV below its command,
-// which over the 10 ohm shunt is 19.2 mA, essentially the 20 mA compliance.
-// Clamping near 0.8 V while sourcing its full compliance is what a
-// forward-biased base-emitter junction does, so slot 1 is probably the base.
-// PROBABLY.  The guard below settles it rather than this comment.
-// ---------------------------------------------------------------------------
+// SLOT ROLES ARE DECLARED, NOT DISCOVERED.  Which card sits on which node is a
+// static bench fact - the DIP switch is set by hand and the leads are wired by
+// hand - so it is configuration, set once here.  Confirmed by measurement
+// 2026-11-21: with both channels disabled, slot 1 read 0.620 V (a
+// forward-biased base-emitter junction) and slot 0 read 0.0037 V (a collector
+// saturated by the base drive leaking through slot 1's disabled pull).
 #define SLOT_BASE       1
 #define SLOT_COLLECTOR  0
 
@@ -30,34 +15,31 @@
 #include <smucal.h>
 #include <orderpolicy.h>
 
-// Compliance.  The 2N2222 is not the fragile part - it tolerates hundreds of
-// mA and the only real constraint is dissipation, so worst case here is
-// Vce x Ilimit = 8 V x 20 mA = 160 mW against a ~500 mW rating.  The fault
-// ceilings are therefore set ABOVE the compliance: they exist to catch a
-// limiter that is not holding, not to second-guess the transistor.
+// Compliance.  A 2N2222 tolerates hundreds of mA; dissipation is the only real
+// constraint, and Vce x Ilimit stays at or under 160 mW against ~500 mW.  The
+// fault ceilings sit ABOVE the compliance on purpose: they catch a limiter
+// that is not holding, not a transistor misbehaving.
 #define ILIM_COLLECTOR_A   0.020f
 #define ILIM_BASE_A        0.002f
-#define ILIM_IDENT_A       0.002f    /* during the guard, both channels */
+#define ILIM_IDENT_A       0.002f
 
 #define IC_FAULT_A         0.025f
 #define IB_FAULT_A         0.0015f
 
-#define VBE_OFF_A          0.000f    /* hold the base AT ground, not just low */
-#define V_IDENT_A          1.000f    /* the guard's probe voltage */
+#define VBE_OFF_A          0.000f    /* holds the base AT ground */
+#define V_IDENT_A          1.000f
 #define VCE_READBACK_A     1.0f
 
-// The stepped Vbe sweep.  Its output IS a Gummel plot - Ic and Ib against
-// Vbe at fixed Vce - which is the standard name for the measurement; the
-// stepping is just how this instrument gets there.
+// A stepped Vbe sweep.  Its output is a Gummel plot - Ic and Ib against Vbe at
+// fixed Vce - which is the standard name for the measurement; the stepping is
+// just how this instrument gets there.
 //
-// Why force Vbe rather than command Ib: driving the base channel into
-// compliance would give a commanded base current, but the compliance floor is
-// about 1 mA and beta x 1 mA demands 100-300 mA of collector current, more
-// than any limit the EasySMU can set, so the device would saturate across the
-// whole sweep.  Forcing Vbe lets the junction set Ib, which lands in the
-// microamps, and the current channel resolves 6.5 nA.  Ib is MEASURED at every
-// point, so each curve carries the base current actually delivered rather than
-// one assumed from a setting.
+// Vbe is FORCED and Ib is MEASURED, rather than commanding Ib through
+// compliance.  The compliance floor is about 1 mA, and beta x 1 mA demands
+// 100-300 mA of collector current - more than any limit the EasySMU can set,
+// so a compliance-driven base would saturate the device across the whole
+// sweep.  Letting the junction set Ib puts it in the microamps, which the
+// current channel resolves to 6.5 nA.
 static const float kVbe[] = {
   0.200f, 0.300f, 0.400f, 0.450f, 0.500f, 0.520f, 0.540f, 0.555f,
   0.570f, 0.585f, 0.600f, 0.610f, 0.620f, 0.630f, 0.640f, 0.650f,
@@ -68,10 +50,6 @@ static const float kVbe[] = {
 #define VCE_N      17
 #define VCE_MAX_A  8.0f
 
-// Base currents to aim the family's curves at, resolved against the measured
-// sweep rather than guessed.  Choosing them from data is what keeps this to
-// one flash: a guessed Vbe landing outside the useful range would cost
-// another build, upload and run.
 static const float kIbTarget[] = { 1.0e-6f, 3.0e-6f, 10.0e-6f, 30.0e-6f };
 #define FAMILY_N (sizeof(kIbTarget) / sizeof(kIbTarget[0]))
 
@@ -84,48 +62,26 @@ static float  gVbe[VBE_N];
 static float  gIb[VBE_N];
 static uint8_t gN = 0;
 
+// Live commanded state, so a setpoint change can re-apply the whole register
+// set atomically instead of poking one channel.
+typedef struct { uint16_t v, hi, lo; bool en; } SlotState;
+static SlotState gSt[2];
+
 static void emitSafe(const char *why) {
   smuSafeAll();
   gArmed = false;
+  gSt[0].en = gSt[1].en = false;
   Serial.print(F("# SAFE: "));
   Serial.println(why);
 }
 
-// Flush pass then collect pass, so the voltage and current windows overlap.
-// The current reading requires that: it is cross-coupled to voltage through
-// i_meas_rout, so the pair must come from one settled moment.
-// A FAILED READ MUST SAY WHY, AT THE POINT OF FAILURE.
-//
-// An earlier version returned a bare bool and the caller printed "could not
-// read both channels", which is undiagnosable - it does not even say which
-// channel or which of the four reads.  Reporting here means every caller gets
-// it for free and none of them can forget.
-static bool readPair(uint8_t slot, float *v, float *a) {
-  const SmuSlotAddr *s = &kSmuSlot[slot];
-  SmuReading fv, fi, cv, ci;
-  smuAdcRead(s->vadc, SMU_ADC_CFG, SMU_ADC_TIMEOUT_MS, &fv);
-  smuAdcRead(s->iadc, SMU_ADC_CFG, SMU_ADC_TIMEOUT_MS, &fi);
-  smuAdcRead(s->vadc, SMU_ADC_CFG, SMU_ADC_TIMEOUT_MS, &cv);
-  smuAdcRead(s->iadc, SMU_ADC_CFG, SMU_ADC_TIMEOUT_MS, &ci);
-  if (cv.rc != SMU_RC_OK || ci.rc != SMU_RC_OK || cv.ovr || ci.ovr) {
-    *v = 0.0f; *a = 0.0f;
-    Serial.print(F("# READFAIL slot")); Serial.print(slot);
-    Serial.print(F(" flush_v_rc=")); Serial.print(fv.rc);
-    Serial.print(F(" flush_i_rc=")); Serial.print(fi.rc);
-    Serial.print(F(" v_rc=")); Serial.print(cv.rc);
-    Serial.print(F(" i_rc=")); Serial.print(ci.rc);
-    Serial.print(F(" v_ovr=")); Serial.print(cv.ovr ? 1 : 0);
-    Serial.print(F(" i_ovr=")); Serial.print(ci.ovr ? 1 : 0);
-    Serial.print(F(" v_code=")); Serial.print(cv.code);
-    Serial.print(F(" i_code=")); Serial.print(ci.code);
-    Serial.print(F(" v_dt=")); Serial.print(cv.t_end - cv.t_start);
-    Serial.print(F(" i_dt=")); Serial.println(ci.t_end - ci.t_start);
-    Serial.println(F("#   rc: 0=ok 1=timeout 2=short 3=eoc-still-set"
-                     " 4=all-ones(unpowered)"));
+static bool applySlot(uint8_t slot) {
+  const SlotState *s = &gSt[slot];
+  if (smuApply(slot, s->v, s->hi, s->lo, s->en) != 0) {
+    Serial.print(F("# REFUSED: DAC write failed on slot"));
+    Serial.println(slot);
     return false;
   }
-  *v = smuVoltsFromCode(&gCal, cv.code);
-  *a = smuAmpsFromCode(&gCal, ci.code, cv.code);
   return true;
 }
 
@@ -136,27 +92,77 @@ static bool setVolts(uint8_t slot, float volts) {
     Serial.println(F(" V is outside the DAC code range"));
     return false;
   }
-  if (smuDacWrite(kSmuSlot[slot].dac, SMU_DAC_V, (uint16_t)code) != 0) {
-    Serial.println(F("# REFUSED: DAC write failed"));
-    return false;
-  }
-  return true;
+  gSt[slot].v = (uint16_t)code;
+  return applySlot(slot);
 }
 
-static bool setCompliance(uint8_t slot, float amps) {
-  int32_t hi = smuCodeFromAmpsHi(&gCal, amps);
-  int32_t lo = smuCodeFromAmpsLo(&gCal, SMU_I_LIMIT_MIN_A);   /* sink: minimum */
-  if (!smuCodeInRange(hi) || !smuCodeInRange(lo)) {
-    Serial.println(F("# REFUSED: compliance code out of range"));
+static bool armSlot(uint8_t slot, float volts, float ilimA) {
+  int32_t v  = smuCodeFromVolts(&gCal, volts);
+  int32_t hi = smuCodeFromAmpsHi(&gCal, ilimA);
+  int32_t lo = smuCodeFromAmpsLo(&gCal, SMU_I_LIMIT_MIN_A);
+  if (!smuCodeInRange(v) || !smuCodeInRange(hi) || !smuCodeInRange(lo)) {
+    Serial.println(F("# REFUSED: a code is out of range"));
     return false;
   }
-  if (smuDacWrite(kSmuSlot[slot].dac, SMU_DAC_ILIM_HI, (uint16_t)hi) != 0) return false;
-  if (smuDacWrite(kSmuSlot[slot].dac, SMU_DAC_ILIM_LO, (uint16_t)lo) != 0) return false;
-  return true;
+  gSt[slot].v = (uint16_t)v;
+  gSt[slot].hi = (uint16_t)hi;
+  gSt[slot].lo = (uint16_t)lo;
+  gSt[slot].en = true;
+  gArmed = true;
+  return applySlot(slot);
 }
 
-static bool enableSlot(uint8_t slot) {
-  return smuDacWrite(kSmuSlot[slot].dac, SMU_DAC_ENABLE, 0xFFFF) == 0;
+// THE GROUP READ.  One discard pass across every converter, then one collect
+// pass, with a single conversion wait between them.
+//
+// Both halves are necessary and for different reasons.  The discard pass
+// exists because the data a converter returns is from the conversion that ran
+// under the PREVIOUS configuration, so a reading taken straight after a
+// setpoint change straddles the step.  Reading every converter before waiting
+// is what makes their conversions run in PARALLEL, so a group costs one
+// conversion rather than one per converter.
+//
+// Continuous reads throughout - no configuration byte.  The config is set once
+// at startup and never changes, and a config write would only add a NACK to
+// retry around.
+static bool readGroup(float *vb, float *ib, float *vc, float *ic) {
+  SmuReading d;
+  smuAdcReadNow(kSmuSlot[SLOT_BASE].vadc,      &d);
+  smuAdcReadNow(kSmuSlot[SLOT_BASE].iadc,      &d);
+  smuAdcReadNow(kSmuSlot[SLOT_COLLECTOR].vadc, &d);
+  smuAdcReadNow(kSmuSlot[SLOT_COLLECTOR].iadc, &d);
+
+  delay(SMU_ADC_CONV_MS);
+
+  SmuReading bv, bi, cv, ci;
+  smuAdcReadNow(kSmuSlot[SLOT_BASE].vadc,      &bv);
+  smuAdcReadNow(kSmuSlot[SLOT_BASE].iadc,      &bi);
+  smuAdcReadNow(kSmuSlot[SLOT_COLLECTOR].vadc, &cv);
+  smuAdcReadNow(kSmuSlot[SLOT_COLLECTOR].iadc, &ci);
+
+  if (bv.rc || bi.rc || cv.rc || ci.rc || bv.ovr || bi.ovr || cv.ovr || ci.ovr) {
+    Serial.print(F("# READFAIL rc=")); Serial.print(bv.rc);
+    Serial.print(','); Serial.print(bi.rc);
+    Serial.print(','); Serial.print(cv.rc);
+    Serial.print(','); Serial.print(ci.rc);
+    Serial.print(F(" ovr=")); Serial.print(bv.ovr ? 1 : 0);
+    Serial.print(bi.ovr ? 1 : 0); Serial.print(cv.ovr ? 1 : 0);
+    Serial.print(ci.ovr ? 1 : 0);
+    Serial.println(F("  rc: 1=timeout 2=short 3=eoc 4=all-ones"));
+    // A partial transfer leaves a converter with no conversion running and it
+    // then NACKs forever.  Clear that before giving up.
+    smuAdcRecover(kSmuSlot[SLOT_BASE].vadc);
+    smuAdcRecover(kSmuSlot[SLOT_BASE].iadc);
+    smuAdcRecover(kSmuSlot[SLOT_COLLECTOR].vadc);
+    smuAdcRecover(kSmuSlot[SLOT_COLLECTOR].iadc);
+    return false;
+  }
+
+  *vb = smuVoltsFromCode(&gCal, bv.code);
+  *ib = smuAmpsFromCode(&gCal, bi.code, bv.code);
+  *vc = smuVoltsFromCode(&gCal, cv.code);
+  *ic = smuAmpsFromCode(&gCal, ci.code, cv.code);
+  return true;
 }
 
 static bool faulted(float ib, float ic) {
@@ -173,129 +179,45 @@ static bool faulted(float ib, float ic) {
   return false;
 }
 
-// ---------------------------------------------------------------------------
-// The guard.  Not a discovery phase: it checks the DECLARATION above and
-// refuses if it is wrong.
-//
-// Both channels enabled and held at 0 V, then the declared COLLECTOR is raised
-// to 1 V while the declared BASE stays at 0 V.  With the base at ground the
-// transistor is off, so a real collector draws almost nothing and sits at its
-// command.  A base in that position instead clamps near 0.7-0.8 V and sources
-// its whole compliance into the junction.  The two outcomes are orders of
-// magnitude apart, so this cannot be ambiguous.
-// ---------------------------------------------------------------------------
-// Which converters are answering, right now.  A ping is one transaction, so
-// this is cheap enough to call at every stage - and it localizes a converter
-// that stops acknowledging to the exact step that did it, instead of leaving
-// a timeout to be theorized about.
-// A ping is too weak a test.  It sends an address and nothing else, and the
-// current converters ACK that happily while refusing the config byte that a
-// real read has to send.  So attempt an actual read at every stage: that is
-// the operation which fails, so it is the operation to watch.
-// Both transaction shapes, both converters, both slots, at every stage.
-//
-// A ping is too weak a test: it sends an address and nothing else, and the
-// current converters ACK that happily while refusing the config byte a real
-// read must send.  So attempt real reads - and attempt them BOTH WAYS, because
-// the vendor's repeated-start form and the proven split form are exactly what
-// is in question.
-static void pingConverters(const char *stage) {
-  for (uint8_t s = 0; s < 2; s++) {
-    SmuReading rv, ri, sv, si;
-    smuAdcRead(kSmuSlot[s].vadc, SMU_ADC_CFG, 250UL, &rv);
-    smuAdcRead(kSmuSlot[s].iadc, SMU_ADC_CFG, 250UL, &ri);
-    smuAdcReadSplit(kSmuSlot[s].vadc, SMU_ADC_CFG_BOTH_REJ, SMU_ADC_CONV_MS, &sv);
-    smuAdcReadSplit(kSmuSlot[s].iadc, SMU_ADC_CFG_BOTH_REJ, SMU_ADC_CONV_MS, &si);
-    Serial.print(F("stage ")); Serial.print(stage);
-    Serial.print(F(" slot")); Serial.print(s);
-    Serial.print(F(" | rstart v_rc=")); Serial.print(rv.rc);
-    Serial.print(F(" i_rc=")); Serial.print(ri.rc);
-    Serial.print(F(" i_code=")); Serial.print(ri.code);
-    Serial.print(F(" | split v_rc=")); Serial.print(sv.rc);
-    Serial.print(F(" i_rc=")); Serial.print(si.rc);
-    Serial.print(F(" i_code=")); Serial.print(si.code);
-    Serial.print(F(" v_code=")); Serial.println(sv.code);
-  }
-}
-
-// A converter that did not answer in the normal window: is it slow, or gone?
-// Yesterday's measurement showed the temperature-mode bit stalls a converter
-// past 2500 ms, so "slow" is a real category here and worth distinguishing.
-static void retryLong(uint8_t slot, bool current) {
-  uint8_t addr = current ? kSmuSlot[slot].iadc : kSmuSlot[slot].vadc;
-  SmuReading r;
-  Serial.print(F("retry slot")); Serial.print(slot);
-  Serial.print(current ? F(" iadc") : F(" vadc"));
-  Serial.print(F(" at 3000 ms: "));
-  smuAdcRead(addr, SMU_ADC_CFG, 3000UL, &r);
-  Serial.print(F("rc=")); Serial.print(r.rc);
-  Serial.print(F(" code=")); Serial.print(r.code);
-  Serial.print(F(" dt=")); Serial.println(r.t_end - r.t_start);
-}
-
+// A guard on the DECLARATION above, not a discovery phase.  Both channels at
+// 0 V, then the declared collector raised to 1 V while the base stays at
+// ground.  With the base grounded the transistor is off, so a real collector
+// draws almost nothing and sits at its command; a base in that position clamps
+// near 0.7-0.8 V and sources its whole compliance into the junction.  Orders
+// of magnitude apart, so it cannot be ambiguous.
 static bool guardRoles(void) {
-  pingConverters("before-anything");
-
-  if (!setCompliance(SLOT_BASE, ILIM_IDENT_A) ||
-      !setCompliance(SLOT_COLLECTOR, ILIM_IDENT_A)) return false;
-  pingConverters("after-compliance");
-
-  if (!setVolts(SLOT_BASE, 0.0f) || !setVolts(SLOT_COLLECTOR, 0.0f)) return false;
-  pingConverters("after-setpoints");
-
-  if (!enableSlot(SLOT_BASE) || !enableSlot(SLOT_COLLECTOR)) {
-    Serial.println(F("# ABORT: an enable write failed"));
-    return false;
-  }
-  gArmed = true;
+  if (!armSlot(SLOT_BASE, 0.0f, ILIM_IDENT_A)) return false;
+  if (!armSlot(SLOT_COLLECTOR, 0.0f, ILIM_IDENT_A)) return false;
   delay(SETTLE_MS);
-  pingConverters("after-enable");
 
   if (!setVolts(SLOT_COLLECTOR, V_IDENT_A)) return false;
   delay(SETTLE_MS);
-  pingConverters("after-vce");
 
-  float vc, ic, vb, ib;
-  if (!readPair(SLOT_COLLECTOR, &vc, &ic) || !readPair(SLOT_BASE, &vb, &ib)) {
-    Serial.println(F("# the guard could not read both channels - localizing"));
-    pingConverters("at-failure");
-    retryLong(SLOT_COLLECTOR, true);
-    retryLong(SLOT_COLLECTOR, false);
-    retryLong(SLOT_BASE, true);
-    retryLong(SLOT_BASE, false);
-    pingConverters("after-retries");
-    return false;
-  }
+  float vb, ib, vc, ic;
+  if (!readGroup(&vb, &ib, &vc, &ic)) return false;
 
-  Serial.print(F("guard declared_coll=slot")); Serial.print(SLOT_COLLECTOR);
-  Serial.print(F(" cmd=")); Serial.print(V_IDENT_A, 3);
+  Serial.print(F("guard base(slot")); Serial.print(SLOT_BASE);
+  Serial.print(F(") v=")); Serial.print(vb, 5);
+  Serial.print(F(" ua=")); Serial.print(ib * 1e6f, 3);
+  Serial.print(F(" | coll(slot")); Serial.print(SLOT_COLLECTOR);
+  Serial.print(F(") cmd=")); Serial.print(V_IDENT_A, 3);
   Serial.print(F(" v=")); Serial.print(vc, 5);
-  Serial.print(F(" ma=")); Serial.print(ic * 1e3f, 4);
-  Serial.print(F(" | declared_base=slot")); Serial.print(SLOT_BASE);
-  Serial.print(F(" v=")); Serial.print(vb, 5);
-  Serial.print(F(" ua=")); Serial.println(ib * 1e6f, 3);
+  Serial.print(F(" ma=")); Serial.println(ic * 1e3f, 4);
 
-  // A collector with the base grounded should be near its command and drawing
-  // far less than a junction would.
   bool looksLikeCollector = (fabsf(vc - V_IDENT_A) < 0.100f) && (ic < 0.0005f);
   bool looksLikeJunction  = (vc < 0.900f) && (ic > 0.0005f);
 
-  if (looksLikeCollector) {
-    Serial.println(F("# guard: declaration holds"));
-    return true;
-  }
+  if (looksLikeCollector) { Serial.println(F("# guard: declaration holds")); return true; }
 
   if (looksLikeJunction) {
     Serial.print(F("# ABORT: slot ")); Serial.print(SLOT_COLLECTOR);
-    Serial.println(F(" behaves as a JUNCTION, not a collector - it clamped"
-                     " below its command while sourcing its compliance."));
+    Serial.println(F(" behaves as a JUNCTION, not a collector."));
     Serial.print(F("#   Set SLOT_BASE ")); Serial.print(SLOT_COLLECTOR);
     Serial.print(F(" and SLOT_COLLECTOR ")); Serial.print(SLOT_BASE);
-    Serial.println(F(", rebuild, and run again."));
+    Serial.println(F(", rebuild, run again."));
   } else {
-    Serial.println(F("# ABORT: the guard matched neither a collector nor a"
-                     " junction. Check the wiring and the emitter ground"
-                     " before sweeping."));
+    Serial.println(F("# ABORT: neither a collector nor a junction. Check the"
+                     " wiring and the emitter ground."));
   }
   return false;
 }
@@ -309,10 +231,7 @@ static bool phaseVbeSweep(void) {
     delay(SETTLE_MS);
 
     float vb, ib, vc, ic;
-    if (!readPair(SLOT_BASE, &vb, &ib) || !readPair(SLOT_COLLECTOR, &vc, &ic)) {
-      emitSafe("a reading failed during the vbe sweep");
-      return false;
-    }
+    if (!readGroup(&vb, &ib, &vc, &ic)) { emitSafe("read failed in the vbe sweep"); return false; }
 
     Serial.print(F("vbe ")); Serial.print(k);
     Serial.print(F(" cmd=")); Serial.print(kVbe[k], 4);
@@ -328,7 +247,7 @@ static bool phaseVbeSweep(void) {
     gIb[gN]  = ib;
     gN++;
 
-    if (faulted(ib, ic)) { emitSafe("fault during the vbe sweep"); return false; }
+    if (faulted(ib, ic)) { emitSafe("fault in the vbe sweep"); return false; }
   }
   return true;
 }
@@ -358,7 +277,7 @@ static bool phaseFamily(void) {
     float anchor0 = NAN;
 
     for (uint8_t v = 0; v < VCE_N; v++) {
-      // Interleaved order: drift becomes a high-frequency residual instead of
+      // Interleaved order: drift becomes a high-frequency residual rather than
       // a slope correlated with the Vce axis, and a run cut short is still a
       // valid coarse sweep of the whole axis.
       uint32_t idx = ctVisitIndex(ORD_INTERLEAVED, VCE_N, v, 0);
@@ -368,10 +287,7 @@ static bool phaseFamily(void) {
       delay(SETTLE_MS);
 
       float vb, ib, vc, ic;
-      if (!readPair(SLOT_BASE, &vb, &ib) || !readPair(SLOT_COLLECTOR, &vc, &ic)) {
-        emitSafe("a reading failed during the family");
-        return false;
-      }
+      if (!readGroup(&vb, &ib, &vc, &ic)) { emitSafe("read failed in the family"); return false; }
 
       Serial.print(F("fam ")); Serial.print(cv);
       Serial.print(F(" vbe_cmd=")); Serial.print(vbe, 4);
@@ -382,16 +298,13 @@ static bool phaseFamily(void) {
       Serial.print(F(" visit=")); Serial.print(v);
       Serial.print(F(" idx=")); Serial.println(idx);
 
-      if (faulted(ib, ic)) { emitSafe("fault during the family"); return false; }
+      if (faulted(ib, ic)) { emitSafe("fault in the family"); return false; }
 
-      // Drift anchor: re-measure a fixed point periodically, so drift is
-      // measured rather than assumed.  Its own row, so it cannot be mistaken
-      // for a sweep point.
       if (v > 0 && (v % ANCHOR_EVERY) == 0) {
         if (!setVolts(SLOT_COLLECTOR, VCE_MAX_A)) { emitSafe("anchor refused"); return false; }
         delay(SETTLE_MS);
-        float av, aa, bv, ba;
-        if (readPair(SLOT_COLLECTOR, &av, &aa) && readPair(SLOT_BASE, &bv, &ba)) {
+        float av, aa, bv2, ba;
+        if (readGroup(&bv2, &ba, &av, &aa)) {
           if (isnan(anchor0)) anchor0 = aa;
           Serial.print(F("anc ")); Serial.print(cv);
           Serial.print(F(" at_visit=")); Serial.print(v);
@@ -408,6 +321,7 @@ static bool phaseFamily(void) {
 
 static void runBringup(void) {
   smuCalDefaults(&gCal);
+  for (uint8_t s = 0; s < 2; s++) { gSt[s].v = 0; gSt[s].hi = 0; gSt[s].lo = 0; gSt[s].en = false; }
 
   Serial.println();
   Serial.println(F("# CurveTracer bring-up - 2N2222 common emitter"));
@@ -415,7 +329,6 @@ static void runBringup(void) {
   Serial.print(F("# declared: base=slot")); Serial.print(SLOT_BASE);
   Serial.print(F(" collector=slot")); Serial.println(SLOT_COLLECTOR);
   Serial.print(F("# ilim_c_ma=")); Serial.print(ILIM_COLLECTOR_A * 1e3f, 1);
-  Serial.print(F(" ilim_b_ma=")); Serial.print(ILIM_BASE_A * 1e3f, 1);
   Serial.print(F(" vce_max=")); Serial.print(VCE_MAX_A, 1);
   Serial.print(F(" worst_mw=")); Serial.println(VCE_MAX_A * ILIM_COLLECTOR_A * 1e3f, 0);
 
@@ -431,27 +344,31 @@ static void runBringup(void) {
     return;
   }
 
-  // With everything disabled both outputs should read the measured ~2.77 V
-  // pull.  That is also the reading that proves the converters are alive
-  // before any output is driven.
-  float v0, a0, v1, a1;
-  if (readPair(SLOT_BASE, &v0, &a0) && readPair(SLOT_COLLECTOR, &v1, &a1)) {
-    Serial.print(F("survey disabled slot")); Serial.print(SLOT_BASE);
-    Serial.print(F("_v=")); Serial.print(v0, 5);
-    Serial.print(F(" slot")); Serial.print(SLOT_COLLECTOR);
-    Serial.print(F("_v=")); Serial.println(v1, 5);
+  // Set each converter's configuration ONCE.  Every read after this is a
+  // continuous read, so there is no config write in the measurement path.
+  for (uint8_t s = 0; s < 2; s++) {
+    if (!smuAdcSetConfig(kSmuSlot[s].vadc, SMU_ADC_CFG) ||
+        !smuAdcSetConfig(kSmuSlot[s].iadc, SMU_ADC_CFG)) {
+      Serial.print(F("# ABORT: could not configure a converter on slot"));
+      Serial.println(s);
+      return;
+    }
+  }
+  delay(SMU_ADC_CONV_MS);
+
+  float vb, ib, vc, ic;
+  if (readGroup(&vb, &ib, &vc, &ic)) {
+    Serial.print(F("survey disabled base_v=")); Serial.print(vb, 5);
+    Serial.print(F(" base_ua=")); Serial.print(ib * 1e6f, 3);
+    Serial.print(F(" coll_v=")); Serial.print(vc, 5);
+    Serial.print(F(" coll_ua=")); Serial.println(ic * 1e6f, 3);
   }
 
   if (!guardRoles()) { emitSafe("role guard refused"); return; }
 
   // Real compliance only after the roles are confirmed.
-  if (!setCompliance(SLOT_BASE, ILIM_BASE_A) ||
-      !setCompliance(SLOT_COLLECTOR, ILIM_COLLECTOR_A)) {
-    emitSafe("compliance write failed");
-    return;
-  }
-  if (!setVolts(SLOT_BASE, VBE_OFF_A))           { emitSafe("base off refused"); return; }
-  if (!setVolts(SLOT_COLLECTOR, VCE_READBACK_A)) { emitSafe("vce refused");      return; }
+  if (!armSlot(SLOT_BASE, VBE_OFF_A, ILIM_BASE_A)) { emitSafe("base arm failed"); return; }
+  if (!armSlot(SLOT_COLLECTOR, VCE_READBACK_A, ILIM_COLLECTOR_A)) { emitSafe("coll arm failed"); return; }
   delay(SETTLE_MS);
 
   if (!phaseVbeSweep()) return;
@@ -465,14 +382,9 @@ void setup(void) {
   Serial.begin(115200);
   uint32_t t0 = millis();
   while (!Serial && (millis() - t0) < 3000) { }
-
   Wire.begin();
   Wire.setClock(100000);
-
-  // Before the first report: if this sketch is reached by a reset while
-  // outputs were live, they must not stay live.
   smuSafeAll();
-
   runBringup();
 }
 
@@ -481,7 +393,5 @@ void loop(void) {
     while (Serial.available()) Serial.read();
     runBringup();
   }
-  // If a run leaves the loop armed, something returned without going through
-  // emitSafe().  Do not wait for a trigger to fix that.
   if (gArmed) emitSafe("loop found outputs still armed");
 }
