@@ -52,15 +52,15 @@ with serial.Serial(PORT, 115200, timeout=2) as sp:
             continue
         last = time.time()
         text = raw.decode("ascii", "replace")
-        if not seen_start and not text.startswith("# CurveTracer probe"):
+        if not seen_start and not text.startswith("# CurveTracer"):
             continue          # still draining; this is not our report
-        if text.startswith("# CurveTracer probe"):
+        if text.startswith("# CurveTracer"):
             seen_start = True
         lines.append(text)
         sys.stdout.write(text)
         sys.stdout.flush()
         # Only a "# done" that follows OUR header ends the capture.
-        if seen_start and text.startswith("# done"):
+        if seen_start and (text.startswith("# done") or text.startswith("# RESULT")):
             break
     else:
         lines.append("# CAPTURE: hit the %.0f s limit\n" % LIMIT_S)

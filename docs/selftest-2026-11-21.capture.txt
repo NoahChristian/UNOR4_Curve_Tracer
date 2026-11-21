@@ -1,0 +1,99 @@
+# capture - raw self-test output, UNEDITED. 2026-11-21. Pure logic, no hardware touched.
+# CurveTracer self-test - pure logic, NO hardware touched
+# uptime_ms=51096
+# ordering: bijection over many n, every policy
+  policy sequential : bijection for all n and seeds
+  ok    policy is a bijection everywhere tested
+  policy reverse : bijection for all n and seeds
+  ok    policy is a bijection everywhere tested
+  policy ends : bijection for all n and seeds
+  ok    policy is a bijection everywhere tested
+  policy interleaved : bijection for all n and seeds
+  ok    policy is a bijection everywhere tested
+  policy random : bijection for all n and seeds
+  ok    policy is a bijection everywhere tested
+  ok    sequential: visit 3 -> 3
+  ok    reverse: visit 0 -> 7
+  ok    ends: visit 0 -> 0
+  ok    ends: visit 1 -> 7
+  ok    ends: visit 2 -> 1
+  ok    interleaved n=8: step0 -> 0
+  ok    interleaved n=8: step1 -> 4
+  ok    interleaved n=8: step2 -> 2
+  ok    interleaved n=8: step3 -> 6
+  ok    interleaved: first 4 of 64 already span half the axis
+# calibration: defaults and self-check
+  ok    defaults are NOT a calibration (cal_key is not the magic)
+  ok    all four consistency relations pass
+  ok    source step ~685.3 uV  got=685.298291501 want=685.300000000
+  ok    measure V resolution ~2.1584 uV  got=2.158353936 want=2.158354000
+  ok    measure I resolution ~6.5387 nA  got=6.538718011 want=6.538718000
+  ok    1/256 vernier step ~2.665 uV  got=2.666530236 want=2.665000000
+  ok    1/2048 vernier step ~334.5 nV  got=334.454995254 want=334.500000000
+  ok    1/2048 step subdivides an ADC LSB at least 4x
+  ok    1/256 step is COARSER than an ADC LSB, so it cannot walk ADC codes
+# calibration: NEGATIVE cases - the relations must reject
+  ok    a 50% wrong source LSB is rejected, by name
+  ok    a 10x wrong current LSB is rejected, by name
+  ok    a zero point 15x off is rejected, by name
+  ok    a 100x wrong compliance LSB is rejected, by name
+  ok    one wrong field reports exactly one failed relation
+  ok    an all-zero record is rejected
+# calibration: transforms
+  ok    code -244826 -> ~2.76518 V (measured)  got=2.765187979 want=2.765180000
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    source round trip within a half step
+  ok    0 V maps to the stored zero code exactly
+  ok    a higher voltage gives a higher code (sign convention holds)
+  ok    30 V is detected as out of code range, not wrapped
+  ok    -25 V is detected as out of code range, not wrapped
+  ok    1 mA and 40 mA compliance codes are both in range
+  ok    more current means a higher compliance code
+  ok    current depends on the voltage code (cross-coupling is live)
+  ok    code pair (-70, -244826) reduces to -2.3495 uA  got=-2.349449460 want=-2.349500000
+# calibration: EEPROM unpack against the AVR layout
+  ok    cal key recovered
+  ok    record reports itself calibrated
+  ok    v_src_offset recovered
+  ok    v_src_lsb recovered bit-exactly
+  ok    i_src_pullup_offset recovered
+  ok    i_src_pullup_lsb recovered
+  ok    i_src_pulldown_offset recovered
+  ok    i_src_pulldown_lsb recovered
+  ok    v_meas_offset recovered
+  ok    v_meas_lsb recovered
+  ok    i_meas_lsb recovered
+  ok    i_meas_rout recovered
+  ok    i_meas_offset recovered
+  ok    tdie_vadc_code recovered
+  ok    tdie_iadc_code recovered
+  ok    the unpacked record passes self-check
+  ok    a 2-byte field shift (ARM padding) fails self-check
+  ok    a blank EEPROM reports no calibration, not a calibration of 0xFFFF
+  ok    the factory region sits at 0x70 = 0x40 + 48
+# constants: ranges that gates will depend on
+  ok    +/-12 V both land inside the DAC's code range
+  codes used for +/-12 V = 35022 of 65536 = 53.4%
+  ok    +/-12 V uses roughly half the DAC range, as derived
+  measure V window = -14.81 .. 21.40 V
+  ok    the measurement window contains the whole +/-12 V output range
+  measure I window = +/-54.9 mA
+  ok    the current window reaches beyond the 40 mA compliance ceiling
+
+# 79 case(s), 0 failure(s)
+# RESULT pass

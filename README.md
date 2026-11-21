@@ -29,20 +29,60 @@ of current resolution, with a 685 µV source step. The measurement path is rough
 ## Repository layout
 
 ```
+shared/smucal.h      THE single definition of cal and every code<->SI transform
+shared/orderpolicy.h ctVisitIndex(); sweep point ordering, pure arithmetic
 ra4m1/ra4m1_probe/   Phase 0 probe. READ ONLY - never writes a DAC.
+ra4m1/ra4m1_selftest/  Pure-logic tests. Touches NO hardware.
 ra4m1/ra4m1_io/      [later] the I/O coprocessor: I2C, cal, link verbs
 esp32/esp32_host/    [later] web host, sequencer, run storage
+tools/capture.py     Triggers a report and captures it
 tools/probe_parse.py Interprets the probe's output; unpacks the cal EEPROM
+tools/reduce_probe.py  Reduces a parsed capture to engineering units
 tools/test_probe_parse.py  38 cases, no hardware required
 docs/                measured results, raw captures kept beside the fits
 ```
 
+`shared/` is compiled into both chips. **Never copy a file out of it** — two
+copies of a transform that must agree is a failure mode already paid for on this
+bench.
+
 ## Build
 
+**`--library shared` is mandatory** on every compile. The sketches include
+`<smucal.h>` and `<orderpolicy.h>`, and arduino-cli copies the sketch to a build
+directory, so a relative include out of the sketch folder does not resolve.
+Without the flag the build fails loudly, which is the right failure.
+
 ```
-arduino-cli compile --fqbn "$(cat FQBN_RA4M1)" --output-dir build/probe ra4m1/ra4m1_probe
-arduino-cli upload  --fqbn "$(cat FQBN_RA4M1)" -p <PORT> ra4m1/ra4m1_probe
+arduino-cli compile --fqbn "$(cat FQBN_RA4M1)" --library shared \
+    --output-dir build/probe ra4m1/ra4m1_probe
+arduino-cli upload  --fqbn "$(cat FQBN_RA4M1)" -p <PORT> \
+    --input-dir build/probe ra4m1/ra4m1_probe
 ```
+
+When a `-D` flag is eventually needed, put every one of them in a **single**
+`compiler.cpp.extra_flags` string: a second `--build-property` with the same key
+silently replaces the first.
+
+## Self-test, no hardware
+
+`ra4m1/ra4m1_selftest` exercises the pure logic of `shared/` on the real chip
+and touches no I2C — the SMU boards can be unplugged. It runs on reset and
+re-runs when sent any byte. There is **no host C compiler on this machine**, so
+this is how the shipping C gets tested; a Python reimplementation would test the
+reimplementation.
+
+```
+arduino-cli compile --fqbn "$(cat FQBN_RA4M1)" --library shared \
+    --output-dir build/selftest ra4m1/ra4m1_selftest
+arduino-cli upload  --fqbn "$(cat FQBN_RA4M1)" -p <PORT> \
+    --input-dir build/selftest ra4m1/ra4m1_selftest
+python tools/capture.py <PORT>
+```
+
+Pass criterion: the last line reads `# RESULT pass`. Currently **79 cases, 0
+failures**, of which 6 are negative cases that exist only to show the
+calibration self-check still rejects a scrambled record.
 
 The probe prints to USB serial at 115200 and stops. To interpret it:
 
