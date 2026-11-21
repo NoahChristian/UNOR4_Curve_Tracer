@@ -62,6 +62,16 @@ ISENSE_GAIN = 3.0         # LT1991 configured gain, V/V
 
 TOL = 0.02                # 2% - a scrambled field misses by far more
 
+# adcRead() return codes.  4 is the one that matters most: an all-ones frame
+# would otherwise transform into code 0 and read as a legitimate zero.
+RC = {
+    0: "ok",
+    1: "timeout - no ACK within the window",
+    2: "short read",
+    3: "end-of-conversion flag still set - frame invalid",
+    4: "ALL-ONES frame - converter unpowered or absent, NOT a zero reading",
+}
+
 
 def parse(text):
     out = {
@@ -254,6 +264,12 @@ def summarize(d):
             bad = [r for r in reads if r["rc"] != 0 or r["ovr"]]
             if bad:
                 lines.append("  PROBLEM: %d read(s) failed or overranged" % len(bad))
+                for r in bad:
+                    why = "overrange sentinel" if r["ovr"] else RC.get(r["rc"], "rc=%d" % r["rc"])
+                    lines.append("    slot %d %s: %s" % (r["slot"], r["ch"], why))
+            if any(r["rc"] == 4 for r in reads):
+                lines.append("  CHECK THE 12 V SUPPLY: an all-ones frame means the"
+                             " converter is not powered.")
 
     for key, reps in sorted(d.get("repeats", {}).items()):
         codes = [r["code"] for r in reps if r["rc"] == 0]

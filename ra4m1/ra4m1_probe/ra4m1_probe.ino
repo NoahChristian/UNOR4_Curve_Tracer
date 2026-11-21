@@ -84,7 +84,8 @@ static bool i2cPing(uint8_t addr) {
 // end-of-conversion, so the retry loop IS the EOC poll - that is what makes a
 // read block for up to one conversion time.
 //
-// Returns 0 on success, 1 on timeout, 2 on a short read.
+// Returns 0 on success, 1 on timeout, 2 on a short read, 3 on a frame whose
+// end-of-conversion flag is still set, 4 on an all-ones frame.
 // On success *code is the signed 24-bit result and *ovr flags an overrange
 // sentinel, which the caller must treat as "no reading" rather than a number.
 static int adcRead(uint8_t addr, uint8_t cfg, int32_t *code, bool *ovr,
@@ -106,6 +107,31 @@ static int adcRead(uint8_t addr, uint8_t cfg, int32_t *code, bool *ovr,
           *ovr  = true;
           *code = (b0 == 0xC0) ? 2147483647L : -2147483648L;
           return 0;
+        }
+
+        // THE ALL-ONES TRAP, and why this check is not redundant.
+        //
+        // Bit 31 of the frame is the LTC2485's end-of-conversion flag, clear
+        // when a result is ready.  The NAK-poll above is supposed to guarantee
+        // that, which is why the reference driver never tests it.  But a
+        // converter whose analog supply is dead, or a bus held high by pull-ups
+        // with nothing driving it, returns all-ones - and all-ones does NOT hit
+        // either overrange sentinel above.  Work 0xFFFFFFFF through the
+        // transform below: & 0x7FFFFFFF gives 0x7FFFFFFF, << 1 gives
+        // 0xFFFFFFFE, which as int32 is -2, and -2 / 256 truncates to ZERO.
+        //
+        // So an unpowered converter reports code 0 - indistinguishable from a
+        // legitimate zero reading, on the channel whose whole purpose is
+        // measuring small currents.  A sibling project on this bench has the
+        // same hazard recorded against a different bit layout, where it
+        // surfaced instead as a believable 39.58 V.
+        //
+        // Checking EOC is free, is what the datasheet bit is for, and turns a
+        // silent false zero into a named failure.  Do not remove it on the
+        // grounds that the poll already covers it.
+        if (b0 & 0x80) {
+          *code = 0;
+          return (b0 == 0xFF && b1 == 0xFF && b2 == 0xFF && b3 == 0xFF) ? 4 : 3;
         }
 
         uint32_t raw = ((uint32_t)b0 << 24) | ((uint32_t)b1 << 16) |
