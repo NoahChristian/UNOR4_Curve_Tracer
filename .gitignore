@@ -1,0 +1,28 @@
+# Kept byte-identical across every branch, deliberately.  Ignore rules are
+# tracked, therefore per-branch, which is how a file ignored on one branch gets
+# committed from another.  If you add a rule here, add it on every branch.
+#
+# `git add -A` is the wrong command in this repository - stage named paths.  An
+# untracked tree surviving a checkout is how unrelated work lands in a commit.
+
+build/
+*.bin
+*.elf
+*.hex
+*.map
+
+# Secrets.  The pre-commit hook refuses these by name as well; this is advice,
+# the hook is the gate.
+arduino_secrets.h
+secrets.h
+api_token.h
+*_private_key.pem
+
+# Bench captures land here before they are curated into docs/.
+captures/
+*.raw.txt
+
+__pycache__/
+*.pyc
+.vscode/
+.DS_Store

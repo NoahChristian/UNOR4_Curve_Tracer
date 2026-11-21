@@ -1,0 +1,111 @@
+# CurveTracer
+
+A web-driven multi-channel source-measure instrument on one Arduino UNO R4 WiFi,
+driving two or more EasySMU (DC2591A) boards over I2C.
+
+Transistor curve families, op-amp open-loop DC gain and PSRR, low-frequency
+noise, and DUT converter linearity — from one measurement engine, slowly, with
+stated limits on what the hardware can honestly claim.
+
+## State
+
+**Phase 0.** The read-only probe sketch and its off-board interpreter exist.
+Nothing writes a DAC yet. No measurement has been taken on this bench, so every
+number in `ARCHITECTURE.md` is from a vendor document, from the reference
+firmware, or derived arithmetic — each labeled.
+
+## Hardware
+
+An EasySMU channel is a ±12 V / 40 mA voltage source with independently
+programmable source and sink current limits, plus two 24-bit converters reading
+its output voltage and current. Up to eight boards stack on one I2C bus via an
+LTC4316 address translator, whose DIP switch is **read only at power-on** — a
+switch moved while powered still answers at its old slot.
+
+Measured against what it costs: about 2.16 µV of voltage resolution and 6.54 nA
+of current resolution, with a 685 µV source step. The measurement path is roughly
+318× finer than the source path, and that asymmetry drives the whole design.
+
+## Repository layout
+
+```
+ra4m1/ra4m1_probe/   Phase 0 probe. READ ONLY - never writes a DAC.
+ra4m1/ra4m1_io/      [later] the I/O coprocessor: I2C, cal, link verbs
+esp32/esp32_host/    [later] web host, sequencer, run storage
+tools/probe_parse.py Interprets the probe's output; unpacks the cal EEPROM
+tools/test_probe_parse.py  38 cases, no hardware required
+docs/                measured results, raw captures kept beside the fits
+```
+
+## Build
+
+```
+arduino-cli compile --fqbn "$(cat FQBN_RA4M1)" --output-dir build/probe ra4m1/ra4m1_probe
+arduino-cli upload  --fqbn "$(cat FQBN_RA4M1)" -p <PORT> ra4m1/ra4m1_probe
+```
+
+The probe prints to USB serial at 115200 and stops. To interpret it:
+
+```
+python tools/probe_parse.py --port <PORT> --json docs/probe-<date>.json
+python tools/probe_parse.py capture.txt
+```
+
+Run the interpreter's own tests from inside `tools/` (it imports its sibling
+module, so the directory matters):
+
+```
+cd tools && python test_probe_parse.py
+```
+
+## What Phase 0 is for
+
+Five questions, each of which either confirms a load-bearing assumption or
+changes the design. None is skippable.
+
+1. **Does either calibration region in the boards' EEPROMs carry the key?** If
+   the factory region is populated, most calibration work disappears — the boards
+   already know their own constants. The probe dumps all 256 bytes raw and
+   `probe_parse.py` unpacks and checks them.
+2. **Does the group read work?** One flush pass across every converter then one
+   collect pass should cost ~310 ms regardless of channel count. If it does not,
+   the fallback is per-channel pairs at ~2.3× the time with ~400 ms of
+   inter-channel skew, and the cross-coupling compensation across channels stops
+   being sound. This is the load-bearing assumption of the sequencer design.
+3. **Where does the voltage ADC tap, relative to the 10 Ω shunt?** The demo
+   manual puts the sense divider at "the output of the LT1970A", which reads as
+   the amplifier side — before the shunt. If so there is `I × 10 Ω` of series
+   error between measured and DUT voltage: **200 mV at 20 mA**, the same order as
+   a saturated transistor's V<sub>CE</sub>. There is no remote sense on this
+   board. Resolve by measurement, not by reading.
+4. **What does a disabled output actually do?** It is not open — roughly 2.76 V
+   through 50 kΩ. The real numbers decide whether a channel can be used as a
+   voltmeter at all, and whether a relay DUT disconnect is needed before
+   attaching anything worth protecting.
+5. **What is the noise floor, and the converter die temperature?** Four later
+   gates compute against the floor; until it is measured each reports PENDING
+   rather than a plausible number.
+
+## To do
+
+- Everything after Phase 0. The probe is the only working artifact.
+- Resolve question 3 above before trusting any curve.
+- Measure the disabled-output pull before attaching a DUT worth protecting.
+
+## Rough edges
+
+- The probe's `Wire.endTransmission(false)` repeated-start path mirrors the
+  reference driver's single-transaction read, but has not yet been confirmed on
+  this core. If reads time out, that is the first thing to check.
+- `ADC_TIMEOUT_MS` is 400 — generous against a ~150 ms conversion, chosen to
+  avoid a false timeout rather than from a measurement.
+- Slot presence is inferred from the EEPROM or DAC answering, because a
+  converter mid-conversion NAKs and so one absent ping is not proof of an absent
+  part.
+- Nothing yet verifies that a board's DIP switch matches the slot the firmware
+  believes it is addressing. Two boards set to the same slot would alias.
+
+## License
+
+Not yet chosen. The plan is for this to be open from the start rather than on
+condition of funding, so this needs deciding before the first push to a remote.
