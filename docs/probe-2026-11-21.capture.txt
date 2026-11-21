@@ -1,0 +1,111 @@
+# capture - raw probe output, UNEDITED. 2026-11-21. Two EasySMU boards, 12 V + USB, nothing connected to either output.
+# CurveTracer probe - READ ONLY, no DAC writes
+# adc_cfg=0x04 timeout_ms=400
+# uptime_ms=42376
+# discovery
+slot 0 dac=1 vadc=1 iadc=1 eeprom=1  addr=0x11/0x14/0x15/0x51
+slot 1 dac=1 vadc=0 iadc=1 eeprom=1  addr=0x19/0x1C/0x1D/0x59
+# bus scan
+found 0x11
+found 0x19
+found 0x51
+found 0x59
+found 0x72
+found 0x7A
+# eeprom
+eeprom 0 0x00 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0x10 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0x20 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0x30 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0x40 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0x50 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0x60 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0x70 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0x80 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0x90 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0xA0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0xB0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0xC0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0xD0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0xE0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 0 0xF0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+calkey 0 user  0xFFFF at 0x40  absent
+calkey 0 factory 0xFFFF at 0x70  absent
+eeprom 1 0x00 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0x10 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0x20 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0x30 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0x40 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0x50 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0x60 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0x70 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0x80 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0x90 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0xA0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0xB0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0xC0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0xD0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0xE0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+eeprom 1 0xF0 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF 
+calkey 1 user  0xFFFF at 0x40  absent
+calkey 1 factory 0xFFFF at 0x70  absent
+# group read
+flush 0 v rc=0 t=0..1
+flush 0 i rc=0 t=2..3
+flush 1 v rc=0 t=5..6
+flush 1 i rc=0 t=8..8
+read 0 v rc=0 ovr=0 code=-244825 t=10..134
+read 0 i rc=0 ovr=0 code=-55 t=138..139
+read 1 v rc=0 ovr=0 code=-241782 t=142..143
+read 1 i rc=0 ovr=0 code=-541 t=147..147
+group flush_ms=10 total_ms=153
+# static repeat
+rep 0 v 0 rc=0 code=-244841 dt=113
+rep 0 v 1 rc=0 code=-244825 dt=131
+rep 0 v 2 rc=0 code=-244833 dt=131
+rep 0 v 3 rc=0 code=-244823 dt=131
+rep 0 v 4 rc=0 code=-244827 dt=131
+rep 0 v 5 rc=0 code=-244834 dt=131
+rep 0 v 6 rc=0 code=-244824 dt=131
+rep 0 v 7 rc=0 code=-244836 dt=131
+rep 0 i 0 rc=0 code=-66 dt=1
+rep 0 i 1 rc=0 code=-62 dt=132
+rep 0 i 2 rc=0 code=-68 dt=131
+rep 0 i 3 rc=0 code=-57 dt=131
+rep 0 i 4 rc=0 code=-58 dt=131
+rep 0 i 5 rc=0 code=-62 dt=131
+rep 0 i 6 rc=0 code=-60 dt=131
+rep 0 i 7 rc=0 code=-64 dt=131
+rep 1 v 0 rc=0 code=-241791 dt=1
+rep 1 v 1 rc=0 code=-241789 dt=132
+rep 1 v 2 rc=0 code=-241803 dt=132
+rep 1 v 3 rc=0 code=-241796 dt=132
+rep 1 v 4 rc=0 code=-241802 dt=132
+rep 1 v 5 rc=0 code=-241790 dt=132
+rep 1 v 6 rc=0 code=-241786 dt=132
+rep 1 v 7 rc=0 code=-241789 dt=132
+rep 1 i 0 rc=0 code=-547 dt=1
+rep 1 i 1 rc=0 code=-552 dt=131
+rep 1 i 2 rc=0 code=-542 dt=131
+rep 1 i 3 rc=0 code=-542 dt=131
+rep 1 i 4 rc=0 code=-552 dt=131
+rep 1 i 5 rc=0 code=-538 dt=131
+rep 1 i 6 rc=0 code=-551 dt=131
+rep 1 i 7 rc=0 code=-551 dt=131
+# config probe
+cfgtry 0 cfg=0x04 rc=0 code=-244829 dt=134
+cfgtry 0 cfg=0x0C rc=1 code=0 dt=2501
+cfgtry 0 cfg=0x8C rc=1 code=0 dt=2501
+cfgtry 0 cfg=0x88 rc=1 code=0 dt=2501
+cfgtry 0 cfg=0x08 rc=1 code=0 dt=2501
+cfgtry 0 cfg=0x80 rc=0 code=-244835 dt=147
+cfgtry 1 cfg=0x04 rc=0 code=-241793 dt=134
+cfgtry 1 cfg=0x0C rc=1 code=0 dt=2501
+cfgtry 1 cfg=0x8C rc=1 code=0 dt=2501
+cfgtry 1 cfg=0x88 rc=1 code=0 dt=2501
+cfgtry 1 cfg=0x08 rc=1 code=0 dt=2501
+cfgtry 1 cfg=0x80 rc=0 code=-241787 dt=148
+# die temp
+tdie 0 UNAVAILABLE vrc=0 vcode=-244822 irc=0 icode=-70  [PENDING: temperature mode does not engage]
+tdie 1 UNAVAILABLE vrc=0 vcode=-241789 irc=0 icode=-550  [PENDING: temperature mode does not engage]
+# done

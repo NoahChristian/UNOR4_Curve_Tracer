@@ -1,0 +1,450 @@
+{
+  "adc_cfg": 4,
+  "adc_timeout_ms": 400,
+  "bus": [
+    17,
+    25,
+    81,
+    89,
+    114,
+    122
+  ],
+  "cfgtry": [
+    {
+      "cfg": 4,
+      "code": -244829,
+      "dt": 134,
+      "rc": 0,
+      "slot": 0
+    },
+    {
+      "cfg": 12,
+      "code": 0,
+      "dt": 2501,
+      "rc": 1,
+      "slot": 0
+    },
+    {
+      "cfg": 140,
+      "code": 0,
+      "dt": 2501,
+      "rc": 1,
+      "slot": 0
+    },
+    {
+      "cfg": 136,
+      "code": 0,
+      "dt": 2501,
+      "rc": 1,
+      "slot": 0
+    },
+    {
+      "cfg": 8,
+      "code": 0,
+      "dt": 2501,
+      "rc": 1,
+      "slot": 0
+    },
+    {
+      "cfg": 128,
+      "code": -244835,
+      "dt": 147,
+      "rc": 0,
+      "slot": 0
+    },
+    {
+      "cfg": 4,
+      "code": -241793,
+      "dt": 134,
+      "rc": 0,
+      "slot": 1
+    },
+    {
+      "cfg": 12,
+      "code": 0,
+      "dt": 2501,
+      "rc": 1,
+      "slot": 1
+    },
+    {
+      "cfg": 140,
+      "code": 0,
+      "dt": 2501,
+      "rc": 1,
+      "slot": 1
+    },
+    {
+      "cfg": 136,
+      "code": 0,
+      "dt": 2501,
+      "rc": 1,
+      "slot": 1
+    },
+    {
+      "cfg": 8,
+      "code": 0,
+      "dt": 2501,
+      "rc": 1,
+      "slot": 1
+    },
+    {
+      "cfg": 128,
+      "code": -241787,
+      "dt": 148,
+      "rc": 0,
+      "slot": 1
+    }
+  ],
+  "eeprom": {
+    "0": {
+      "complete": true,
+      "raw_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "regions": {
+        "factory": {
+          "_addr": 112,
+          "_key_present": false,
+          "cal_key": -1,
+          "i_meas_lsb": NaN,
+          "i_meas_offset": -1,
+          "i_meas_rout": NaN,
+          "i_src_pulldown_lsb": NaN,
+          "i_src_pulldown_offset": -1,
+          "i_src_pullup_lsb": NaN,
+          "i_src_pullup_offset": -1,
+          "tdie_iadc_code": -1,
+          "tdie_vadc_code": -1,
+          "v_meas_lsb": NaN,
+          "v_meas_offset": -1,
+          "v_src_lsb": NaN,
+          "v_src_offset": -1
+        },
+        "user": {
+          "_addr": 64,
+          "_key_present": false,
+          "cal_key": -1,
+          "i_meas_lsb": NaN,
+          "i_meas_offset": -1,
+          "i_meas_rout": NaN,
+          "i_src_pulldown_lsb": NaN,
+          "i_src_pulldown_offset": -1,
+          "i_src_pullup_lsb": NaN,
+          "i_src_pullup_offset": -1,
+          "tdie_iadc_code": -1,
+          "tdie_vadc_code": -1,
+          "v_meas_lsb": NaN,
+          "v_meas_offset": -1,
+          "v_src_lsb": NaN,
+          "v_src_offset": -1
+        }
+      }
+    },
+    "1": {
+      "complete": true,
+      "raw_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "regions": {
+        "factory": {
+          "_addr": 112,
+          "_key_present": false,
+          "cal_key": -1,
+          "i_meas_lsb": NaN,
+          "i_meas_offset": -1,
+          "i_meas_rout": NaN,
+          "i_src_pulldown_lsb": NaN,
+          "i_src_pulldown_offset": -1,
+          "i_src_pullup_lsb": NaN,
+          "i_src_pullup_offset": -1,
+          "tdie_iadc_code": -1,
+          "tdie_vadc_code": -1,
+          "v_meas_lsb": NaN,
+          "v_meas_offset": -1,
+          "v_src_lsb": NaN,
+          "v_src_offset": -1
+        },
+        "user": {
+          "_addr": 64,
+          "_key_present": false,
+          "cal_key": -1,
+          "i_meas_lsb": NaN,
+          "i_meas_offset": -1,
+          "i_meas_rout": NaN,
+          "i_src_pulldown_lsb": NaN,
+          "i_src_pulldown_offset": -1,
+          "i_src_pullup_lsb": NaN,
+          "i_src_pullup_offset": -1,
+          "tdie_iadc_code": -1,
+          "tdie_vadc_code": -1,
+          "v_meas_lsb": NaN,
+          "v_meas_offset": -1,
+          "v_src_lsb": NaN,
+          "v_src_offset": -1
+        }
+      }
+    }
+  },
+  "group": {
+    "flush": [
+      {
+        "ch": "v",
+        "rc": 0,
+        "slot": 0,
+        "t_end": 1,
+        "t_start": 0
+      },
+      {
+        "ch": "i",
+        "rc": 0,
+        "slot": 0,
+        "t_end": 3,
+        "t_start": 2
+      },
+      {
+        "ch": "v",
+        "rc": 0,
+        "slot": 1,
+        "t_end": 6,
+        "t_start": 5
+      },
+      {
+        "ch": "i",
+        "rc": 0,
+        "slot": 1,
+        "t_end": 8,
+        "t_start": 8
+      }
+    ],
+    "flush_ms": 10,
+    "reads": [
+      {
+        "ch": "v",
+        "code": -244825,
+        "ovr": false,
+        "rc": 0,
+        "slot": 0,
+        "t_end": 134,
+        "t_start": 10
+      },
+      {
+        "ch": "i",
+        "code": -55,
+        "ovr": false,
+        "rc": 0,
+        "slot": 0,
+        "t_end": 139,
+        "t_start": 138
+      },
+      {
+        "ch": "v",
+        "code": -241782,
+        "ovr": false,
+        "rc": 0,
+        "slot": 1,
+        "t_end": 143,
+        "t_start": 142
+      },
+      {
+        "ch": "i",
+        "code": -541,
+        "ovr": false,
+        "rc": 0,
+        "slot": 1,
+        "t_end": 147,
+        "t_start": 147
+      }
+    ],
+    "total_ms": 153
+  },
+  "repeats": {
+    "0i": [
+      {
+        "code": -66,
+        "dt": 1,
+        "rc": 0
+      },
+      {
+        "code": -62,
+        "dt": 132,
+        "rc": 0
+      },
+      {
+        "code": -68,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -57,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -58,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -62,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -60,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -64,
+        "dt": 131,
+        "rc": 0
+      }
+    ],
+    "0v": [
+      {
+        "code": -244841,
+        "dt": 113,
+        "rc": 0
+      },
+      {
+        "code": -244825,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -244833,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -244823,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -244827,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -244834,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -244824,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -244836,
+        "dt": 131,
+        "rc": 0
+      }
+    ],
+    "1i": [
+      {
+        "code": -547,
+        "dt": 1,
+        "rc": 0
+      },
+      {
+        "code": -552,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -542,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -542,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -552,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -538,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -551,
+        "dt": 131,
+        "rc": 0
+      },
+      {
+        "code": -551,
+        "dt": 131,
+        "rc": 0
+      }
+    ],
+    "1v": [
+      {
+        "code": -241791,
+        "dt": 1,
+        "rc": 0
+      },
+      {
+        "code": -241789,
+        "dt": 132,
+        "rc": 0
+      },
+      {
+        "code": -241803,
+        "dt": 132,
+        "rc": 0
+      },
+      {
+        "code": -241796,
+        "dt": 132,
+        "rc": 0
+      },
+      {
+        "code": -241802,
+        "dt": 132,
+        "rc": 0
+      },
+      {
+        "code": -241790,
+        "dt": 132,
+        "rc": 0
+      },
+      {
+        "code": -241786,
+        "dt": 132,
+        "rc": 0
+      },
+      {
+        "code": -241789,
+        "dt": 132,
+        "rc": 0
+      }
+    ]
+  },
+  "slots": {
+    "0": {
+      "dac": true,
+      "eeprom": true,
+      "iadc": true,
+      "vadc": true
+    },
+    "1": {
+      "dac": true,
+      "eeprom": true,
+      "iadc": true,
+      "vadc": false
+    }
+  },
+  "tdie": {
+    "0": {
+      "available": false,
+      "raw": "tdie 0 UNAVAILABLE vrc=0 vcode=-244822 irc=0 icode=-70  [PENDING: temperature mode does not engage]"
+    },
+    "1": {
+      "available": false,
+      "raw": "tdie 1 UNAVAILABLE vrc=0 vcode=-241789 irc=0 icode=-550  [PENDING: temperature mode does not engage]"
+    }
+  }
+}

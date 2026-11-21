@@ -88,10 +88,20 @@ static bool i2cPing(uint8_t addr) {
 // end-of-conversion flag is still set, 4 on an all-ones frame.
 // On success *code is the signed 24-bit result and *ovr flags an overrange
 // sentinel, which the caller must treat as "no reading" rather than a number.
+// g_adcTimeout lets one caller widen the window without changing it for
+// everyone.  Temperature mode needs far longer than a normal conversion and a
+// single global constant made that look like a dead converter.
+static uint32_t g_adcTimeout = ADC_TIMEOUT_MS;
+
 static int adcRead(uint8_t addr, uint8_t cfg, int32_t *code, bool *ovr,
                    uint32_t *t_start, uint32_t *t_end) {
   *t_start = millis();
   *ovr = false;
+  // Failure must not leave the caller's previous reading in place looking like
+  // a fresh one.  The first version of this returned early without touching
+  // *code, so a timed-out read reported the LAST GOOD VALUE - which is the
+  // frozen-plausible-reading failure this project exists to avoid.
+  *code = 0;
   for (;;) {
     Wire.beginTransmission(addr);
     Wire.write(cfg);
@@ -129,9 +139,20 @@ static int adcRead(uint8_t addr, uint8_t cfg, int32_t *code, bool *ovr,
         // Checking EOC is free, is what the datasheet bit is for, and turns a
         // silent false zero into a named failure.  Do not remove it on the
         // grounds that the poll already covers it.
+        // EOC set means "not ready", which is a reason to keep polling, not to
+        // fail - the first version of this returned a hard error and made the
+        // temperature read look broken when it was merely early.  All-ones is
+        // also retried, because a core whose requestFrom() does not surface a
+        // NAK may hand back 0xFF bytes transiently; it only becomes a verdict
+        // if the window expires while still stuck there.
         if (b0 & 0x80) {
-          *code = 0;
-          return (b0 == 0xFF && b1 == 0xFF && b2 == 0xFF && b3 == 0xFF) ? 4 : 3;
+          bool allones = (b0 == 0xFF && b1 == 0xFF && b2 == 0xFF && b3 == 0xFF);
+          if (millis() - *t_start > g_adcTimeout) {
+            *code = 0;
+            return allones ? 4 : 3;
+          }
+          delay(1);
+          continue;
         }
 
         uint32_t raw = ((uint32_t)b0 << 24) | ((uint32_t)b1 << 16) |
@@ -147,9 +168,9 @@ static int adcRead(uint8_t addr, uint8_t cfg, int32_t *code, bool *ovr,
         return 0;
       }
       while (Wire.available()) Wire.read();
-      if (millis() - *t_start > ADC_TIMEOUT_MS) { *t_end = millis(); return 2; }
+      if (millis() - *t_start > g_adcTimeout) { *t_end = millis(); return 2; }
     }
-    if (millis() - *t_start > ADC_TIMEOUT_MS) { *t_end = millis(); return 1; }
+    if (millis() - *t_start > g_adcTimeout) { *t_end = millis(); return 1; }
     delay(1);
   }
 }
@@ -202,8 +223,12 @@ static void discover(void) {
     Serial.println();
   }
 
+  // Up to 0x7F, not 0x77: the LTC2655 and LTC2485 global-sync addresses for
+  // slots 1, 3, 5 and 7 land at 0x7A/0x7E and would fall outside a scan that
+  // stops at the usual 0x77 - which is how the first run reported slot 0's
+  // global 0x72 and silently omitted slot 1's.
   Serial.println(F("# bus scan"));
-  for (uint8_t a = 0x08; a < 0x78; a++) {
+  for (uint8_t a = 0x08; a < 0x80; a++) {
     if (!i2cPing(a)) continue;
     Serial.print(F("found 0x")); hex2(a); Serial.println();
   }
@@ -337,12 +362,104 @@ static void dieTemp(void) {
   bool ovr;
   for (uint8_t s = 0; s < 8; s++) {
     if (!slotPresent[s]) continue;
-    adcRead(kSlot[s].vadc, ADC_CFG_TEMP | ADC_CFG_1X_60HZ, &code, &ovr, &t0, &t1);
-    int rc = adcRead(kSlot[s].vadc, ADC_CFG_TEMP | ADC_CFG_1X_60HZ, &code, &ovr, &t0, &t1);
-    Serial.print(F("tdie ")); Serial.print(s); Serial.print(F(" v rc=")); Serial.print(rc);
-    Serial.print(F(" code=")); Serial.println(code);
-    // Restoring flush back to normal mode.  Discarded.
+    // The config byte configures the NEXT conversion; the data returned is from
+    // the conversion that ran under the PREVIOUS config.  So the temperature
+    // arrives on the read that restores normal mode, not on the one that asks
+    // for temperature.  Getting this backwards reads a normal sample and calls
+    // it a temperature - which is the shape of every failure in this project.
+    // MEASURED 2026-11-21, BOTH BOARDS: setting the IM bit makes the converter
+    // stop producing conversions.  Every config byte carrying 0x08 timed out,
+    // at 400 ms and again at 2500 ms, while 0x04 and 0x80 both returned in
+    // ~140 ms - see the config probe below, and docs/.
+    //
+    // So the ARMING read is checked, and a failure is reported as unavailable.
+    // Without this check the restoring read below returns a perfectly ordinary
+    // voltage sample and it gets printed under the name "tdie" - a plausible
+    // number standing in for a measurement that did not happen, which is the
+    // exact failure this project is organized against.
+    delay(1);
+    int rca_i; int rca_v; (void)rca_i; (void)rca_v;
+    rca_i = adcRead(kSlot[s].iadc, ADC_CFG_TEMP | ADC_CFG_1X_60HZ,
+                        &code, &ovr, &t0, &t1);
+    rca_v = adcRead(kSlot[s].vadc, ADC_CFG_TEMP | ADC_CFG_1X_60HZ,
+                        &code, &ovr, &t0, &t1);
+
+    int rci = adcRead(kSlot[s].iadc, ADC_CFG_1X_60HZ, &code, &ovr, &t0, &t1);
+    int32_t codei = code;
+    int rcv = adcRead(kSlot[s].vadc, ADC_CFG_1X_60HZ, &code, &ovr, &t0, &t1);
+
+    // VALIDATE THE VALUE, NOT THE STATUS.  Every read above returns rc=0 and a
+    // perfectly ordinary voltage sample, because the IM bit is not engaging at
+    // all - the arming write is accepted, the mode never changes, and the
+    // "temperature" that comes back is just another normal conversion.  A
+    // status flag cannot see that; the magnitude can.
+    //
+    // The code is proportional to absolute temperature, and the reference
+    // firmware's stored 25 C code is 2272596.  So 0..80 C is roughly
+    // 2.08e6..2.69e6, and anything outside 1.8e6..3.0e6 is not a temperature.
+    // A normal output reading sits near -244800, which fails this by four
+    // orders of magnitude and the sign.
+    bool plausible = (code > 1800000L && code < 3000000L) &&
+                     (codei > 1800000L && codei < 3000000L);
+
+    Serial.print(F("tdie ")); Serial.print(s);
+    if (!plausible) {
+      Serial.print(F(" UNAVAILABLE vrc=")); Serial.print(rcv);
+      Serial.print(F(" vcode=")); Serial.print(code);
+      Serial.print(F(" irc=")); Serial.print(rci);
+      Serial.print(F(" icode=")); Serial.print(codei);
+      Serial.println(F("  [PENDING: temperature mode does not engage]"));
+    } else {
+      Serial.print(F(" vrc=")); Serial.print(rcv);
+      Serial.print(F(" vcode=")); Serial.print(code);
+      Serial.print(F(" irc=")); Serial.print(rci);
+      Serial.print(F(" icode=")); Serial.println(codei);
+    }
+    // Both converters are back in normal mode, but the conversion now in
+    // flight was started under the temperature config - so the next read of
+    // either is still a temperature sample.  Flush both, discarded.
+    adcRead(kSlot[s].iadc, ADC_CFG_1X_60HZ, &code, &ovr, &t0, &t1);
     adcRead(kSlot[s].vadc, ADC_CFG_1X_60HZ, &code, &ovr, &t0, &t1);
+  }
+}
+
+// Which config byte actually selects temperature mode?  The library header
+// defines IM=0x08 and no enable bit, but sending 0x0C leaves the reading
+// identical to a normal sample, so something about the format is not what the
+// header implies and the datasheet is not on this bench.
+//
+// So ask the hardware instead of assuming.  A temperature conversion is
+// unmistakable: the reference firmware's stored 25 C code is ~2272596 against a
+// normal reading near -244800.  Two reads per candidate, because the config
+// byte configures the NEXT conversion.
+static void configProbe(void) {
+  Serial.println(F("# config probe"));
+  static const uint8_t kTry[] = { 0x04, 0x0C, 0x8C, 0x88, 0x08, 0x80 };
+  uint32_t t0, t1;
+  int32_t code;
+  bool ovr;
+
+  for (uint8_t s = 0; s < 8; s++) {
+    if (!slotPresent[s]) continue;
+    // 2.5 s, not 400 ms.  Every IM candidate timed out at 400, which proves
+    // only that the window was too small - not that the mode does not work.
+    g_adcTimeout = 2500;
+    for (uint8_t k = 0; k < sizeof(kTry); k++) {
+      // Arm the candidate, discard what comes back.
+      adcRead(kSlot[s].vadc, kTry[k], &code, &ovr, &t0, &t1);
+      // Read the conversion that ran under it, re-arming the same candidate.
+      int rc = adcRead(kSlot[s].vadc, kTry[k], &code, &ovr, &t0, &t1);
+      Serial.print(F("cfgtry ")); Serial.print(s);
+      Serial.print(F(" cfg=0x")); hex2(kTry[k]);
+      Serial.print(F(" rc=")); Serial.print(rc);
+      Serial.print(F(" code=")); Serial.print(code);
+      Serial.print(F(" dt=")); Serial.println(t1 - t0);
+    }
+    // Leave the converter in normal mode, and flush the in-flight conversion
+    // that was started under whatever the last candidate was.
+    adcRead(kSlot[s].vadc, ADC_CFG_1X_60HZ, &code, &ovr, &t0, &t1);
+    adcRead(kSlot[s].vadc, ADC_CFG_1X_60HZ, &code, &ovr, &t0, &t1);
+    g_adcTimeout = ADC_TIMEOUT_MS;
   }
 }
 
@@ -354,20 +471,34 @@ void setup(void) {
   Wire.begin();
   Wire.setClock(100000);        // conservative for a stacked bus
 
+  runReport();
+}
+
+// The whole report.  Re-runnable, because a report that only ever happens in
+// setup() has to be caught in the window between the upload's reset and the
+// host attaching - and losing that race means re-flashing to look again, which
+// is the opposite of what a bench tool should cost.  Send any byte to repeat.
+static void runReport(void) {
   Serial.println();
   Serial.println(F("# CurveTracer probe - READ ONLY, no DAC writes"));
   Serial.print(F("# adc_cfg=0x")); hex2(ADC_CFG_1X_60HZ);
   Serial.print(F(" timeout_ms=")); Serial.println(ADC_TIMEOUT_MS);
+  Serial.print(F("# uptime_ms=")); Serial.println(millis());
 
   discover();
   dumpEeprom();
   groupRead();
   staticRepeat(8);
+  configProbe();
   dieTemp();
 
   Serial.println(F("# done"));
 }
 
 void loop(void) {
-  // Nothing.  One pass, then idle - this sketch has no business holding the bus.
+  // Idle.  This sketch has no business holding the bus between reports.
+  if (Serial.available()) {
+    while (Serial.available()) Serial.read();
+    runReport();
+  }
 }

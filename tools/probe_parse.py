@@ -142,11 +142,36 @@ def parse(text):
             })
             continue
 
-        m = re.match(r"^tdie (\d+) ([vi]) rc=(\d+) code=(-?\d+)", line)
+        m = re.match(r"^tdie (\d+) UNAVAILABLE", line)
         if m:
-            out["tdie"]["%s%s" % (m.group(1), m.group(2))] = {
-                "rc": int(m.group(3)), "code": int(m.group(4)),
+            out["tdie"][m.group(1)] = {"available": False, "raw": line}
+            continue
+
+        m = re.match(r"^tdie (\d+) vrc=(\d+) vcode=(-?\d+) irc=(\d+) icode=(-?\d+)", line)
+        if m:
+            out["tdie"][m.group(1)] = {
+                "available": True,
+                "vrc": int(m.group(2)), "vcode": int(m.group(3)),
+                "irc": int(m.group(4)), "icode": int(m.group(5)),
             }
+            continue
+
+        m = re.match(r"^cfgtry (\d+) cfg=0x([0-9A-Fa-f]+) rc=(\d+) code=(-?\d+) dt=(\d+)", line)
+        if m:
+            out.setdefault("cfgtry", []).append({
+                "slot": int(m.group(1)), "cfg": int(m.group(2), 16),
+                "rc": int(m.group(3)), "code": int(m.group(4)),
+                "dt": int(m.group(5)),
+            })
+            continue
+
+        m = re.match(r"^flush (\d+) ([vi]) rc=(\d+) t=(\d+)\.\.(\d+)", line)
+        if m:
+            out["group"].setdefault("flush", []).append({
+                "slot": int(m.group(1)), "ch": m.group(2),
+                "rc": int(m.group(3)),
+                "t_start": int(m.group(4)), "t_end": int(m.group(5)),
+            })
             continue
 
     out["eeprom"] = {}
@@ -258,9 +283,22 @@ def summarize(d):
         lines.append("group read: flush %d ms, total %d ms, %d converters"
                      % (g["flush_ms"], g["total_ms"], len(reads)))
         if reads:
-            starts = [r["t_start"] for r in reads]
-            lines.append("  collect-pass skew: %d ms (spread of window starts)"
-                         % (max(starts) - min(starts)))
+            # Skew is the spread of the CONVERSION windows, which open in the
+            # FLUSH pass - not the spread of when the collect reads were
+            # issued.  Measuring the latter reports ~137 ms on a group whose
+            # windows are actually aligned within ~10 ms, because the first
+            # collect read absorbs the whole conversion wait and the rest
+            # return immediately.
+            flush = g.get("flush", [])
+            if flush:
+                opens = [f["t_end"] for f in flush]
+                lines.append("  conversion-window skew: %d ms (spread of flush"
+                             " completions, which is when each window opens)"
+                             % (max(opens) - min(opens)))
+            issue = [r["t_start"] for r in reads]
+            lines.append("  collect-read issue spread: %d ms (NOT skew - the"
+                         " first read absorbs the conversion wait)"
+                         % (max(issue) - min(issue)))
             bad = [r for r in reads if r["rc"] != 0 or r["ovr"]]
             if bad:
                 lines.append("  PROBLEM: %d read(s) failed or overranged" % len(bad))
@@ -271,19 +309,54 @@ def summarize(d):
                 lines.append("  CHECK THE 12 V SUPPLY: an all-ones frame means the"
                              " converter is not powered.")
 
+    # Noise is reported in SI using the reference typical LSBs, because the
+    # EEPROMs on this bench are blank - stated every time rather than implied.
+    V_LSB, I_LSB = 2.158354e-06, 6.538718e-09
+
     for key, reps in sorted(d.get("repeats", {}).items()):
-        codes = [r["code"] for r in reps if r["rc"] == 0]
+        good = [r for r in reps if r["rc"] == 0]
+        # DISCARD THE STALE FIRST SAMPLE.  A series' first read returns
+        # whatever conversion was already in flight from the preceding
+        # section, and it shows up as a dt near zero instead of a full
+        # conversion time.  Including it inflates the spread with a sample
+        # from different conditions.
+        stale = [r for r in good if r["dt"] < 50]
+        fresh = [r for r in good if r["dt"] >= 50]
+        codes = [r["code"] for r in fresh]
         if len(codes) < 2:
-            lines.append("repeat %s: insufficient good samples" % key)
+            lines.append("repeat %s: insufficient fresh samples (%d stale dropped)"
+                         % (key, len(stale)))
             continue
         n = len(codes)
         mean = sum(codes) / n
         sd = (sum((c - mean) ** 2 for c in codes) / (n - 1)) ** 0.5
-        dts = [r["dt"] for r in reps if r["rc"] == 0]
-        lines.append("repeat %s: n=%d mean=%.1f sd=%.1f codes  conv=%d..%d ms"
-                     % (key, n, mean, sd, min(dts), max(dts)))
+        dts = [r["dt"] for r in fresh]
+        lsb = I_LSB if key.endswith("i") else V_LSB
+        unit = "nA" if key.endswith("i") else "uV"
+        scale = 1e9 if key.endswith("i") else 1e6
+        lines.append("repeat %s: n=%d  sd=%.2f codes = %.2f %s rms  "
+                     "conv=%d..%d ms  (%d stale dropped)"
+                     % (key, n, sd, sd * lsb * scale, unit,
+                        min(dts), max(dts), len(stale)))
+        drift = codes[-1] - codes[0]
+        if abs(drift) > 3 * sd:
+            lines.append("  note: first-to-last moves %.0f codes = %.1f x sd,"
+                         " so this is drifting, not just noisy"
+                         % (drift, abs(drift) / sd))
         if sd == 0:
             lines.append("  SUSPECT: zero spread - a value may be held, not reconverted")
+
+    for slot, t in sorted(d.get("tdie", {}).items()):
+        if not t.get("available"):
+            lines.append("tdie %s: UNAVAILABLE - temperature mode does not"
+                         " engage [PENDING]" % slot)
+
+    cfg = d.get("cfgtry", [])
+    if cfg:
+        ok = sorted({c["cfg"] for c in cfg if c["rc"] == 0})
+        bad = sorted({c["cfg"] for c in cfg if c["rc"] != 0})
+        lines.append("config probe: respond %s | stall %s"
+                     % (["0x%02X" % c for c in ok], ["0x%02X" % c for c in bad]))
 
     for s, e in sorted(d.get("eeprom", {}).items()):
         if not e["complete"]:
