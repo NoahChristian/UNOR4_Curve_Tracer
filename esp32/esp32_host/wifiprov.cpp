@@ -13,6 +13,7 @@
 
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_mac.h>       // esp_read_mac(), ESP_MAC_WIFI_STA
 #include <esp_wifi.h>
 
 #include "api_token.h"
@@ -62,8 +63,22 @@ static void deriveAp(void) {
   }
   gApPass[12] = '\0';
 
+  // esp_read_mac(), NOT WiFi.macAddress(), AND THIS IS THE SECOND ATTEMPT.
+  //
+  // WiFi.macAddress() asks the WiFi driver, and before the interface is
+  // actually running it answers with six zero bytes.  The first fix for that
+  // was to call WiFi.mode(WIFI_STA) beforehand to start the driver - and it
+  // DID NOT WORK: the board came up advertising curvetracer-000000, because
+  // setting the mode does not get the station interface far enough along for
+  // the driver to have a MAC to report.
+  //
+  // esp_read_mac() reads the eFuse directly.  It needs no driver, no mode and
+  // no ordering, so there is no state in which it can return zeros - which
+  // makes it correct rather than merely earlier.  The lesson worth keeping is
+  // that the first fix treated the symptom's trigger (driver not started)
+  // instead of its cause (asking the wrong source).
   uint8_t mac[6] = {0, 0, 0, 0, 0, 0};
-  WiFi.macAddress(mac);
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
   snprintf(gApSsid, sizeof(gApSsid), "%s-%02x%02x%02x",
            CT_HOSTNAME, mac[3], mac[4], mac[5]);
 }
