@@ -103,6 +103,53 @@ typedef struct {
 } SmuReading;
 
 // ---------------------------------------------------------------------------
+// FREE A STUCK BUS BEFORE Wire.begin(), EVERY TIME.
+//
+// A slave interrupted mid-transfer can hold SDA low forever, and nothing in
+// the Wire driver on this core times out - a transaction against a held bus
+// blocks the main loop indefinitely.  When that happens the sketch stops
+// printing AND stops reading serial, so it cannot be triggered, and the
+// upload's 1200-baud bootloader entry fails because that also needs the
+// running sketch to cooperate.  The only way out is the physical reset button.
+//
+// That is exactly what happened here on 2026-11-21, and it cost a bench visit.
+//
+// The standard escape, and the reason it works: with SDA released and SCL
+// driven, nine clock pulses walk the stuck slave through whatever byte it
+// thought it was transmitting until it releases SDA, after which a STOP
+// condition resynchronizes everyone.  Nine because a byte is eight bits plus
+// the acknowledge.
+//
+// Call this BEFORE Wire.begin().  It is harmless on a healthy bus.
+// ---------------------------------------------------------------------------
+static inline bool smuBusRecover(void) {
+  pinMode(SDA, INPUT_PULLUP);
+  pinMode(SCL, INPUT_PULLUP);
+  if (digitalRead(SDA) == HIGH) return true;    /* nothing to free */
+
+  pinMode(SCL, OUTPUT);
+  for (uint8_t i = 0; i < 9 && digitalRead(SDA) == LOW; i++) {
+    digitalWrite(SCL, LOW);
+    delayMicroseconds(5);
+    digitalWrite(SCL, HIGH);
+    delayMicroseconds(5);
+  }
+
+  // A manual STOP: SDA rising while SCL is high.
+  pinMode(SDA, OUTPUT);
+  digitalWrite(SDA, LOW);
+  delayMicroseconds(5);
+  digitalWrite(SCL, HIGH);
+  delayMicroseconds(5);
+  digitalWrite(SDA, HIGH);
+  delayMicroseconds(5);
+
+  pinMode(SDA, INPUT_PULLUP);
+  pinMode(SCL, INPUT_PULLUP);
+  return digitalRead(SDA) == HIGH;
+}
+
+// ---------------------------------------------------------------------------
 // NEVER CALL THIS ON A CONVERTER.
 //
 // The datasheet: "the following conversion begins after all 32 bits are read

@@ -382,16 +382,36 @@ void setup(void) {
   Serial.begin(115200);
   uint32_t t0 = millis();
   while (!Serial && (millis() - t0) < 3000) { }
+
+  // Free a bus a previous run may have left held, BEFORE touching Wire.
+  if (!smuBusRecover()) {
+    Serial.println(F("# WARNING: SDA still low after bus recovery - a slave is"
+                     " holding it and transactions will block"));
+  }
   Wire.begin();
   Wire.setClock(100000);
   smuSafeAll();
-  runBringup();
+
+  // THE RUN DOES NOT START HERE, DELIBERATELY.
+  //
+  // It used to, and that made every capture a race: the report streamed during
+  // the host's attach window and was gone, and the board could not act on a
+  // trigger because it does not read serial until setup() returns.  Worse, a
+  // run that hangs inside setup() leaves the board unable to print, unable to
+  // be triggered, and unable to answer the upload's bootloader entry - which
+  // needs the physical reset button.
+  //
+  // Idling here instead means a reset always yields a responsive board that
+  // announces itself and waits.
+  Serial.println();
+  Serial.println(F("# ready (bring-up) - send any byte to run"));
 }
 
 void loop(void) {
   if (Serial.available()) {
     while (Serial.available()) Serial.read();
     runBringup();
+    Serial.println(F("# ready - send any byte to run again"));
   }
   if (gArmed) emitSafe("loop found outputs still armed");
 }
