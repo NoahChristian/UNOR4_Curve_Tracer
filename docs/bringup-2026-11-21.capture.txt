@@ -1,0 +1,30 @@
+# capture - raw bring-up output, UNEDITED. 2026-11-21. Aborted at the role guard; current reads failed after enable.
+# CurveTracer bring-up - 2N2222 common emitter
+# UNCALIBRATED: both EEPROMs are blank, reference typicals in use
+# declared: base=slot1 collector=slot0
+# ilim_c_ma=20.0 ilim_b_ma=2.0 vce_max=8.0 worst_mw=160
+# SAFE: pre-run
+survey disabled slot1_v=0.61985 slot0_v=0.00370
+stage before-anything slot0 | rstart v_rc=0 i_rc=0 i_code=-1850 | split v_rc=1 i_rc=1 i_code=0 v_code=0
+stage before-anything slot1 | rstart v_rc=0 i_rc=0 i_code=-1314 | split v_rc=1 i_rc=1 i_code=0 v_code=0
+stage after-compliance slot0 | rstart v_rc=0 i_rc=0 i_code=-1867 | split v_rc=1 i_rc=1 i_code=0 v_code=0
+stage after-compliance slot1 | rstart v_rc=0 i_rc=0 i_code=-1322 | split v_rc=1 i_rc=1 i_code=0 v_code=0
+stage after-setpoints slot0 | rstart v_rc=0 i_rc=0 i_code=-1847 | split v_rc=1 i_rc=1 i_code=0 v_code=0
+stage after-setpoints slot1 | rstart v_rc=0 i_rc=0 i_code=-1319 | split v_rc=1 i_rc=1 i_code=0 v_code=0
+stage after-enable slot0 | rstart v_rc=0 i_rc=1 i_code=0 | split v_rc=0 i_rc=3 i_code=0 v_code=-1524205
+stage after-enable slot1 | rstart v_rc=0 i_rc=1 i_code=0 | split v_rc=0 i_rc=3 i_code=0 v_code=-1520084
+stage after-vce slot0 | rstart v_rc=0 i_rc=1 i_code=0 | split v_rc=0 i_rc=3 i_code=0 v_code=-1060383
+stage after-vce slot1 | rstart v_rc=0 i_rc=1 i_code=0 | split v_rc=0 i_rc=3 i_code=0 v_code=-1520092
+# READFAIL slot0 flush_v_rc=0 flush_i_rc=1 v_rc=0 i_rc=1 v_ovr=0 i_ovr=0 v_code=-1060390 i_code=0 v_dt=0 i_dt=401
+#   rc: 0=ok 1=timeout 2=short 3=eoc-still-set 4=all-ones(unpowered)
+# the guard could not read both channels - localizing
+stage at-failure slot0 | rstart v_rc=0 i_rc=1 i_code=0 | split v_rc=0 i_rc=3 i_code=0 v_code=-1060407
+stage at-failure slot1 | rstart v_rc=0 i_rc=1 i_code=0 | split v_rc=0 i_rc=3 i_code=0 v_code=-1520096
+retry slot0 iadc at 3000 ms: rc=1 code=0 dt=3001
+retry slot0 vadc at 3000 ms: rc=0 code=-1060416 dt=1
+retry slot1 iadc at 3000 ms: rc=1 code=0 dt=3001
+retry slot1 vadc at 3000 ms: rc=0 code=-1520109 dt=1
+stage after-retries slot0 | rstart v_rc=0 i_rc=1 i_code=0 | split v_rc=0 i_rc=3 i_code=0 v_code=-1060426
+stage after-retries slot1 | rstart v_rc=0 i_rc=1 i_code=0 | split v_rc=0 i_rc=3 i_code=0 v_code=-1520112
+# SAFE: role guard refused
+# CAPTURE: no output for 30 s before '# done'

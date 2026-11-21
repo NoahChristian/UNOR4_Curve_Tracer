@@ -1,0 +1,37 @@
+# capture - raw enable-test matrix, UNEDITED. 2026-11-21. 2N2222 common emitter, slot1=base slot0=collector.
+# CurveTracer enable test - why does enable stop the I converter
+# rc: 0=ok 1=timeout 2=short 3=eoc-still-set 4=all-ones
+# output held at 0 V in every cell
+cell baseline-disabled slot0 | rstart i_rc=0 i_code=-1867 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell baseline-disabled slot1 | rstart i_rc=0 i_code=-1304 | split i_rc=1 i_code=0 | v_rc=0 v=0.6198
+cell cmd30-noenable slot0 | rstart i_rc=0 i_code=-1874 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell cmd20-noenable slot0 | rstart i_rc=0 i_code=-1862 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell cmd30-enabled slot0 | rstart i_rc=0 i_code=-1857 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell cmd20-enabled slot0 | rstart i_rc=0 i_code=-1872 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell cmd20-ilim0-en slot0 | rstart i_rc=0 i_code=-1870 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell cmd30-ilim0-en slot0 | rstart i_rc=0 i_code=-1856 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell cmd20-ilim20ma-en slot0 | rstart i_rc=0 i_code=-1864 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell cmd30-ilim20ma-en slot0 | rstart i_rc=0 i_code=-1863 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell siblinginit-cmd20 slot0 | rstart i_rc=0 i_code=-1863 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell siblinginit-cmd30 slot0 | rstart i_rc=0 i_code=-1722 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell cmd30-noenable slot1 | rstart i_rc=0 i_code=-1298 | split i_rc=1 i_code=0 | v_rc=0 v=0.6199
+cell cmd20-noenable slot1 | rstart i_rc=0 i_code=-1312 | split i_rc=1 i_code=0 | v_rc=0 v=0.6198
+cell cmd30-enabled slot1 | rstart i_rc=0 i_code=-1308 | split i_rc=1 i_code=0 | v_rc=0 v=0.6198
+cell cmd20-enabled slot1 | rstart i_rc=0 i_code=-1273 | split i_rc=1 i_code=0 | v_rc=0 v=0.6163
+cell cmd20-ilim0-en slot1 | rstart i_rc=0 i_code=-1266 | split i_rc=1 i_code=0 | v_rc=0 v=0.6163
+cell cmd30-ilim0-en slot1 | rstart i_rc=0 i_code=-1261 | split i_rc=1 i_code=0 | v_rc=0 v=0.6162
+cell cmd20-ilim20ma-en slot1 | rstart i_rc=0 i_code=-1255 | split i_rc=1 i_code=0 | v_rc=0 v=0.6162
+cell cmd30-ilim20ma-en slot1 | rstart i_rc=0 i_code=-1265 | split i_rc=1 i_code=0 | v_rc=0 v=0.6159
+cell siblinginit-cmd20 slot1 | rstart i_rc=0 i_code=-1259 | split i_rc=1 i_code=0 | v_rc=0 v=0.6159
+cell siblinginit-cmd30 slot1 | rstart i_rc=0 i_code=-1269 | split i_rc=1 i_code=0 | v_rc=0 v=0.6158
+cell both-en-0v-0v slot1 | rstart i_rc=0 i_code=-1261 | split i_rc=1 i_code=0 | v_rc=0 v=0.6158
+cell both-en-0v-0v slot0 | rstart i_rc=0 i_code=-1744 | split i_rc=1 i_code=0 | v_rc=0 v=0.0037
+cell both-en-0v-1v slot1 | rstart i_rc=0 i_code=-818 | split i_rc=1 i_code=0 | v_rc=0 v=0.5814
+cell both-en-0v-1v slot0 | rstart i_rc=0 i_code=-1844 | split i_rc=1 i_code=0 | v_rc=0 v=0.0129
+cell both-en-0v-4v slot1 | rstart i_rc=0 i_code=-817 | split i_rc=1 i_code=0 | v_rc=0 v=0.5819
+cell both-en-0v-4v slot0 | rstart i_rc=0 i_code=-1844 | split i_rc=1 i_code=0 | v_rc=0 v=0.0155
+cell both-en-0.6v-1v slot1 | rstart i_rc=0 i_code=-826 | split i_rc=1 i_code=0 | v_rc=0 v=0.5819
+cell both-en-0.6v-1v slot0 | rstart i_rc=0 i_code=-1861 | split i_rc=1 i_code=0 | v_rc=0 v=0.0239
+cell final-disabled slot0 | rstart i_rc=0 i_code=-2034 | split i_rc=1 i_code=0 | v_rc=0 v=0.0064
+cell final-disabled slot1 | rstart i_rc=0 i_code=-1221 | split i_rc=1 i_code=0 | v_rc=0 v=0.6194
+# done
