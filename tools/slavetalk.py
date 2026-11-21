@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Speak the inter-processor protocol to the RA4M1 slave over its USB console.
 
-    python tools/slavetalk.py COMx "?" "B?" "C? 0" "C? 1" "R 3"
+    python tools/slavetalk.py <port> "?" "B?" "C? 0" "C? 1" "R 3"
 
 WHY THIS EXISTS.  The slave accepts the same protocol on USB that it accepts on
 the link to the host, so this half can be driven and verified on its own, with
@@ -24,7 +24,14 @@ import time
 
 import serial
 
-PORT = sys.argv[1] if len(sys.argv) > 1 else "COMx"
+# REQUIRED, with no default.  A default would be whichever port this bench
+# happened to use, which is wrong on every other machine and tells a reader
+# nothing they can act on.
+if len(sys.argv) < 2:
+    print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
+    sys.exit(2)
+
+PORT = sys.argv[1]
 CMDS = sys.argv[2:] or ["?"]
 
 REPLY_S = 1.2        # a group read is ~400 ms; this is comfortably over

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Capture a report from a CurveTracer sketch.
 
-    python tools/capture.py COMx docs/run.txt [limit_s]
+    python tools/capture.py <port> docs/run.txt [limit_s]
 
 LISTEN FIRST, TRIGGER ONLY IF IDLE.
 ---------------------------------------------------------------------------
@@ -40,7 +40,14 @@ import time
 
 import serial
 
-PORT = sys.argv[1] if len(sys.argv) > 1 else "COMx"
+# REQUIRED, with no default.  A default port is whichever one this bench
+# happened to use: wrong everywhere else, and it names a device no reader can
+# open.
+if len(sys.argv) < 2:
+    print("usage: capture.py <port> [outfile] [limit_s]", file=sys.stderr)
+    sys.exit(2)
+
+PORT = sys.argv[1]
 OUT = sys.argv[2] if len(sys.argv) > 2 else None
 LIMIT_S = float(sys.argv[3]) if len(sys.argv) > 3 else 300.0
 
