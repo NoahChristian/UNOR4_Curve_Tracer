@@ -20,10 +20,19 @@ instead of shipping it across the link to be applied on the far side.
     real advantage of a codes-only link: a recorded run stays RECALIBRATABLE,
     because the codes it was derived from are in the CSV beside the volts.
 
+EVERY FLOAT IN THE `c` LINE IS EIGHT HEX DIGITS OF ITS IEEE-754 BIT PATTERN,
+not decimal.  Arduino's print(f, n) is fixed-point with no exponent, so
+i_meas_lsb at -6.538718e-09 printed as -0.000000006539 - four significant
+digits, a 76 ppm error on a current scale factor.  Readings still cross as
+decimal, because there the absolute precision sits below the converter LSB and
+the exact integer codes travel alongside.  smucal.h carries the encoder and
+decoder, so both chips share one definition.
+
   host -> slave                  slave -> host
   P?                             p <ms> <seq> <state> <mask>
   B?                             b <n> <slotmask>
-  C? <slot>                      c <slot> <key> <vsl> <vmo> <vml> <iml> <ir> <io> <chk>
+  C? <slot>                      c <slot> <key> <VSL> <vmo> <VML> <IML> <IR> <io> <chk>
+                                     (CAPITALS are hex bit patterns)
   S <slot> <v> <isrc> <isnk>     s <slot> <va> <vb> <vc>
   E <slot> <0|1>                 e <slot> <0|1>
   R <slotmask>                   r <slot> <vc> <ic> <volts> <amps> <vok> <iok> <fl> <t0> <t1>

@@ -275,4 +275,78 @@ static inline uint32_t smuCalSelfCheck(const SmuCal *c) {
   return bad;
 }
 
+// ---------------------------------------------------------------------------
+// FLOATS CROSS THE INTER-PROCESSOR LINK AS THEIR RAW BIT PATTERN, IN HEX.
+//
+// Not as decimal text, and the reason is specific: Arduino's Print::print(f, n)
+// is FIXED-POINT, with n digits after the point and no exponent.  These
+// calibration constants are tiny - i_meas_lsb is -6.538718e-09 - so
+// print(i_meas_lsb, 12) emits -0.000000006539, which is about FOUR significant
+// digits.  On a multiplier that is a 76 ppm scale error, roughly 1.5 uA at
+// 20 mA, or 230 LSB of a converter whose whole claim is 6.5 nA resolution.
+//
+// Decimal text would need an exponent form on both sides and a parser to go
+// with it.  Eight hex digits of the IEEE-754 bit pattern is shorter than the
+// decimal was, exactly lossless, and has no rounding behavior to reason about
+// at all.
+//
+// Both chips are little-endian IEEE-754 single precision - the same assumption
+// smuCalFromAvrBlob() above already makes about the EEPROM image, and it holds
+// for the AVR that wrote it, this Cortex-M4 and the ESP32 that reads it.
+//
+// MEASURED VALUES still cross as decimal, deliberately, and that is not an
+// inconsistency: a reading is printed to an ABSOLUTE precision below its own
+// converter LSB (1e-7 V against a 2.16 uV LSB, 1e-10 A against a 6.5 nA LSB),
+// and the raw integer codes travel beside it exactly.  A constant is a
+// multiplier, so what matters there is RELATIVE precision, which is the thing
+// fixed-point notation destroys for a small number.
+// ---------------------------------------------------------------------------
+static inline uint32_t smuF32Bits(float f) {
+  uint32_t u = 0;
+  const uint8_t *src = (const uint8_t *)&f;
+  uint8_t *dst = (uint8_t *)&u;
+  dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = src[3];
+  return u;
+}
+
+static inline float smuF32FromBits(uint32_t u) {
+  float f = 0.0f;
+  const uint8_t *src = (const uint8_t *)&u;
+  uint8_t *dst = (uint8_t *)&f;
+  dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; dst[3] = src[3];
+  return f;
+}
+
+// Eight hex digits, upper case, always padded.  out must hold 9 bytes.
+static inline void smuF32ToHex(float f, char *out) {
+  static const char kHex[] = "0123456789ABCDEF";
+  const uint32_t u = smuF32Bits(f);
+  for (int i = 0; i < 8; i++) {
+    out[i] = kHex[(u >> (28 - 4 * i)) & 0xFu];
+  }
+  out[8] = '\0';
+}
+
+// Strict: exactly eight hex digits and nothing else, or false.  A short or
+// dirty field is REFUSED rather than parsed as far as it goes, because a
+// truncated bit pattern is a different float entirely and an entirely
+// plausible one.
+static inline bool smuF32FromHex(const char *s, float *out) {
+  if (!s || !out) return false;
+  uint32_t u = 0;
+  int i = 0;
+  for (; i < 8; i++) {
+    const char ch = s[i];
+    uint32_t d;
+    if (ch >= '0' && ch <= '9')      d = (uint32_t)(ch - '0');
+    else if (ch >= 'A' && ch <= 'F') d = (uint32_t)(ch - 'A' + 10);
+    else if (ch >= 'a' && ch <= 'f') d = (uint32_t)(ch - 'a' + 10);
+    else return false;
+    u = (u << 4) | d;
+  }
+  if (s[i] != '\0') return false;
+  *out = smuF32FromBits(u);
+  return true;
+}
+
 #endif  // SMUCAL_H

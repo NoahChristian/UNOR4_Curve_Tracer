@@ -1,0 +1,649 @@
+/**************************************************************************
+CurveTracer - RA4M1 SMU slave
+SPDX-License-Identifier: MIT
+
+This half owns the I2C bus, the EasySMU boards, their calibration EEPROMs, and
+every conversion between converter codes and SI.  It owns no policy: it holds
+no plan, decides no sweep, keeps no history.  The host asks, this answers.
+
+THE PROTOCOL IS IN esp32/esp32_host/link.h AND THAT FILE IS THE SPECIFICATION.
+Both sides are kept in step by hand, so a change there is a change here in the
+same commit.
+
+  host -> here                   here -> host
+  P?                             p <ms> <seq> <state> <mask>
+  B?                             b <n> <slotmask>
+  C? <slot>                      c <slot> <key> <vsl> <vmo> <vml> <iml> <ir> <io> <chk>
+  S <slot> <v> <isrc> <isnk>     s <slot> <va> <vb> <vc>
+  E <slot> <0|1>                 e <slot> <0|1>
+  R <slotmask>                   r <slot> ... per slot, then
+                                 rr <seq> <ms> <n>       GROUP TERMINATOR
+  X                              x
+                                 ! <text>                log line
+
+Serial2 IS THE LINK.  On this board Serial2 is the UART to the ESP32-S3 - the
+same one the stock WiFi library's modem uses - and the host opens its end as
+SERIAL_AT at 115200.  Serial, the USB CDC, is a LOCAL console and nothing on
+the link is ever printed there; the two must not be confused, because a
+protocol line sent to USB is invisible to the host and a diagnostic sent to the
+link is a malformed command.
+
+THREE THINGS THIS FILE REFUSES TO DO, each learned the hard way on this bench:
+
+  * IT NEVER READS A CONVERTER ONCE.  The LTC2485 returns the conversion that
+    ran under the PREVIOUS configuration, so a reading taken straight after a
+    setpoint change straddles the step.  Every read is a group: one discard
+    pass across all requested converters, one conversion wait, one collect
+    pass.  Reading every converter before waiting is also what makes their
+    conversions run in parallel, so a group costs ONE conversion rather than
+    one per converter.
+  * IT NEVER PINGS A CONVERTER.  A bare address probe ends in a STOP, and per
+    the datasheet a STOP restarts the conversion - so pinging a converter
+    consumes its result and starts a fresh 160 ms one.  A loop that pinged all
+    four kept all four permanently busy and looked exactly like four absent
+    parts.  Presence is established from the DAC and the EEPROM, which answer
+    always.
+  * IT NEVER TREATS A NACK AS ABSENT.  The datasheet is explicit: a converter
+    addressed mid-conversion "generates a NAK signal indicating the conversion
+    cycle is in progress".  A NACK means BUSY.
+ **************************************************************************/
+
+#include <smucal.h>
+#include <smuio.h>
+
+#define LINK        Serial2
+#define LINK_BAUD   115200
+
+// THE WATCHDOG, AND IT IS 10 SECONDS, NOT MINUTES.
+//
+// A sibling instrument on this bench holds its last output when its host goes
+// quiet, deliberately, because for a plant lamp dark is worse than stale.
+// HERE THAT IS INVERTED: a stuck bias cooks a device somebody owns.  So host
+// silence means go safe, and quickly.  This reads as an oversight against that
+// other choice, which is why it is written down - it is deliberate, the
+// reasoning is the DUT, and it should not be "fixed".
+#define IO_LINK_TIMEOUT_MS   10000UL
+
+// The host pings every 2 s, so this is five missed pings rather than one
+// unlucky one.
+
+#define LINE_MAX     96
+#define PING_MS      1000UL
+
+// WHERE A REPLY GOES, and why this is a pointer rather than LINK everywhere.
+//
+// The protocol is accepted on the USB console as well as on the link, and a
+// reply follows the question back to whichever side asked it.  That is not a
+// debug convenience bolted on: it makes this half a COMPLETE INSTRUMENT ON ITS
+// OWN, exercisable from a workstation with no host firmware present at all.
+// Without it the only way to test a change here is to flash both chips and
+// infer the slave's behavior from the web page - which is two unknowns and one
+// observation.
+//
+// The USB console is also the ONLY place a free-text diagnostic may go.  A
+// human-readable line sent to the link is a malformed command to the host; a
+// protocol line sent to USB is invisible to it.  Note() therefore writes to
+// gOut, which is correct for both callers, while the plain-English messages in
+// setup() and the watchdog write to Serial explicitly.
+static Print   *gOut = nullptr;
+
+static char     gLine[LINE_MAX];
+static uint8_t  gLineN   = 0;
+static bool     gOver    = false;
+
+static char     gUsbLine[LINE_MAX];
+static uint8_t  gUsbN    = 0;
+static bool     gUsbOver = false;
+
+static uint32_t gLastHostMs = 0;
+static bool     gEverHeard  = false;
+static bool     gSafeByWd   = false;
+
+static uint32_t gGroupSeq = 0;
+static uint32_t gLastPing = 0;
+
+static uint8_t  gSlotMask  = 0;
+static uint8_t  gSlotCount = 0;
+
+static SmuCal   gCal[8];
+static bool     gCalReal[8];       /* a real record, not the typicals */
+
+// Live commanded state per slot, so a setpoint change can re-apply the whole
+// register set atomically instead of poking one channel and leaving a window
+// where a new voltage is live against an old limit.
+typedef struct { uint16_t v, hi, lo; bool en; bool armed; } SlotState;
+static SlotState gSt[8];
+
+/* ----------------------------------------------------------------- note --- */
+
+static void note(const char *s) {
+  gOut->print("! ");
+  gOut->println(s);
+}
+
+/* ------------------------------------------------------------ discovery --- */
+
+// Presence from the DAC and the EEPROM only.  See the file header for why a
+// converter must not be probed.
+static void discover(void) {
+  gSlotMask = 0;
+  gSlotCount = 0;
+
+  for (uint8_t s = 0; s < 8; s++) {
+    const bool dac = smuPing(kSmuSlot[s].dac);
+    const bool eep = smuPing(kSmuSlot[s].eeprom);
+    if (dac || eep) {
+      gSlotMask |= (uint8_t)(1u << s);
+      gSlotCount++;
+    }
+    gCalReal[s] = false;
+    smuCalDefaults(&gCal[s]);
+  }
+
+  // Cal, and the converter configuration, for the slots that are there.
+  for (uint8_t s = 0; s < 8; s++) {
+    if (!(gSlotMask & (1u << s))) continue;
+
+    gCalReal[s] = smuCalRead(s, &gCal[s]);
+
+    // Configure each converter ONCE.  Every read afterwards is a continuous
+    // read with no config byte, so there is no config write in the
+    // measurement path and no NACK to retry around there.
+    if (!smuAdcSetConfig(kSmuSlot[s].vadc, SMU_ADC_CFG) ||
+        !smuAdcSetConfig(kSmuSlot[s].iadc, SMU_ADC_CFG)) {
+      note("a converter would not take its configuration");
+    }
+  }
+  delay(SMU_ADC_CONV_MS);
+}
+
+/* ---------------------------------------------------------------- apply --- */
+
+static bool applySlot(uint8_t slot) {
+  const SlotState *s = &gSt[slot];
+  if (smuApply(slot, s->v, s->hi, s->lo, s->en) != 0) {
+    note("DAC write failed");
+    return false;
+  }
+  return true;
+}
+
+/* --------------------------------------------------------------- verbs  --- */
+
+static void emitPing(void) {
+  gOut->print("p ");
+  gOut->print(millis());
+  gOut->print(' ');
+  gOut->print(gGroupSeq);
+  gOut->print(' ');
+  // state: 0 safe, 1 armed, 2 safe because the host went quiet.  The third is
+  // distinct from the first on purpose - a slave that went safe on its own and
+  // one that was never asked for anything look identical otherwise, and the
+  // host needs to know which it is looking at.
+  gOut->print(gSafeByWd ? 2 : (gSt[0].en || gSt[1].en ? 1 : 0));
+  gOut->print(' ');
+  gOut->println(gSlotMask);
+}
+
+static void emitInventory(void) {
+  gOut->print("b ");
+  gOut->print(gSlotCount);
+  gOut->print(' ');
+  gOut->println(gSlotMask);
+}
+
+static void emitCal(uint8_t slot) {
+  if (slot >= 8) return;
+  const SmuCal *c = &gCal[slot];
+
+  // EVERY FLOAT AS ITS RAW BIT PATTERN IN HEX, via the shared helper.  Decimal
+  // text cannot carry these: Arduino's print(f, n) is fixed-point, so
+  // i_meas_lsb at -6.538718e-09 came out as -0.000000006539 - four significant
+  // digits, a 76 ppm error on a current scale factor.  See smucal.h.
+  char h[4][9];
+  smuF32ToHex(c->v_src_lsb,   h[0]);
+  smuF32ToHex(c->v_meas_lsb,  h[1]);
+  smuF32ToHex(c->i_meas_lsb,  h[2]);
+  smuF32ToHex(c->i_meas_rout, h[3]);
+
+  gOut->print("c ");
+  gOut->print(slot);                      gOut->print(' ');
+  gOut->print(c->cal_key);                gOut->print(' ');
+  gOut->print(h[0]);                      gOut->print(' ');
+  gOut->print(c->v_meas_offset);          gOut->print(' ');
+  gOut->print(h[1]);                      gOut->print(' ');
+  gOut->print(h[2]);                      gOut->print(' ');
+  gOut->print(h[3]);                      gOut->print(' ');
+  gOut->print(c->i_meas_offset);          gOut->print(' ');
+  gOut->println(smuCalSelfCheck(c));
+}
+
+static void doSetpoint(uint8_t slot, float volts, float iSrc, float iSnk) {
+  if (slot >= 8 || !(gSlotMask & (1u << slot))) {
+    note("setpoint for a slot that is not present");
+    return;
+  }
+
+  const SmuCal *c = &gCal[slot];
+  const int32_t v  = smuCodeFromVolts(c, volts);
+  const int32_t hi = smuCodeFromAmpsHi(c, iSrc);
+  const int32_t lo = smuCodeFromAmpsLo(c, iSnk);
+
+  // REFUSED, NOT CLAMPED.  A clamped setpoint is a different measurement
+  // silently substituted for the one that was asked for, and the row it
+  // produces carries the requested value in its command column.  The host
+  // gets no echo and treats that as the failure it is.
+  if (!smuCodeInRange(v) || !smuCodeInRange(hi) || !smuCodeInRange(lo)) {
+    note("setpoint outside the DAC code range - refused, not clamped");
+    return;
+  }
+
+  gSt[slot].v  = (uint16_t)v;
+  gSt[slot].hi = (uint16_t)hi;
+  gSt[slot].lo = (uint16_t)lo;
+  gSt[slot].armed = true;
+  if (!applySlot(slot)) return;
+
+  // Echo the CODES, so the host can assert they match what its own copy of
+  // smucal.h predicts from the same SI value.  A mismatch means the two chips
+  // disagree about calibration - the one failure this split introduces - and
+  // it shows up on every setpoint rather than being discovered inside a curve.
+  gOut->print("s ");
+  gOut->print(slot);        gOut->print(' ');
+  gOut->print(gSt[slot].v); gOut->print(' ');
+  gOut->print(gSt[slot].hi); gOut->print(' ');
+  gOut->println(gSt[slot].lo);
+}
+
+static void doEnable(uint8_t slot, bool on) {
+  if (slot >= 8 || !(gSlotMask & (1u << slot))) return;
+
+  // ENABLING WITHOUT A SETPOINT IS REFUSED.  The voltage register's reset
+  // value is code 0x0000, which is not 0 V - it is a large negative output.
+  // An enable that arrived before any S would push that into the DUT.
+  if (on && !gSt[slot].armed) {
+    note("enable refused: no setpoint has been applied to that slot yet");
+    return;
+  }
+
+  gSt[slot].en = on;
+  if (!applySlot(slot)) return;
+
+  gOut->print("e ");
+  gOut->print(slot); gOut->print(' ');
+  gOut->println(on ? 1 : 0);
+}
+
+static void emitReading(uint8_t slot, const SmuReading *v, const SmuReading *i,
+                        uint32_t t0, uint32_t t1) {
+  const SmuCal *c = &gCal[slot];
+  const bool vok = (v->rc == SMU_RC_OK) && !v->ovr;
+  const bool iok = (i->rc == SMU_RC_OK) && !i->ovr;
+
+  // THE CROSS-COUPLING IS NOT OPTIONAL AND CANNOT BE FORGOTTEN:
+  // smuAmpsFromCode() takes the paired voltage code as a required argument, so
+  // there is no way to convert a current code without it.  The current channel
+  // reads the shunt plus whatever the feedback and sense dividers push through
+  // it, which is a function of the output voltage.
+  const float volts = smuVoltsFromCode(c, v->code);
+  const float amps  = smuAmpsFromCode(c, i->code, v->code);
+
+  // Overrange is reported as a FLAG, never as a clipped number.  A saturating
+  // transistor produces the sentinel routinely and clipping it to full scale
+  // would draw a plausible flat top that is pure fiction.
+  uint16_t flags = 0;
+  if (v->ovr)                  flags |= 0x0001;
+  if (i->ovr)                  flags |= 0x0002;
+  if (v->rc == SMU_RC_ALLONES) flags |= 0x0004;
+  if (i->rc == SMU_RC_ALLONES) flags |= 0x0008;
+  if (!gCalReal[slot])         flags |= 0x0010;   /* typicals, not this board */
+
+  gOut->print("r ");
+  gOut->print(slot);        gOut->print(' ');
+  gOut->print(v->code);     gOut->print(' ');
+  gOut->print(i->code);     gOut->print(' ');
+  gOut->print(volts, 7);    gOut->print(' ');
+  gOut->print(amps, 10);    gOut->print(' ');
+  gOut->print(vok ? 1 : 0); gOut->print(' ');
+  gOut->print(iok ? 1 : 0); gOut->print(' ');
+  gOut->print(flags);       gOut->print(' ');
+  gOut->print(t0);          gOut->print(' ');
+  gOut->println(t1);
+}
+
+// THE GROUP READ.  One discard pass across every requested converter, one
+// conversion wait, one collect pass.  See the file header.
+static void doGroupRead(uint8_t mask) {
+  mask &= gSlotMask;
+  if (!mask) {
+    note("group read for no present slot");
+    gOut->print("rr "); gOut->print(gGroupSeq);
+    gOut->print(" 0 0"); gOut->println();
+    return;
+  }
+
+  const uint32_t tStart = millis();
+
+  // Discard pass.  Every converter is read before anything waits, which is
+  // what puts their conversions in parallel.
+  SmuReading junk;
+  for (uint8_t s = 0; s < 8; s++) {
+    if (!(mask & (1u << s))) continue;
+    smuAdcReadNow(kSmuSlot[s].vadc, &junk);
+    smuAdcReadNow(kSmuSlot[s].iadc, &junk);
+  }
+
+  delay(SMU_ADC_CONV_MS);
+
+  // Collect pass.  Both timestamps per slot are reported so the host can
+  // publish the real skew instead of assuming the windows coincide.
+  uint8_t n = 0;
+  for (uint8_t s = 0; s < 8; s++) {
+    if (!(mask & (1u << s))) continue;
+
+    SmuReading v, i;
+    const uint32_t t0 = millis();
+    smuAdcReadNow(kSmuSlot[s].vadc, &v);
+    smuAdcReadNow(kSmuSlot[s].iadc, &i);
+    const uint32_t t1 = millis();
+
+    if (v.rc != SMU_RC_OK || i.rc != SMU_RC_OK) {
+      // A partial transfer leaves a converter with no conversion running, and
+      // it then NACKs for ever because it has no result to give.  Waiting
+      // cannot clear that; only a bare continuous read can, which is what
+      // smuAdcRecover() is.
+      if (v.rc != SMU_RC_OK) smuAdcRecover(kSmuSlot[s].vadc);
+      if (i.rc != SMU_RC_OK) smuAdcRecover(kSmuSlot[s].iadc);
+    }
+
+    emitReading(s, &v, &i, t0, t1);
+    n++;
+  }
+
+  // THE TERMINATOR, and the only thing that advances the sequence.  A group is
+  // several lines; without a terminator a half-arrived group looks complete.
+  gGroupSeq++;
+  gOut->print("rr ");
+  gOut->print(gGroupSeq);  gOut->print(' ');
+  gOut->print(millis() - tStart); gOut->print(' ');
+  gOut->println(n);
+}
+
+static void doSafeAll(const char *why) {
+  smuSafeAll();
+  for (uint8_t s = 0; s < 8; s++) { gSt[s].en = false; }
+  gOut->println("x");
+  if (why) note(why);
+}
+
+/* ---------------------------------------------------------------- parse --- */
+
+static char *nextTok(char **cur) {
+  char *s = *cur;
+  while (*s == ' ') s++;
+  if (!*s) { *cur = s; return nullptr; }
+  char *start = s;
+  while (*s && *s != ' ') s++;
+  if (*s) { *s = '\0'; s++; }
+  *cur = s;
+  return start;
+}
+
+static bool tokLong(char **cur, long *out) {
+  char *t = nextTok(cur);
+  if (!t) return false;
+  char *end = nullptr;
+  const long v = strtol(t, &end, 10);
+  if (end == t || (end && *end)) return false;
+  *out = v;
+  return true;
+}
+
+static bool tokFloat(char **cur, float *out) {
+  char *t = nextTok(cur);
+  if (!t) return false;
+  char *end = nullptr;
+  const double v = strtod(t, &end);
+  if (end == t || (end && *end)) return false;
+  // NaN and infinity refused here rather than carried into a code conversion.
+  // smuCodeFromVolts() of a NaN is an undefined int32_t that may well pass a
+  // range check, and the DAC would then be written with it.
+  if (isnan(v) || isinf(v)) return false;
+  *out = (float)v;
+  return true;
+}
+
+static void handleLine(char *s) {
+  size_t n = strlen(s);
+  while (n && (s[n - 1] == '\r' || s[n - 1] == ' ')) s[--n] = '\0';
+  if (!n) return;
+
+  // ANY line from either side is proof of life, including one this slave does
+  // not recognize, and including one typed at the USB console.
+  //
+  // Counting the console deliberately: the watchdog exists so an UNATTENDED
+  // DUT is not left biased when the host dies, and somebody driving the
+  // protocol by hand is the definition of attended.  Letting it fire under an
+  // operator's fingers would disable an output mid-experiment, which is the
+  // failure mode this instrument least wants - and it would look like a fault
+  // rather than a policy.
+  gLastHostMs = millis();
+  gEverHeard  = true;
+
+  char *cur = s;
+  const char *verb = nextTok(&cur);
+  if (!verb) return;
+
+  if (!strcmp(verb, "P?")) { emitPing(); return; }
+
+  if (!strcmp(verb, "B?")) {
+    // Re-run discovery rather than answering from cache.  The host asks for
+    // this on its own boot and on detecting this slave's reboot, which are
+    // exactly the moments when a cached answer could be from before a board
+    // was plugged in.
+    discover();
+    emitInventory();
+    return;
+  }
+
+  if (!strcmp(verb, "C?")) {
+    long slot = 0;
+    if (!tokLong(&cur, &slot) || slot < 0 || slot > 7) return;
+    if (!(gSlotMask & (1u << (uint8_t)slot))) return;   /* silence, not a lie */
+    emitCal((uint8_t)slot);
+    return;
+  }
+
+  if (!strcmp(verb, "S")) {
+    long slot = 0;
+    float v = 0, hi = 0, lo = 0;
+    if (!tokLong(&cur, &slot))  { note("S: bad slot");  return; }
+    if (!tokFloat(&cur, &v))    { note("S: bad volts"); return; }
+    if (!tokFloat(&cur, &hi))   { note("S: bad isrc");  return; }
+    if (!tokFloat(&cur, &lo))   { note("S: bad isnk");  return; }
+    if (slot < 0 || slot > 7)   { note("S: slot range"); return; }
+    gSafeByWd = false;
+    doSetpoint((uint8_t)slot, v, hi, lo);
+    return;
+  }
+
+  if (!strcmp(verb, "E")) {
+    long slot = 0, on = 0;
+    if (!tokLong(&cur, &slot) || !tokLong(&cur, &on)) return;
+    if (slot < 0 || slot > 7) return;
+    gSafeByWd = false;
+    doEnable((uint8_t)slot, on != 0);
+    return;
+  }
+
+  if (!strcmp(verb, "R")) {
+    long mask = 0;
+    if (!tokLong(&cur, &mask) || mask < 0 || mask > 0xFF) return;
+    doGroupRead((uint8_t)mask);
+    return;
+  }
+
+  if (!strcmp(verb, "X")) {
+    gSafeByWd = false;
+    doSafeAll(nullptr);
+    return;
+  }
+
+  // A human-readable status block.  NOT part of the protocol the host speaks -
+  // it exists so this half can be interrogated from a workstation with no host
+  // firmware present, which is the difference between testing one unknown and
+  // testing two.  Every line is prefixed '#' so that if it is ever triggered
+  // on the link it is a comment there rather than a malformed verb.
+  if (!strcmp(verb, "?")) {
+    gOut->print(F("# slots=0x"));   gOut->println(gSlotMask, HEX);
+    gOut->print(F("# count="));     gOut->println(gSlotCount);
+    gOut->print(F("# uptime_ms=")); gOut->println(millis());
+    gOut->print(F("# group_seq=")); gOut->println(gGroupSeq);
+    gOut->print(F("# heard_host="));gOut->print(gEverHeard ? 1 : 0);
+    gOut->print(F(" ms_since="));   gOut->println(millis() - gLastHostMs);
+    gOut->print(F("# safe_by_watchdog=")); gOut->println(gSafeByWd ? 1 : 0);
+    for (uint8_t s = 0; s < 8; s++) {
+      if (!(gSlotMask & (1u << s))) continue;
+      gOut->print(F("# slot ")); gOut->print(s);
+      gOut->print(F(" dac=0x"));    gOut->print(kSmuSlot[s].dac, HEX);
+      gOut->print(F(" vadc=0x"));   gOut->print(kSmuSlot[s].vadc, HEX);
+      gOut->print(F(" iadc=0x"));   gOut->print(kSmuSlot[s].iadc, HEX);
+      gOut->print(F(" eeprom=0x")); gOut->print(kSmuSlot[s].eeprom, HEX);
+      // cal_real distinguishes a record read off THIS board from the
+      // reference typicals.  Typicals give a plausible curve that is wrong by
+      // a scale factor, so which one is in use is the first thing to know
+      // about any number this slave reports.
+      gOut->print(F(" cal_real=")); gOut->print(gCalReal[s] ? 1 : 0);
+      gOut->print(F(" cal_key="));  gOut->print(gCal[s].cal_key);
+      gOut->print(F(" selfcheck=")); gOut->print(smuCalSelfCheck(&gCal[s]));
+      gOut->print(F(" armed="));    gOut->print(gSt[s].armed ? 1 : 0);
+      gOut->print(F(" en="));       gOut->println(gSt[s].en ? 1 : 0);
+    }
+    return;
+  }
+
+  // Anything else is dropped in silence.  The host's own startup prints a
+  // READY line onto this UART, and answering unrecognized lines would have
+  // the two sides generating traffic at each other for ever.
+}
+
+// One reader, two sources.  Each keeps its own buffer, because the two streams
+// interleave freely and a shared buffer would splice half a console line into
+// the middle of a host command - producing a line that may well still parse.
+static void pumpOne(Stream &in, Print &out, char *buf, uint8_t cap,
+                    uint8_t *n, bool *over) {
+  while (in.available()) {
+    const int ch = in.read();
+    if (ch < 0) break;
+
+    if (ch == '\n' || ch == '\r') {
+      if (!*n && !*over) continue;          // bare CR of a CRLF, or a blank
+      if (*over) {
+        // An overlong line is DISCARDED WHOLE.  Truncating it would often
+        // leave a line that still parses - an S with its limits missing, say -
+        // and every check downstream would pass on a setpoint nobody sent.
+        *over = false;
+        *n = 0;
+        gOut = &out;
+        note("overlong line discarded");
+        continue;
+      }
+      buf[*n] = '\0';
+      // The reply follows the question home.  Set for the whole of
+      // handleLine(), because a verb may emit several lines - a group read
+      // emits one per slot and then its terminator - and they must all land on
+      // the same side.
+      gOut = &out;
+      handleLine(buf);
+      *n = 0;
+      continue;
+    }
+
+    if (*n + 1 >= cap) { *over = true; continue; }
+    buf[(*n)++] = (char)ch;
+  }
+}
+
+static void pumpLink(void) {
+  pumpOne(LINK,   LINK,   gLine,    (uint8_t)sizeof(gLine),    &gLineN, &gOver);
+  pumpOne(Serial, Serial, gUsbLine, (uint8_t)sizeof(gUsbLine), &gUsbN,  &gUsbOver);
+}
+
+/* ----------------------------------------------------------------- main --- */
+
+void setup(void) {
+  // USB console first, so a board that cannot talk to its host can still say
+  // why.  Bounded wait: nothing here depends on anyone being attached.
+  Serial.begin(115200);
+  const uint32_t t0 = millis();
+  while (!Serial && (millis() - t0) < 1500UL) { }
+
+  LINK.begin(LINK_BAUD);
+
+  // FREE A BUS A PREVIOUS RUN MAY HAVE LEFT HELD, BEFORE TOUCHING Wire.
+  //
+  // A slave interrupted mid-transfer can hold SDA low indefinitely, and this
+  // core's Wire has no timeout - so one wedged transaction blocks the main
+  // loop for ever, which stops the link, stops the watchdog and stops the
+  // board accepting a new image.  That happened on 2026-11-21 and took a
+  // power cycle to clear, because a RESET does not reach the SMU boards.
+  if (!smuBusRecover()) {
+    Serial.println(F("# WARNING: SDA still low after bus recovery"));
+  }
+  Wire.begin();
+  Wire.setClock(100000);
+
+  for (uint8_t s = 0; s < 8; s++) {
+    gSt[s].v = 0; gSt[s].hi = 0; gSt[s].lo = 0;
+    gSt[s].en = false; gSt[s].armed = false;
+  }
+
+  // Safe before anything else can ask for an output, and NO RESTORE OF A
+  // PREVIOUS SETPOINT.  A reset on this instrument means the DUT is
+  // unbiased, not that the last bias comes back with nobody watching.
+  smuSafeAll();
+  discover();
+
+  gLastHostMs = millis();
+
+  Serial.print(F("# CurveTracer RA4M1 slave, slots=0x"));
+  Serial.println(gSlotMask, HEX);
+  Serial.println(F("# protocol accepted here too - send ? for status,"
+                   " B? for inventory"));
+
+  // Unsolicited output goes to the link: that is who it is for.  Anything
+  // addressed to a person goes to Serial above.
+  gOut = &LINK;
+  note("ra4m1 slave up");
+  emitInventory();
+}
+
+void loop(void) {
+  pumpLink();
+
+  const uint32_t now = millis();
+
+  // Unsolicited heartbeat, so the host sees this side is alive even when it is
+  // not asking for anything.  Its own staleness window is several of these.
+  if ((uint32_t)(now - gLastPing) >= PING_MS) {
+    gLastPing = now;
+    gOut = &LINK;
+    emitPing();
+  }
+
+  // THE WATCHDOG.  Host silence means go safe - see the constant's comment for
+  // why that is the opposite of the choice a sibling instrument makes.
+  //
+  // It says so over the link and on the console, because a slave that went
+  // safe on its own and a slave that died are indistinguishable from the
+  // outside, and the difference matters to whoever is holding the DUT.
+  if (gEverHeard && !gSafeByWd &&
+      (uint32_t)(now - gLastHostMs) >= IO_LINK_TIMEOUT_MS) {
+    gSafeByWd = true;
+    smuSafeAll();
+    for (uint8_t s = 0; s < 8; s++) gSt[s].en = false;
+    gOut = &LINK;
+    note("host silent: outputs disabled and limits zeroed");
+    Serial.println(F("# watchdog: host went quiet, outputs safe"));
+  }
+}

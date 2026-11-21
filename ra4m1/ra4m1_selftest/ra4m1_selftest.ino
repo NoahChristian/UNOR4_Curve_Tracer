@@ -370,6 +370,68 @@ static void testLimitConstants(void) {
      "the current window reaches beyond the 40 mA compliance ceiling");
 }
 
+// ---------------------------------------------------------------------------
+// The float-over-the-link encoding.
+//
+// This is on the calibration path and both chips depend on it, so it gets
+// checked here rather than trusted.  The cases that matter are the small
+// constants - they are the ones decimal text could not carry, which is why
+// this encoding exists at all - plus the negative-case half, because an
+// encoder is only as good as its decoder's refusal to accept rubbish.
+// ---------------------------------------------------------------------------
+static void testF32Hex(void) {
+  Serial.println(F("- float-over-link hex encoding"));
+
+  // Every float in a real cal record, round-tripped EXACTLY.  Exactly, not
+  // nearly: the whole point of a bit pattern is that it is not approximate,
+  // so these compare with == and a near-miss is a failure.
+  SmuCal c;
+  smuCalDefaults(&c);
+  const float vals[] = {
+    c.v_src_lsb, c.v_meas_lsb, c.i_meas_lsb, c.i_meas_rout,
+    c.i_src_pullup_lsb, c.i_src_pulldown_lsb,
+    0.0f, -0.0f, 1.0f, -1.0f, 1e-30f, -3.4e38f,
+  };
+  bool allExact = true;
+  for (uint8_t i = 0; i < sizeof(vals) / sizeof(vals[0]); i++) {
+    char h[9];
+    smuF32ToHex(vals[i], h);
+    float back = 123.456f;
+    if (!smuF32FromHex(h, &back) || back != vals[i]) allExact = false;
+  }
+  ok(allExact, "every cal float round-trips bit-exactly");
+
+  // The specific value that motivated this.  Printed as fixed-point decimal
+  // with 12 places it collapsed to about four significant digits; here it
+  // must come back identical.
+  char h[9];
+  smuF32ToHex(-6.538718e-09f, h);
+  float back = 0.0f;
+  const bool got = smuF32FromHex(h, &back);
+  okf(got && back == -6.538718e-09f, "i_meas_lsb survives the link",
+      (double)back, (double)-6.538718e-09f);
+
+  // Eight digits always, zero-padded.  A short field would be read as a
+  // different float by any decoder that tolerated it.
+  smuF32ToHex(0.0f, h);
+  ok(strlen(h) == 8, "encoder always emits exactly eight digits");
+
+  // Lower case accepted on input, because an encoder elsewhere may differ.
+  float lc = 0.0f;
+  ok(smuF32FromHex("3f800000", &lc) && lc == 1.0f,
+     "decoder accepts lower-case hex");
+
+  // NEGATIVE CASES.  These exist to show the decoder still refuses, which is
+  // the half that silently stops working when someone 'simplifies' it.
+  float junk = 42.0f;
+  ok(!smuF32FromHex("3F80000", &junk),    "refuses seven digits");
+  ok(!smuF32FromHex("3F8000000", &junk),  "refuses nine digits");
+  ok(!smuF32FromHex("3F80000G", &junk),   "refuses a non-hex digit");
+  ok(!smuF32FromHex("", &junk),           "refuses an empty field");
+  ok(!smuF32FromHex("3F80 000", &junk),   "refuses an embedded space");
+  ok(junk == 42.0f, "a refused field leaves the output untouched");
+}
+
 static void runAll(void) {
   g_cases = 0;
   g_fails = 0;
@@ -384,6 +446,7 @@ static void runAll(void) {
   testTransforms();
   testEepromUnpack();
   testLimitConstants();
+  testF32Hex();
 
   Serial.println();
   Serial.print(F("# "));

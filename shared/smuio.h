@@ -15,6 +15,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+// For SmuCal and the EEPROM unpack, used by smuCalRead() at the foot of this
+// file.  smucal.h pulls in no Arduino header of its own, so including it here
+// does not make this file any less usable from a plain C compilation unit than
+// Wire.h already does.
+#include "smucal.h"
+
 // ---------------------------------------------------------------------------
 // Address map, CONFIRMED BY OBSERVATION 2026-11-21.
 //
@@ -376,6 +382,58 @@ static inline void smuSafeSlot(uint8_t slot) {
 
 static inline void smuSafeAll(void) {
   for (uint8_t s = 0; s < 8; s++) smuSafeSlot(s);
+}
+
+// ---------------------------------------------------------------------------
+// The 24LC025 cal EEPROM.  READ ONLY - there is no write here on purpose.
+//
+// The calibration record is the one thing on a board that cannot be
+// regenerated from anything else on the bench, so a stray write is
+// unrecoverable.  Writing it belongs in a deliberate calibration path with its
+// own confirmation, not in the primitive every sketch includes.
+//
+// A one-byte address pointer, then a repeated START for the read: the write
+// phase MUST NOT end in a STOP, or the part discards the pointer and the read
+// returns bytes from wherever its internal counter happened to sit.  That is
+// the endTransmission(false) below, and it is the whole of the protocol.
+// ---------------------------------------------------------------------------
+static inline bool smuEepromRead(uint8_t addr, uint8_t off,
+                                 uint8_t *buf, uint8_t n) {
+  Wire.beginTransmission(addr);
+  Wire.write(off);
+  if (Wire.endTransmission(false) != 0) return false;     /* no STOP */
+  if (Wire.requestFrom(addr, n, (uint8_t)true) != n) {
+    while (Wire.available()) Wire.read();
+    return false;
+  }
+  for (uint8_t i = 0; i < n; i++) buf[i] = (uint8_t)Wire.read();
+  return true;
+}
+
+// Read a slot's cal record, preferring the user region and falling back to the
+// factory region behind it.
+//
+// RETURNS WHETHER A VALID RECORD WAS FOUND, and leaves *out holding the
+// reference typicals when none was.  The caller must pass that distinction on
+// rather than absorb it: typicals produce a plausible curve that is wrong by
+// a scale factor, and a run recorded against them has to say so.  That is why
+// the slave reports cal_key in the `c` line instead of only the self-check.
+static inline bool smuCalRead(uint8_t slot, SmuCal *out) {
+  smuCalDefaults(out);
+  if (slot >= 8) return false;
+
+  uint8_t blob[SMU_CAL_AVR_SIZE];
+  const uint8_t addrs[2] = { SMU_CAL_ADDR, SMU_CAL_FACTORY_ADDR };
+
+  for (uint8_t k = 0; k < 2; k++) {
+    if (!smuEepromRead(kSmuSlot[slot].eeprom, addrs[k], blob, sizeof(blob))) {
+      continue;
+    }
+    SmuCal c;
+    smuCalFromAvrBlob(blob, &c);
+    if (smuCalIsCalibrated(&c)) { *out = c; return true; }
+  }
+  return false;
 }
 
 #endif  // SMUIO_H

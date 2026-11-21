@@ -91,6 +91,16 @@ static bool tokFloat(char **cur, float *out) {
   return true;
 }
 
+// A calibration constant, as the raw IEEE-754 bit pattern in hex.  The `c`
+// line uses this for every float and ordinary decimal for none of them; see
+// the explanation on smuF32ToHex() in smucal.h, which is shared by both chips
+// so the two sides cannot drift into different encodings.
+static bool tokF32Hex(char **cur, float *out) {
+  const char *t = nextTok(cur);
+  if (!t) return false;
+  return smuF32FromHex(t, out);
+}
+
 static bool slotOk(int32_t s) { return s >= 0 && s < LINK_MAX_SLOTS; }
 
 /* --------------------------------------------------------------- parse --- */
@@ -123,24 +133,32 @@ static void onCal(char *cur) {
 
   int32_t key = 0, vmo = 0, io = 0, chk = 0;
   float vsl = 0, vml = 0, iml = 0, ir = 0;
-  if (!tokI32(&cur, &key))   return;
-  if (!tokFloat(&cur, &vsl)) return;
-  if (!tokI32(&cur, &vmo))   return;
-  if (!tokFloat(&cur, &vml)) return;
-  if (!tokFloat(&cur, &iml)) return;
-  if (!tokFloat(&cur, &ir))  return;
-  if (!tokI32(&cur, &io))    return;
-  if (!tokI32(&cur, &chk))   return;
+  if (!tokI32(&cur, &key))      return;
+  if (!tokF32Hex(&cur, &vsl))   return;
+  if (!tokI32(&cur, &vmo))      return;
+  if (!tokF32Hex(&cur, &vml))   return;
+  if (!tokF32Hex(&cur, &iml))   return;
+  if (!tokF32Hex(&cur, &ir))    return;
+  if (!tokI32(&cur, &io))       return;
+  if (!tokI32(&cur, &chk))      return;
 
   SmuCal *c = &gCal[slot];
   smuCalDefaults(c);
-  c->cal_key       = (int16_t)key;
+  // Types match smucal.h EXACTLY: cal_key is uint16_t and i_meas_offset is
+  // int32_t.  Both were written as (int16_t) here first, which truncated the
+  // offset silently - an i_meas_offset outside +-32767 would have wrapped to
+  // a small number of the wrong sign and produced a current reading that was
+  // merely wrong rather than obviously broken.  The reference typical is
+  // -2420 and today's measured fit gives -1494, so nothing would have
+  // revealed it on this bench; it would have waited for a board whose offset
+  // is larger.
+  c->cal_key       = (uint16_t)key;
   c->v_src_lsb     = vsl;
   c->v_meas_offset = vmo;
   c->v_meas_lsb    = vml;
   c->i_meas_lsb    = iml;
   c->i_meas_rout   = ir;
-  c->i_meas_offset = (int16_t)io;
+  c->i_meas_offset = (int32_t)io;
 
   gCalChk[slot] = (uint16_t)chk;
   // VALID MEANS THE SLAVE'S OWN SELF-CHECK PASSED, not merely that the line
