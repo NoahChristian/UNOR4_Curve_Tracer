@@ -92,7 +92,7 @@ static const SmuSlotAddr kSmuSlot[8] = {
 #define SMU_RC_OK        0
 #define SMU_RC_TIMEOUT   1
 #define SMU_RC_SHORT     2
-#define SMU_RC_EOC       3   /* frame arrived with end-of-conversion set   */
+#define SMU_RC_EOC       3   /* unused: there is no EOC bit in the frame   */
 #define SMU_RC_ALLONES   4   /* converter unpowered or absent, NOT a zero  */
 
 typedef struct {
@@ -180,16 +180,34 @@ static inline void smuAdcDecode(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3,
     return;
   }
 
-  // THE ALL-ONES TRAP.  Bit 31 is end-of-conversion, clear when a result is
-  // ready.  All-ones misses BOTH sentinels above, and 0xFFFFFFFF through the
-  // transform below gives exactly ZERO: & 0x7FFFFFFF -> 0x7FFFFFFF,
-  // << 1 -> 0xFFFFFFFE, as int32 -2, -2 / 256 truncates to 0.  So an
-  // unpowered converter would report a legitimate-looking zero on the channel
-  // meant for small currents.
-  if (b0 & 0x80) {
-    bool allones = (b0 == 0xFF && b1 == 0xFF && b2 == 0xFF && b3 == 0xFF);
+  // BIT 31 IS SIG - THE SIGN OF THE INPUT - NOT END-OF-CONVERSION.
+  //
+  // Datasheet Table 2: bit 31 = SIG, bit 30 = MSB.  SIG is HIGH whenever
+  // VIN >= 0.  There is NO end-of-conversion bit in the data frame at all;
+  // EOC is signaled by the ADDRESS NACK - "when the device is in the
+  // conversion state, it does not accept the request and issues a
+  // Not-Acknowledge... if the conversion is complete, it issues an
+  // acknowledge".  So four bytes received MEANS the data is fresh.
+  //
+  // An earlier version of this tested `b0 & 0x80` and called a set bit 31
+  // "EOC still set", which REJECTED EVERY POSITIVE READING AS A FAILURE.  It
+  // was invisible for a long time because both voltage converters measure
+  // Vout against the 3.3 V reference and so always read a negative
+  // differential, and the current converters read negative codes too while
+  // the outputs were disabled.  It only appeared once current actually
+  // flowed - and was then misread as the output stage breaking the converter.
+  //
+  // THE ALL-ONES TRAP still needs guarding, but on the bytes, not on bit 31.
+  // All-ones is not a documented pattern: positive overrange is SIG=MSB=1
+  // with the 24 result bits LOW, so 0xFFFFFFFF is neither overrange nor a
+  // reading.  And it must be caught explicitly, because 0xFFFFFFFF through
+  // the transform below gives exactly ZERO - & 0x7FFFFFFF -> 0x7FFFFFFF,
+  // << 1 -> 0xFFFFFFFE, as int32 -2, -2 / 256 truncates to 0 - so an absent
+  // or unpowered converter would otherwise report a legitimate-looking zero
+  // on the channel meant for small currents.
+  if (b0 == 0xFF && b1 == 0xFF && b2 == 0xFF && b3 == 0xFF) {
     out->code = 0;
-    out->rc = allones ? SMU_RC_ALLONES : SMU_RC_EOC;
+    out->rc = SMU_RC_ALLONES;
     return;
   }
 
@@ -229,7 +247,10 @@ static inline void smuAdcReadNow(uint8_t addr, SmuReading *out) {
       uint8_t b2 = Wire.read(), b3 = Wire.read();
       out->t_end = millis();
       smuAdcDecode(b0, b1, b2, b3, out);
-      if (out->rc != SMU_RC_EOC) return;   /* EOC set: not ready, wait again */
+      // Four bytes received means the part ACKed, which per the datasheet
+      // means the conversion was complete.  There is nothing further to wait
+      // for, including on an overrange - that IS the answer.
+      return;
     } else {
       while (Wire.available()) Wire.read();
       out->rc = (n == 0) ? SMU_RC_TIMEOUT : SMU_RC_SHORT;
