@@ -1,0 +1,700 @@
+{
+  "htmltpl v build": {
+    "scope": "html,markdown",
+    "prefix": "#v build",
+    "body": [
+      "<!--#v build-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:27"
+  },
+  "htmltpl vp build": {
+    "scope": "html,markdown",
+    "prefix": "#vp build",
+    "body": [
+      "<!--#vp build-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:27"
+  },
+  "htmltpl if build": {
+    "scope": "html,markdown",
+    "prefix": "#if build",
+    "body": [
+      "<!--#if build-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:27"
+  },
+  "htmltpl attr build": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr build",
+    "body": [
+      "data-tpl-attr=\"${1:value} build\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:27"
+  },
+  "htmltpl flag build": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag build",
+    "body": [
+      "data-tpl-flag=\"${1:checked} build\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:27"
+  },
+  "htmltpl v free_bytes": {
+    "scope": "html,markdown",
+    "prefix": "#v free_bytes",
+    "body": [
+      "<!--#v free_bytes-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:46"
+  },
+  "htmltpl vp free_bytes": {
+    "scope": "html,markdown",
+    "prefix": "#vp free_bytes",
+    "body": [
+      "<!--#vp free_bytes-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:46"
+  },
+  "htmltpl if free_bytes": {
+    "scope": "html,markdown",
+    "prefix": "#if free_bytes",
+    "body": [
+      "<!--#if free_bytes-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:46"
+  },
+  "htmltpl attr free_bytes": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr free_bytes",
+    "body": [
+      "data-tpl-attr=\"${1:value} free_bytes\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:46"
+  },
+  "htmltpl flag free_bytes": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag free_bytes",
+    "body": [
+      "data-tpl-flag=\"${1:checked} free_bytes\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:46"
+  },
+  "htmltpl v host": {
+    "scope": "html,markdown",
+    "prefix": "#v host",
+    "body": [
+      "<!--#v host-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:26"
+  },
+  "htmltpl vp host": {
+    "scope": "html,markdown",
+    "prefix": "#vp host",
+    "body": [
+      "<!--#vp host-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:26"
+  },
+  "htmltpl if host": {
+    "scope": "html,markdown",
+    "prefix": "#if host",
+    "body": [
+      "<!--#if host-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:26"
+  },
+  "htmltpl attr host": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr host",
+    "body": [
+      "data-tpl-attr=\"${1:value} host\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:26"
+  },
+  "htmltpl flag host": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag host",
+    "body": [
+      "data-tpl-flag=\"${1:checked} host\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:26"
+  },
+  "htmltpl v link_note": {
+    "scope": "html,markdown",
+    "prefix": "#v link_note",
+    "body": [
+      "<!--#v link_note-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:33"
+  },
+  "htmltpl vp link_note": {
+    "scope": "html,markdown",
+    "prefix": "#vp link_note",
+    "body": [
+      "<!--#vp link_note-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:33"
+  },
+  "htmltpl if link_note": {
+    "scope": "html,markdown",
+    "prefix": "#if link_note",
+    "body": [
+      "<!--#if link_note-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:33"
+  },
+  "htmltpl attr link_note": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr link_note",
+    "body": [
+      "data-tpl-attr=\"${1:value} link_note\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:33"
+  },
+  "htmltpl flag link_note": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag link_note",
+    "body": [
+      "data-tpl-flag=\"${1:checked} link_note\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:33"
+  },
+  "htmltpl v link_up": {
+    "scope": "html,markdown",
+    "prefix": "#v link_up",
+    "body": [
+      "<!--#v link_up-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:30"
+  },
+  "htmltpl vp link_up": {
+    "scope": "html,markdown",
+    "prefix": "#vp link_up",
+    "body": [
+      "<!--#vp link_up-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:30"
+  },
+  "htmltpl if link_up": {
+    "scope": "html,markdown",
+    "prefix": "#if link_up",
+    "body": [
+      "<!--#if link_up-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:30"
+  },
+  "htmltpl attr link_up": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr link_up",
+    "body": [
+      "data-tpl-attr=\"${1:value} link_up\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:30"
+  },
+  "htmltpl flag link_up": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag link_up",
+    "body": [
+      "data-tpl-flag=\"${1:checked} link_up\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:30"
+  },
+  "htmltpl v ota_pending": {
+    "scope": "html,markdown",
+    "prefix": "#v ota_pending",
+    "body": [
+      "<!--#v ota_pending-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:48"
+  },
+  "htmltpl vp ota_pending": {
+    "scope": "html,markdown",
+    "prefix": "#vp ota_pending",
+    "body": [
+      "<!--#vp ota_pending-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:48"
+  },
+  "htmltpl if ota_pending": {
+    "scope": "html,markdown",
+    "prefix": "#if ota_pending",
+    "body": [
+      "<!--#if ota_pending-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:48"
+  },
+  "htmltpl attr ota_pending": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr ota_pending",
+    "body": [
+      "data-tpl-attr=\"${1:value} ota_pending\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:48"
+  },
+  "htmltpl flag ota_pending": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag ota_pending",
+    "body": [
+      "data-tpl-flag=\"${1:checked} ota_pending\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:48"
+  },
+  "htmltpl v points_done": {
+    "scope": "html,markdown",
+    "prefix": "#v points_done",
+    "body": [
+      "<!--#v points_done-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:39"
+  },
+  "htmltpl vp points_done": {
+    "scope": "html,markdown",
+    "prefix": "#vp points_done",
+    "body": [
+      "<!--#vp points_done-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:39"
+  },
+  "htmltpl if points_done": {
+    "scope": "html,markdown",
+    "prefix": "#if points_done",
+    "body": [
+      "<!--#if points_done-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:39"
+  },
+  "htmltpl attr points_done": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr points_done",
+    "body": [
+      "data-tpl-attr=\"${1:value} points_done\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:39"
+  },
+  "htmltpl flag points_done": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag points_done",
+    "body": [
+      "data-tpl-flag=\"${1:checked} points_done\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:39"
+  },
+  "htmltpl v points_total": {
+    "scope": "html,markdown",
+    "prefix": "#v points_total",
+    "body": [
+      "<!--#v points_total-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:40"
+  },
+  "htmltpl vp points_total": {
+    "scope": "html,markdown",
+    "prefix": "#vp points_total",
+    "body": [
+      "<!--#vp points_total-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:40"
+  },
+  "htmltpl if points_total": {
+    "scope": "html,markdown",
+    "prefix": "#if points_total",
+    "body": [
+      "<!--#if points_total-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:40"
+  },
+  "htmltpl attr points_total": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr points_total",
+    "body": [
+      "data-tpl-attr=\"${1:value} points_total\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:40"
+  },
+  "htmltpl flag points_total": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag points_total",
+    "body": [
+      "data-tpl-flag=\"${1:checked} points_total\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:40"
+  },
+  "htmltpl v run_id": {
+    "scope": "html,markdown",
+    "prefix": "#v run_id",
+    "body": [
+      "<!--#v run_id-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:41"
+  },
+  "htmltpl vp run_id": {
+    "scope": "html,markdown",
+    "prefix": "#vp run_id",
+    "body": [
+      "<!--#vp run_id-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:41"
+  },
+  "htmltpl if run_id": {
+    "scope": "html,markdown",
+    "prefix": "#if run_id",
+    "body": [
+      "<!--#if run_id-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:41"
+  },
+  "htmltpl attr run_id": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr run_id",
+    "body": [
+      "data-tpl-attr=\"${1:value} run_id\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:41"
+  },
+  "htmltpl flag run_id": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag run_id",
+    "body": [
+      "data-tpl-flag=\"${1:checked} run_id\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:41"
+  },
+  "htmltpl v slot_mask": {
+    "scope": "html,markdown",
+    "prefix": "#v slot_mask",
+    "body": [
+      "<!--#v slot_mask-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:32"
+  },
+  "htmltpl vp slot_mask": {
+    "scope": "html,markdown",
+    "prefix": "#vp slot_mask",
+    "body": [
+      "<!--#vp slot_mask-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:32"
+  },
+  "htmltpl if slot_mask": {
+    "scope": "html,markdown",
+    "prefix": "#if slot_mask",
+    "body": [
+      "<!--#if slot_mask-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:32"
+  },
+  "htmltpl attr slot_mask": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr slot_mask",
+    "body": [
+      "data-tpl-attr=\"${1:value} slot_mask\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:32"
+  },
+  "htmltpl flag slot_mask": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag slot_mask",
+    "body": [
+      "data-tpl-flag=\"${1:checked} slot_mask\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:32"
+  },
+  "htmltpl v slots": {
+    "scope": "html,markdown",
+    "prefix": "#v slots",
+    "body": [
+      "<!--#v slots-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:31"
+  },
+  "htmltpl vp slots": {
+    "scope": "html,markdown",
+    "prefix": "#vp slots",
+    "body": [
+      "<!--#vp slots-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:31"
+  },
+  "htmltpl if slots": {
+    "scope": "html,markdown",
+    "prefix": "#if slots",
+    "body": [
+      "<!--#if slots-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:31"
+  },
+  "htmltpl attr slots": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr slots",
+    "body": [
+      "data-tpl-attr=\"${1:value} slots\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:31"
+  },
+  "htmltpl flag slots": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag slots",
+    "body": [
+      "data-tpl-flag=\"${1:checked} slots\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:31"
+  },
+  "htmltpl v sweep_running": {
+    "scope": "html,markdown",
+    "prefix": "#v sweep_running",
+    "body": [
+      "<!--#v sweep_running-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:38"
+  },
+  "htmltpl vp sweep_running": {
+    "scope": "html,markdown",
+    "prefix": "#vp sweep_running",
+    "body": [
+      "<!--#vp sweep_running-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:38"
+  },
+  "htmltpl if sweep_running": {
+    "scope": "html,markdown",
+    "prefix": "#if sweep_running",
+    "body": [
+      "<!--#if sweep_running-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:38"
+  },
+  "htmltpl attr sweep_running": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr sweep_running",
+    "body": [
+      "data-tpl-attr=\"${1:value} sweep_running\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:38"
+  },
+  "htmltpl flag sweep_running": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag sweep_running",
+    "body": [
+      "data-tpl-flag=\"${1:checked} sweep_running\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:38"
+  },
+  "htmltpl v token_ok": {
+    "scope": "html,markdown",
+    "prefix": "#v token_ok",
+    "body": [
+      "<!--#v token_ok-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:47"
+  },
+  "htmltpl vp token_ok": {
+    "scope": "html,markdown",
+    "prefix": "#vp token_ok",
+    "body": [
+      "<!--#vp token_ok-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:47"
+  },
+  "htmltpl if token_ok": {
+    "scope": "html,markdown",
+    "prefix": "#if token_ok",
+    "body": [
+      "<!--#if token_ok-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:47"
+  },
+  "htmltpl attr token_ok": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr token_ok",
+    "body": [
+      "data-tpl-attr=\"${1:value} token_ok\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:47"
+  },
+  "htmltpl flag token_ok": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag token_ok",
+    "body": [
+      "data-tpl-flag=\"${1:checked} token_ok\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:47"
+  },
+  "htmltpl v uptime_s": {
+    "scope": "html,markdown",
+    "prefix": "#v uptime_s",
+    "body": [
+      "<!--#v uptime_s-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:45"
+  },
+  "htmltpl vp uptime_s": {
+    "scope": "html,markdown",
+    "prefix": "#vp uptime_s",
+    "body": [
+      "<!--#vp uptime_s-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:45"
+  },
+  "htmltpl if uptime_s": {
+    "scope": "html,markdown",
+    "prefix": "#if uptime_s",
+    "body": [
+      "<!--#if uptime_s-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:45"
+  },
+  "htmltpl attr uptime_s": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr uptime_s",
+    "body": [
+      "data-tpl-attr=\"${1:value} uptime_s\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:45"
+  },
+  "htmltpl flag uptime_s": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag uptime_s",
+    "body": [
+      "data-tpl-flag=\"${1:checked} uptime_s\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:45"
+  },
+  "htmltpl v verdict": {
+    "scope": "html,markdown",
+    "prefix": "#v verdict",
+    "body": [
+      "<!--#v verdict-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:42"
+  },
+  "htmltpl vp verdict": {
+    "scope": "html,markdown",
+    "prefix": "#vp verdict",
+    "body": [
+      "<!--#vp verdict-->${1:sample}<!--#/-->"
+    ],
+    "description": "preview form - read-only: a form may not write it - ct_vars.h:42"
+  },
+  "htmltpl if verdict": {
+    "scope": "html,markdown",
+    "prefix": "#if verdict",
+    "body": [
+      "<!--#if verdict-->$0<!--#/-->"
+    ],
+    "description": "read-only: a form may not write it - ct_vars.h:42"
+  },
+  "htmltpl attr verdict": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-attr verdict",
+    "body": [
+      "data-tpl-attr=\"${1:value} verdict\" ${1:value}=\"${2:sample}\""
+    ],
+    "description": "into an attribute, before its sample - read-only: a form may not write it - ct_vars.h:42"
+  },
+  "htmltpl flag verdict": {
+    "scope": "html,markdown",
+    "prefix": "data-tpl-flag verdict",
+    "body": [
+      "data-tpl-flag=\"${1:checked} verdict\""
+    ],
+    "description": "a boolean attribute, when true - read-only: a form may not write it - ct_vars.h:42"
+  },
+  "htmltpl .anybad": {
+    "scope": "html,markdown",
+    "prefix": "#if .anybad",
+    "body": [
+      "<!--#if .anybad-->$0<!--#/-->"
+    ],
+    "description": "true if any field failed validation"
+  },
+  "htmltpl .unknown": {
+    "scope": "html,markdown",
+    "prefix": "#if .unknown",
+    "body": [
+      "<!--#if .unknown-->$0<!--#/-->"
+    ],
+    "description": "true if a field name was not recognized"
+  },
+  "htmltpl .readonly": {
+    "scope": "html,markdown",
+    "prefix": "#if .readonly",
+    "body": [
+      "<!--#if .readonly-->$0<!--#/-->"
+    ],
+    "description": "true if a form tried to write a read-only variable"
+  },
+  "htmltpl else": {
+    "scope": "html,markdown",
+    "prefix": "#else",
+    "body": [
+      "<!--#else-->"
+    ],
+    "description": "the other branch of the enclosing #if"
+  },
+  "htmltpl close": {
+    "scope": "html,markdown",
+    "prefix": "#/",
+    "body": [
+      "<!--#/-->"
+    ],
+    "description": "closes #if, #each or #vp. The word after the slash is optional and checked at build time"
+  },
+  "htmltpl vraw": {
+    "scope": "html,markdown",
+    "prefix": "#vraw",
+    "body": [
+      "<!--#vraw ${1:name}-->"
+    ],
+    "description": "emit WITHOUT escaping. For JSON and pre-formed markup only - at any site that echoes submitted text this is an XSS vector"
+  },
+  "htmltpl comment": {
+    "scope": "html,markdown",
+    "prefix": "#!",
+    "body": [
+      "<!--#! ${1:note} -->"
+    ],
+    "description": "stripped at build time; never reaches the browser"
+  },
+  "htmltpl index": {
+    "scope": "html,markdown",
+    "prefix": "#v .i",
+    "body": [
+      "<!--#v .i-->"
+    ],
+    "description": "0-based row index. Valid only inside an #each block"
+  },
+  "htmltpl csrf": {
+    "scope": "html,markdown",
+    "prefix": "#v .csrf",
+    "body": [
+      "<!--#v .csrf-->"
+    ],
+    "description": "the per-boot CSRF token"
+  },
+  "htmltpl csrf-field": {
+    "scope": "html,markdown",
+    "prefix": "#csrf-field",
+    "body": [
+      "<input type=\"hidden\" name=\"_csrf\" value=\"<!--#v .csrf-->\">"
+    ],
+    "description": "the hidden field every POST form needs. feed() recognizes _csrf, so an ordinary <form> needs no extra call"
+  },
+  "htmltpl each": {
+    "scope": "html,markdown",
+    "prefix": "#each",
+    "body": [
+      "<!--#each ${1:list}-->",
+      "\t$0",
+      "<!--#/each-->"
+    ],
+    "description": "repeat the body once per row"
+  },
+  "htmltpl if-cmp": {
+    "scope": "html,markdown",
+    "prefix": "#if ==",
+    "body": [
+      "<!--#if ${1:name} ${2|==,!=,<,>,<=,>=|} ${3:literal}-->$0<!--#/-->"
+    ],
+    "description": "compare against a literal. Typed by the registered variable, not by the literal; there is no arithmetic and no && or ||"
+  }
+}

@@ -18,6 +18,11 @@ secrets.h
 api_token.h
 *_private_key.pem
 
+# The API token seed.  It never enters the repository and never enters an
+# image: tools/mkapitoken.py reads it here and writes only SHA-256 of the
+# derived token into the generated header.
+tools/.apiseed
+
 # Bench captures land here before they are curated into docs/.
 captures/
 *.raw.txt

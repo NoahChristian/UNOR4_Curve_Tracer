@@ -1,0 +1,199 @@
+/* CurveTracer control page.
+ *
+ * Dark by default, because this is an instrument screen that sits beside a
+ * bench and a graticule reads better on dark.  Colors are defined once as
+ * tokens so the chart in app.js and the page agree without either duplicating
+ * a literal - a trace color that drifts from its legend swatch is a chart that
+ * lies about which curve is which.
+ */
+
+:root {
+  --bg:        #10151a;
+  --panel:     #171e26;
+  --panel-2:   #1e262f;
+  --ink:       #dde6ef;
+  --ink-dim:   #8a9aab;
+  --rule:      #2a3642;
+  --grid:      #253140;
+  --grid-axis: #44596c;
+  --ok:        #5fd38d;
+  --bad:       #ff6b6b;
+  --warn:      #f0b429;
+  --accent:    #4aa8ff;
+
+  /* The trace palette.  Chosen to stay distinguishable in order, because the
+     curves of a family are an ordered set and a reader follows them by
+     stepping Vbe, not by hunting for a hue. */
+  --t0: #4aa8ff;
+  --t1: #5fd38d;
+  --t2: #f0b429;
+  --t3: #ff8f5a;
+  --t4: #c58aff;
+  --t5: #4fd6d6;
+  --t6: #ff6b6b;
+  --t7: #a0b4c8;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+header {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--panel);
+}
+
+h1 { margin: 0; font-size: 19px; letter-spacing: 0.02em; }
+h2 { margin: 0; font-size: 15px; font-weight: 600; }
+
+.sub { margin: 4px 0 0; color: var(--ink-dim); font-size: 13px; }
+.ok   { color: var(--ok); }
+.bad  { color: var(--bad); }
+.warn {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--warn);
+  background: #241e10;
+  color: #ffd98a;
+  font-size: 13px;
+}
+
+main {
+  display: grid;
+  gap: 14px;
+  padding: 14px 18px 28px;
+  max-width: 1100px;
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 12px 14px 14px;
+}
+
+.panelhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.chartctl {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-dim);
+}
+.chartctl label { display: flex; align-items: center; gap: 4px; }
+
+/* The chart box owns its own height so the SVG has something to measure
+   against.  An SVG sized only by its viewBox collapses to nothing inside a
+   grid item, which looks exactly like a drawing bug. */
+.chart {
+  position: relative;
+  width: 100%;
+  height: 420px;
+  background: #0c1116;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.chart svg { display: block; width: 100%; height: 100%; }
+
+.readout {
+  margin: 8px 0 0;
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--ink);
+  min-height: 1.4em;
+}
+
+.note {
+  margin: 6px 0 0;
+  color: var(--ink-dim);
+  font-size: 12px;
+  min-height: 1.4em;
+}
+
+.status {
+  margin: 10px 0 0;
+  font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--ink);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px 12px;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--ink-dim);
+}
+
+input, select {
+  background: var(--panel-2);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 6px 7px;
+  font: 13px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+input:focus, select:focus { outline: 1px solid var(--accent); }
+
+.actions { margin: 12px 0 0; display: flex; gap: 8px; flex-wrap: wrap; }
+
+button {
+  background: var(--panel-2);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 7px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+button:hover { border-color: var(--grid-axis); }
+button.primary { background: #15395c; border-color: #2d6da3; }
+button.danger  { background: #3d1a1a; border-color: #7a3030; color: #ffc9c9; }
+button:disabled { opacity: 0.45; cursor: default; }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td {
+  text-align: right;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--rule);
+  font-variant-numeric: tabular-nums;
+}
+th { color: var(--ink-dim); font-weight: 600; font-size: 12px; }
+th:first-child, td:first-child { text-align: left; }
+td.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+/* Light mode, for anyone reading this on a laptop away from the bench. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg:        #f4f6f8;
+    --panel:     #ffffff;
+    --panel-2:   #f0f3f6;
+    --ink:       #1b2430;
+    --ink-dim:   #5b6b7c;
+    --rule:      #d6dde4;
+    --grid:      #e3e9ef;
+    --grid-axis: #9fb0c0;
+  }
+  :root:not([data-theme="dark"]) .chart { background: #fbfcfd; }
+  :root:not([data-theme="dark"]) .warn  { background: #fff6e0; color: #6b4e08; }
+}

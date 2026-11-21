@@ -1,0 +1,128 @@
+/**************************************************************************
+Inter-processor link: ESP32-S3 host -> RA4M1 SMU slave
+SPDX-License-Identifier: MIT
+
+Line-oriented ASCII over the UART between the two chips on this board, '\n'
+terminated.  A malformed line is dropped rather than answered, so either side
+resynchronizes at the next newline instead of generating chatter.
+
+SI CROSSES THIS LINK, NOT ONLY RAW CODES, and that is the one place this
+project departs from the pattern it inherited.  The reason is where the
+calibration lives: each EasySMU board carries its own cal in a 24LC025 on the
+I2C bus the RA4M1 owns, so converting on the RA4M1 uses cal where it is read
+instead of shipping it across the link to be applied on the far side.
+
+  * setpoints cross as SI, and the slave echoes back the CODES it derived, so
+    the host can assert they match what smucal.h predicts.  A mismatch means
+    the two chips disagree about calibration - the one failure this split
+    introduces - and it surfaces on every setpoint instead of inside a curve.
+  * readings cross as code AND SI together.  The extra bytes buy back the only
+    real advantage of a codes-only link: a recorded run stays RECALIBRATABLE,
+    because the codes it was derived from are in the CSV beside the volts.
+
+  host -> slave                  slave -> host
+  P?                             p <ms> <seq> <state> <mask>
+  B?                             b <n> <slotmask>
+  C? <slot>                      c <slot> <key> <vsl> <vmo> <vml> <iml> <ir> <io> <chk>
+  S <slot> <v> <isrc> <isnk>     s <slot> <va> <vb> <vc>
+  E <slot> <0|1>                 e <slot> <0|1>
+  R <slotmask>                   r <slot> <vc> <ic> <volts> <amps> <vok> <iok> <fl> <t0> <t1>
+                                 rr <seq> <ms> <n>          GROUP TERMINATOR
+  X                              x
+  (any)                          ! <text>                   log line
+
+FOUR PROPERTIES ENFORCED BY THE PROTOCOL'S SHAPE RATHER THAN BY COMMENT:
+
+  * THERE IS NO SINGLE-READ VERB.  R performs a discard pass across every
+    requested converter and then a collect pass, and replies only with collect
+    values.  A caller cannot ask for one read, because the protocol cannot
+    express one.  The stale-by-one-conversion rule is therefore impossible to
+    forget rather than merely documented.
+  * `rr` IS THE GROUP TERMINATOR and the only thing that advances the group
+    sequence.  Watching a reading counter change is right for a one-line
+    reply; a multi-line group needs a terminator or a half-arrived group
+    looks complete.
+  * S CARRIES ALL THREE DAC CHANNELS, so a point's voltage and its two
+    compliance limits cannot be split across loop passes or interleaved with
+    another caller.  There is no window where a new voltage is live against an
+    old limit.
+  * X IS UNCONDITIONAL and is never gated behind a running sweep.
+ **************************************************************************/
+#pragma once
+
+#include <Arduino.h>
+#include <smucal.h>
+
+// Keep this well inside the slave's own watchdog, which goes safe on host
+// silence.  A heartbeat costs three bytes.
+#define LINK_PING_MS        2000UL
+
+// No reply of any kind for this long and the link is down.  Must exceed the
+// longest window in which the slave is legitimately deaf - a group read with
+// its discard pass, one conversion and its collect pass, about 470 ms - by
+// enough that normal operation never trips it.  3x, not 1.1x.
+#define LINK_STALE_MS       4000UL
+
+// A group read that has not terminated in this long has failed.  One
+// conversion is ~160 ms and a group costs about two of them plus I2C, so this
+// is several times the worst case and still fast enough to report.
+#define LINK_GROUP_TMO_MS   1200UL
+
+#define LINK_MAX_SLOTS      8
+#define LINK_LINE_MAX       192
+
+// One channel's settled reading.  Codes AND SI, for the reason in the header.
+typedef struct {
+  int32_t  vcode, icode;
+  float    volts, amps;
+  bool     vok, iok;
+  uint16_t flags;
+  uint32_t t0_ms, t1_ms;      // slave-stamped, both reads of the collect pass
+  bool     valid;
+} LinkReading;
+
+void     linkBegin(void);
+void     linkPump(void);               // call every loop pass; never blocks
+
+bool     linkUp(void);
+uint32_t linkLastRxMs(void);
+uint32_t linkGroupSeq(void);           // advanced only by `rr`
+
+// Discovery, once at startup and on every detected slave reboot.  The slave
+// reads its address translator at power-on only, so a board added mid-run is
+// invisible to it and must not renumber the others.
+void     linkRequestInventory(void);
+uint8_t  linkSlotMask(void);
+uint8_t  linkSlotCount(void);
+
+// The cal record for one slot, as the slave read it from that board's EEPROM.
+// The host uses it ONLY to predict code ranges for its gates - it never
+// converts a reading - so there is one definition of the transform and two
+// users of it, not two copies.
+const SmuCal *linkCal(uint8_t slot);
+bool     linkCalValid(uint8_t slot);
+uint16_t linkCalSelfCheck(uint8_t slot);
+
+// Commands.  Each returns false if the line could not be queued, which on
+// this link means the slave is not up rather than that the write failed.
+bool     linkSetpoint(uint8_t slot, float volts, float iSrcA, float iSnkA);
+bool     linkEnable(uint8_t slot, bool on);
+bool     linkReadGroup(uint8_t slotMask);
+bool     linkSafeAll(void);
+
+// The outcome of the most recent R.  linkGroupPending() is true from the
+// moment R goes out until `rr` arrives or the timeout lapses.
+bool     linkGroupPending(void);
+bool     linkGroupTimedOut(void);
+const LinkReading *linkReading(uint8_t slot);
+
+// Echoed setpoint codes, for the host-side assertion described in the header.
+bool     linkLastSetpointCodes(uint8_t slot, uint16_t *va, uint16_t *vb, uint16_t *vc);
+
+// True once, when a slave reboot has been detected and not yet acted on.  The
+// slave is reflashed far more often than the host, so re-seeding on its boot
+// rather than on a schedule is what keeps the two in step.
+bool     linkTakeSlaveReboot(void);
+
+// The slave's last log line, for the diagnostics page.  Not parsed.
+const char *linkLastNote(void);

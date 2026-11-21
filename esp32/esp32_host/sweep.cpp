@@ -1,0 +1,512 @@
+// The sweep sequencer.  See sweep.h for the design and the two structural
+// safety properties.
+
+#include "sweep.h"
+
+#include <math.h>
+#include <orderpolicy.h>
+
+#include "link.h"
+#include "runstore.h"
+
+/* ------------------------------------------------------------- limits  --- */
+
+// The compliance window the hardware can actually set.  Below about 1 mA the
+// limit DAC is uncalibrated territory and the limit is not trustworthy; above
+// 40 mA the output stage cannot hold it.  The project ceiling is 20 mA, well
+// inside both.
+#define GATE_ILIM_MIN_A     0.001f
+#define GATE_ILIM_MAX_A     0.020f
+
+// The source range.  +-12 V at the output; kept symmetric and a little inside
+// so a gate failure is never the first thing a user meets.
+#define GATE_V_MIN         -11.0f
+#define GATE_V_MAX          11.0f
+
+#define GATE_SETTLE_MIN_MS   150UL   // below one conversion no window is clean
+#define GATE_POINTS_MAX      4096
+
+typedef enum {
+  G_OK = 0, G_SLOTS, G_SAME_SLOT, G_SLOT_ABSENT, G_CAL,
+  G_N_CURVES, G_N_VCE, G_V_RANGE, G_ILIM_RANGE, G_POWER,
+  G_SETTLE, G_POINTS, G_FLASH, G_LINK
+} GateId;
+
+static char gWhy[128];
+static char gRunWhy[96];
+
+/* -------------------------------------------------------------- state  --- */
+
+static CtPlan    gPlan;
+static SeqPhase  gPhase      = SQ_IDLE;
+static CtVerdict gVerdict    = CT_VERDICT_RUNNING;
+static uint32_t  gRunId      = 0;
+static uint32_t  gStartMs    = 0;
+static uint32_t  gDueMs      = 0;
+static uint32_t  gGroupSeqAt = 0;
+
+static uint8_t   gCurve      = 0;   // outer axis position
+static uint16_t  gVisit      = 0;   // inner axis visit counter
+static uint16_t  gDone       = 0;
+static uint16_t  gTotal      = 0;
+static bool      gOwns       = false;
+
+static float     gVceNow     = 0.0f;
+
+/* --------------------------------------------------------------- gates --- */
+
+void seqPlanDefaults(CtPlan *p) {
+  if (!p) return;
+  memset(p, 0, sizeof(*p));
+  p->slot_base   = 1;
+  p->slot_coll   = 0;
+  p->vbe[0]      = 0.600f;
+  p->vbe[1]      = 0.620f;
+  p->vbe[2]      = 0.640f;
+  p->vbe[3]      = 0.655f;
+  p->n_vbe       = 4;
+  p->vce_min     = 0.0f;
+  p->vce_max     = 8.0f;
+  p->n_vce       = 17;
+  p->ilim_coll_a = 0.020f;
+  p->ilim_base_a = 0.002f;
+  p->order       = ORD_INTERLEAVED;
+  p->settle_ms   = 250UL;
+  p->p_max_w     = 0.300f;
+}
+
+const char *seqGateName(uint8_t g) {
+  switch ((GateId)g) {
+    case G_OK:          return "ok";
+    case G_SLOTS:       return "bound_exists";
+    case G_SAME_SLOT:   return "no_double_bind";
+    case G_SLOT_ABSENT: return "slot_absent";
+    case G_CAL:         return "cal_selfcheck";
+    case G_N_CURVES:    return "curve_count";
+    case G_N_VCE:       return "point_count";
+    case G_V_RANGE:     return "v_range";
+    case G_ILIM_RANGE:  return "compliance_range";
+    case G_POWER:       return "dut_power";
+    case G_SETTLE:      return "settle_floor";
+    case G_POINTS:      return "point_count";
+    case G_FLASH:       return "flash_free";
+    case G_LINK:        return "link_up";
+  }
+  return "unknown";
+}
+
+const char *seqGateWhy(void) { return gWhy; }
+
+uint8_t seqGate(const CtPlan *p) {
+  gWhy[0] = '\0';
+  if (!p) { snprintf(gWhy, sizeof(gWhy), "no plan"); return G_SLOTS; }
+
+  if (p->slot_base >= LINK_MAX_SLOTS || p->slot_coll >= LINK_MAX_SLOTS) {
+    snprintf(gWhy, sizeof(gWhy), "slot out of range: base=%u coll=%u",
+             p->slot_base, p->slot_coll);
+    return G_SLOTS;
+  }
+  if (p->slot_base == p->slot_coll) {
+    snprintf(gWhy, sizeof(gWhy), "base and collector are both slot %u",
+             p->slot_base);
+    return G_SAME_SLOT;
+  }
+
+  if (!linkUp()) {
+    snprintf(gWhy, sizeof(gWhy), "link to the SMU controller is down");
+    return G_LINK;
+  }
+
+  const uint8_t mask = linkSlotMask();
+  if (!(mask & (1u << p->slot_base)) || !(mask & (1u << p->slot_coll))) {
+    snprintf(gWhy, sizeof(gWhy),
+             "inventory mask 0x%02X does not hold both slot %u and slot %u",
+             mask, p->slot_base, p->slot_coll);
+    return G_SLOT_ABSENT;
+  }
+
+  // The cal self-check is a GATE, not a warning.  A record with a flipped bit
+  // yields a curve that looks entirely reasonable and is wrong by a scale
+  // factor; letting the run proceed produces data nobody can later identify
+  // as bad.
+  for (uint8_t k = 0; k < 2; k++) {
+    const uint8_t s = k ? p->slot_coll : p->slot_base;
+    if (!linkCalValid(s)) {
+      snprintf(gWhy, sizeof(gWhy),
+               "slot %u cal self-check returned 0x%04X", s, linkCalSelfCheck(s));
+      return G_CAL;
+    }
+  }
+
+  if (p->n_vbe == 0 || p->n_vbe > SEQ_MAX_CURVES) {
+    snprintf(gWhy, sizeof(gWhy), "n_vbe=%u, limit is 1..%d",
+             p->n_vbe, SEQ_MAX_CURVES);
+    return G_N_CURVES;
+  }
+  if (p->n_vce < 2 || p->n_vce > SEQ_MAX_VCE) {
+    snprintf(gWhy, sizeof(gWhy), "n_vce=%u, limit is 2..%d",
+             p->n_vce, SEQ_MAX_VCE);
+    return G_N_VCE;
+  }
+
+  for (uint8_t i = 0; i < p->n_vbe; i++) {
+    if (isnan(p->vbe[i]) || p->vbe[i] < GATE_V_MIN || p->vbe[i] > GATE_V_MAX) {
+      snprintf(gWhy, sizeof(gWhy), "vbe[%u]=%.4f outside %.1f..%.1f V",
+               i, (double)p->vbe[i], (double)GATE_V_MIN, (double)GATE_V_MAX);
+      return G_V_RANGE;
+    }
+  }
+  if (isnan(p->vce_min) || isnan(p->vce_max) ||
+      p->vce_min < GATE_V_MIN || p->vce_max > GATE_V_MAX ||
+      p->vce_max <= p->vce_min) {
+    snprintf(gWhy, sizeof(gWhy), "vce %.4f..%.4f outside %.1f..%.1f V or not rising",
+             (double)p->vce_min, (double)p->vce_max,
+             (double)GATE_V_MIN, (double)GATE_V_MAX);
+    return G_V_RANGE;
+  }
+
+  // Absence is an error, not a default.  A compliance limit that was never
+  // stated is the one input whose default would make every power gate pass.
+  if (isnan(p->ilim_coll_a) || p->ilim_coll_a < GATE_ILIM_MIN_A ||
+      p->ilim_coll_a > GATE_ILIM_MAX_A ||
+      isnan(p->ilim_base_a) || p->ilim_base_a < GATE_ILIM_MIN_A ||
+      p->ilim_base_a > GATE_ILIM_MAX_A) {
+    snprintf(gWhy, sizeof(gWhy),
+             "compliance coll=%.4f base=%.4f A, window is %.3f..%.3f A",
+             (double)p->ilim_coll_a, (double)p->ilim_base_a,
+             (double)GATE_ILIM_MIN_A, (double)GATE_ILIM_MAX_A);
+    return G_ILIM_RANGE;
+  }
+
+  if (isnan(p->p_max_w) || p->p_max_w <= 0.0f) {
+    snprintf(gWhy, sizeof(gWhy), "p_max_w not declared");
+    return G_POWER;
+  }
+  const float worst = fmaxf(fabsf(p->vce_max), fabsf(p->vce_min)) * p->ilim_coll_a;
+  if (worst > p->p_max_w) {
+    snprintf(gWhy, sizeof(gWhy),
+             "worst case %.3f W (%.2f V x %.4f A) exceeds declared %.3f W",
+             (double)worst, (double)p->vce_max, (double)p->ilim_coll_a,
+             (double)p->p_max_w);
+    return G_POWER;
+  }
+
+  if (p->settle_ms < GATE_SETTLE_MIN_MS) {
+    snprintf(gWhy, sizeof(gWhy),
+             "settle %lums is under one conversion (%lums), so no reading "
+             "window is clean",
+             (unsigned long)p->settle_ms, (unsigned long)GATE_SETTLE_MIN_MS);
+    return G_SETTLE;
+  }
+
+  const uint32_t pts = (uint32_t)p->n_vbe * (uint32_t)p->n_vce;
+  if (pts > GATE_POINTS_MAX) {
+    snprintf(gWhy, sizeof(gWhy), "%lu points exceeds %d",
+             (unsigned long)pts, GATE_POINTS_MAX);
+    return G_POINTS;
+  }
+
+  // 20% headroom, not "will it fit".  A run that fills the filesystem leaves
+  // no room for the meta record that says what it was, and an unidentifiable
+  // run is not a record.
+  const uint32_t need = pts * RUNSTORE_BYTES_PER_ROW + 4096UL;
+  const uint32_t have = runstoreFreeBytes();
+  if (have < need + need / 5UL) {
+    snprintf(gWhy, sizeof(gWhy),
+             "needs %lu B plus 20%% headroom, %lu B free",
+             (unsigned long)need, (unsigned long)have);
+    return G_FLASH;
+  }
+
+  return G_OK;
+}
+
+uint32_t seqEstimateMs(const CtPlan *p) {
+  if (!p) return 0;
+  const uint32_t pts = (uint32_t)p->n_vbe * (uint32_t)p->n_vce;
+  // Per point: the setpoint write, the settle, then a group read costing a
+  // discard pass, one conversion and a collect pass.  ~310 ms for the read on
+  // measured hardware, which is I2C-bound and does not grow with channel
+  // count.
+  return pts * (p->settle_ms + 310UL + 20UL);
+}
+
+/* --------------------------------------------------------------- start --- */
+
+static float vceAt(const CtPlan *p, uint16_t visit, uint32_t *idxOut) {
+  const uint32_t idx =
+      ctVisitIndex((CtOrderPolicy)p->order, p->n_vce, visit, 0);
+  if (idxOut) *idxOut = idx;
+  if (p->n_vce < 2) return p->vce_min;
+  return p->vce_min +
+         (p->vce_max - p->vce_min) * (float)idx / (float)(p->n_vce - 1);
+}
+
+bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
+  if (seqRunning()) return false;
+  if (!p) return false;
+  if (seqGate(p) != G_OK) return false;
+
+  gPlan    = *p;
+  gPhase   = SQ_ARM;
+  gVerdict = CT_VERDICT_RUNNING;
+  gCurve   = 0;
+  gVisit   = 0;
+  gDone    = 0;
+  gTotal   = (uint16_t)((uint32_t)gPlan.n_vbe * (uint32_t)gPlan.n_vce);
+  gStartMs = millis();
+  gDueMs   = gStartMs;
+  gOwns    = true;
+  gRunWhy[0] = '\0';
+
+  gRunId = runstoreOpen(&gPlan);
+  if (!gRunId) {
+    gPhase   = SQ_FAULT;
+    gVerdict = CT_VERDICT_FAULTED;
+    snprintf(gRunWhy, sizeof(gRunWhy), "could not open a run directory");
+    return false;
+  }
+  if (runIdOut) *runIdOut = gRunId;
+  return true;
+}
+
+void seqAbort(const char *why) {
+  if (!seqRunning()) return;
+  snprintf(gRunWhy, sizeof(gRunWhy), "%s", why ? why : "aborted");
+  // Cooperative: the pump notices at the next boundary and walks out through
+  // DISABLE and SAFE_POST, so the outputs come down in the right order and
+  // the run file is closed properly.
+  gVerdict = CT_VERDICT_ABORTED;
+  gPhase   = SQ_DISABLE;
+}
+
+void seqPanic(const char *why) {
+  snprintf(gRunWhy, sizeof(gRunWhy), "%s", why ? why : "panic");
+  // Disable first, then safe-all, both NOW.  Not queued, not at the next
+  // boundary.  Ordering matters: the enable register is the one write that
+  // stops current flowing, so it goes before anything that moves a setpoint.
+  linkEnable(gPlan.slot_base, false);
+  linkEnable(gPlan.slot_coll, false);
+  linkSafeAll();
+  runstoreClose(gRunId, CT_VERDICT_FAULTED, gRunWhy);
+  gVerdict = CT_VERDICT_FAULTED;
+  gPhase   = SQ_FAULT;
+  gOwns    = false;
+}
+
+/* ---------------------------------------------------------------- pump --- */
+
+void seqPump(void) {
+  if (gPhase == SQ_IDLE || gPhase == SQ_DONE ||
+      gPhase == SQ_ABORT || gPhase == SQ_FAULT) return;
+
+  const uint32_t now = millis();
+
+  // The link going away mid-sweep is a panic, not an abort.  A cooperative
+  // walk-out needs the link to issue its disables, so waiting for a boundary
+  // to discover the link is gone would leave the bias up.  The slave's own
+  // watchdog is the backstop underneath this, not a substitute for it.
+  if (gPhase != SQ_SAFE_POST && !linkUp()) {
+    seqPanic("link went down mid-sweep");
+    return;
+  }
+
+  switch (gPhase) {
+
+    case SQ_ARM:
+      // Re-gated here even though seqStart() gated already: between the HTTP
+      // request and this pass the link may have dropped or a slot gone away.
+      if (seqGate(&gPlan) != G_OK) {
+        snprintf(gRunWhy, sizeof(gRunWhy), "gate %s at arm", seqGateWhy());
+        gVerdict = CT_VERDICT_FAULTED;
+        gPhase   = SQ_SAFE_POST;
+        break;
+      }
+      gPhase = SQ_SAFE_PRE;
+      break;
+
+    case SQ_SAFE_PRE:
+      linkSafeAll();
+      gDueMs = now + 50UL;
+      gPhase = SQ_LIMITS;
+      break;
+
+    case SQ_LIMITS:
+      if ((int32_t)(now - gDueMs) < 0) break;
+      // Limits before enable, and this is the ONLY edge into SQ_ENABLE.
+      linkSetpoint(gPlan.slot_base, 0.0f, gPlan.ilim_base_a, gPlan.ilim_base_a);
+      linkSetpoint(gPlan.slot_coll, 0.0f, gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+      gDueMs = now + 50UL;
+      gPhase = SQ_ENABLE;
+      break;
+
+    case SQ_ENABLE:
+      if ((int32_t)(now - gDueMs) < 0) break;
+      linkEnable(gPlan.slot_base, true);
+      linkEnable(gPlan.slot_coll, true);
+      gDueMs = now + gPlan.settle_ms;
+      gPhase = SQ_SET;
+      break;
+
+    case SQ_SET: {
+      if ((int32_t)(now - gDueMs) < 0) break;
+      uint32_t idx = 0;
+      gVceNow = vceAt(&gPlan, gVisit, &idx);
+      linkSetpoint(gPlan.slot_base, gPlan.vbe[gCurve],
+                   gPlan.ilim_base_a, gPlan.ilim_base_a);
+      linkSetpoint(gPlan.slot_coll, gVceNow,
+                   gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+      gDueMs = now + gPlan.settle_ms;
+      gPhase = SQ_SETTLE;
+      break;
+    }
+
+    case SQ_SETTLE:
+      if ((int32_t)(now - gDueMs) < 0) break;
+      gPhase = SQ_READ_REQ;
+      break;
+
+    case SQ_READ_REQ:
+      gGroupSeqAt = linkGroupSeq();
+      linkReadGroup((uint8_t)((1u << gPlan.slot_base) | (1u << gPlan.slot_coll)));
+      gPhase = SQ_READ_WAIT;
+      break;
+
+    case SQ_READ_WAIT:
+      // Completion is the GROUP TERMINATOR advancing, not a reading arriving.
+      // A group is several lines, and the first of them arriving says nothing
+      // about the rest.
+      if (linkGroupSeq() != gGroupSeqAt) { gPhase = SQ_RECORD; break; }
+      if (linkGroupTimedOut()) {
+        snprintf(gRunWhy, sizeof(gRunWhy),
+                 "group read timed out at point %u", gDone);
+        gVerdict = CT_VERDICT_PARTIAL;
+        gPhase   = SQ_DISABLE;
+      }
+      break;
+
+    case SQ_RECORD: {
+      const LinkReading *b = linkReading(gPlan.slot_base);
+      const LinkReading *c = linkReading(gPlan.slot_coll);
+      if (!b || !c || !b->valid || !c->valid) {
+        snprintf(gRunWhy, sizeof(gRunWhy),
+                 "group terminated without both readings at point %u", gDone);
+        gVerdict = CT_VERDICT_PARTIAL;
+        gPhase   = SQ_DISABLE;
+        break;
+      }
+
+      // Compliance violated BY MEASUREMENT is a panic.  The limiter is
+      // supposed to hold this; if the measured current is above the limit the
+      // limiter is not working, and no further point should be taken.
+      if (c->amps > gPlan.ilim_coll_a * 1.25f) {
+        seqPanic("measured collector current above its compliance limit");
+        break;
+      }
+
+      uint32_t idx = 0;
+      (void)vceAt(&gPlan, gVisit, &idx);
+
+      RunRow row;
+      row.seq       = gDone;
+      row.curve     = gCurve;
+      row.visit     = gVisit;
+      row.idx       = (uint16_t)idx;
+      row.t_ms      = now - gStartMs;
+      row.vbe_cmd   = gPlan.vbe[gCurve];
+      row.vce_cmd   = gVceNow;
+      row.vbe       = b->volts;
+      row.ib        = b->amps;
+      row.vce       = c->volts;
+      row.ic        = c->amps;
+      row.vbe_code  = b->vcode;
+      row.ib_code   = b->icode;
+      row.vce_code  = c->vcode;
+      row.ic_code   = c->icode;
+      row.skew_ms   = (c->t1_ms >= b->t1_ms) ? (c->t1_ms - b->t1_ms)
+                                             : (b->t1_ms - c->t1_ms);
+      // A forced voltage the channel did not reach means the current limit is
+      // holding it, so this row is a point on a COMPLIANCE PLATEAU and not a
+      // point on an output characteristic.  Recorded per row, because without
+      // it a clamped flat top plots as saturation behavior and reads as a
+      // real device property.
+      row.clamp     = (fabsf(c->volts - gVceNow) > 0.050f) ? 1 : 0;
+
+      runstoreRow(gRunId, &row);
+      gDone++;
+      gPhase = SQ_ADVANCE;
+      break;
+    }
+
+    case SQ_ADVANCE:
+      gVisit++;
+      if (gVisit >= gPlan.n_vce) {
+        gVisit = 0;
+        gCurve++;
+      }
+      if (gCurve >= gPlan.n_vbe) {
+        gVerdict = CT_VERDICT_CLEAN;
+        gPhase   = SQ_DISABLE;
+      } else {
+        gPhase = SQ_SET;
+      }
+      break;
+
+    case SQ_DISABLE:
+      // Disable before anything else, always.  This is the write that stops
+      // current; moving a setpoint first would briefly drive the DUT with the
+      // run already over.
+      linkEnable(gPlan.slot_base, false);
+      linkEnable(gPlan.slot_coll, false);
+      gDueMs = now + 50UL;
+      gPhase = SQ_SAFE_POST;
+      break;
+
+    case SQ_SAFE_POST:
+      if ((int32_t)(now - gDueMs) < 0) break;
+      linkSafeAll();
+      if (gVerdict == CT_VERDICT_RUNNING) gVerdict = CT_VERDICT_CLEAN;
+      if (gDone < gTotal && gVerdict == CT_VERDICT_CLEAN) {
+        gVerdict = CT_VERDICT_PARTIAL;
+      }
+      runstoreClose(gRunId, gVerdict, gRunWhy);
+      gOwns  = false;
+      gPhase = (gVerdict == CT_VERDICT_ABORTED) ? SQ_ABORT : SQ_DONE;
+      break;
+
+    default:
+      break;
+  }
+}
+
+/* -------------------------------------------------------------- report --- */
+
+SeqPhase seqPhase(void)        { return gPhase; }
+uint32_t seqRunId(void)        { return gRunId; }
+uint16_t seqPointsDone(void)   { return gDone; }
+uint16_t seqPointsTotal(void)  { return gTotal; }
+uint32_t seqElapsedMs(void)    { return gStartMs ? (millis() - gStartMs) : 0; }
+CtVerdict seqVerdict(void)     { return gVerdict; }
+const char *seqWhy(void)       { return gRunWhy; }
+const CtPlan *seqPlan(void)    { return &gPlan; }
+
+bool seqRunning(void) {
+  return gPhase != SQ_IDLE && gPhase != SQ_DONE &&
+         gPhase != SQ_ABORT && gPhase != SQ_FAULT;
+}
+
+bool seqOwns(uint8_t slot) {
+  if (!gOwns) return false;
+  return slot == gPlan.slot_base || slot == gPlan.slot_coll;
+}
+
+const char *seqVerdictName(CtVerdict v) {
+  switch (v) {
+    case CT_VERDICT_RUNNING: return "running";
+    case CT_VERDICT_CLEAN:   return "clean";
+    case CT_VERDICT_PARTIAL: return "partial";
+    case CT_VERDICT_ABORTED: return "aborted";
+    case CT_VERDICT_FAULTED: return "faulted";
+  }
+  return "unknown";
+}

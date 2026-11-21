@@ -1,0 +1,442 @@
+/**************************************************************************
+HTTP surface: status, manual force, sweeps, stored runs
+SPDX-License-Identifier: MIT
+
+POST /api/sweep ANSWERS 202 WITH A RUN ID AND NEVER THE RESULT.  The result is
+a resource on flash, fetched separately.  That is what lets the live chart be
+honest: it asks for points after the last sequence number it holds, so a
+browser that reloaded, slept or was closed mid-run resumes exactly where the
+file is rather than drawing a line across a gap it never observed.
+
+A GATE VERDICT IS AN ANSWER, NOT A FAILED REQUEST.  /api/sweep/dryrun returns
+200 with {"pass":false,...} - it did what was asked.  /api/sweep itself returns
+422 when the plan parses but a gate refuses it, and 400 only when the request
+is malformed.  Conflating those two makes a refusal indistinguishable from a
+typo in the client.
+
+NO String IN A RESPONSE PATH.  Every body is snprintf into a fixed buffer with
+its truncation checked, and the long ones are streamed in chunks.  A run's CSV
+can be hundreds of kilobytes against a heap that has to survive a sweep
+lasting minutes.
+ **************************************************************************/
+#pragma once
+
+#include <Arduino.h>
+#include <LittleFS.h>
+#include <WebServer.h>
+
+#include "hwtoken.h"
+#include "link.h"
+#include "otaweb.h"
+#include "runstore.h"
+#include "sweep.h"
+
+#ifndef CTWEB_POLL_MS
+// The client takes its cadence from the server rather than choosing one.  A
+// point costs about a second, so polling faster buys nothing and costs the
+// sweep its loop time.
+#define CTWEB_POLL_MS 2000
+#endif
+
+static WebServer *gCtSrv = nullptr;
+
+/* ------------------------------------------------------------- helpers --- */
+
+static bool ctTokenOk(void) {
+  return gCtSrv->hasArg("token") && hwTokenOk(gCtSrv->arg("token"));
+}
+
+static void ctDeny(void) {
+  gCtSrv->send(403, "application/json", "{\"err\":\"token\"}");
+}
+
+// snprintf with the truncation actually checked.  A truncated JSON body is
+// not a shorter answer, it is an unparseable one, and the browser reports it
+// as a parse error that points at the client instead of at the server.
+static void ctSendJson(int code, const char *buf, int n, size_t cap) {
+  if (n <= 0 || (size_t)n >= cap) {
+    gCtSrv->send(500, "application/json",
+                 "{\"err\":\"response truncated\"}");
+    return;
+  }
+  gCtSrv->send(code, "application/json", buf);
+}
+
+static float ctArgF(const char *name, float dflt) {
+  if (!gCtSrv->hasArg(name)) return dflt;
+  return gCtSrv->arg(name).toFloat();
+}
+
+static long ctArgI(const char *name, long dflt) {
+  if (!gCtSrv->hasArg(name)) return dflt;
+  return gCtSrv->arg(name).toInt();
+}
+
+// Parse "0.600,0.620,0.640" into the plan's Vbe list.  Returns the count, or
+// 0 if nothing parsed - the caller treats 0 as "leave the default", never as
+// "an empty sweep", because an empty axis is a plan that would run no points
+// and report success.
+static uint8_t ctParseVbeList(const String &s, float *out, uint8_t cap) {
+  uint8_t n = 0;
+  int i = 0;
+  while (i < (int)s.length() && n < cap) {
+    int c = s.indexOf(',', i);
+    if (c < 0) c = s.length();
+    String tok = s.substring(i, c);
+    tok.trim();
+    if (tok.length()) out[n++] = tok.toFloat();
+    i = c + 1;
+  }
+  return n;
+}
+
+static bool ctPlanFromArgs(CtPlan *p) {
+  seqPlanDefaults(p);
+
+  p->slot_base   = (uint8_t)ctArgI("slot_base", p->slot_base);
+  p->slot_coll   = (uint8_t)ctArgI("slot_coll", p->slot_coll);
+  p->vce_min     = ctArgF("vce_min", p->vce_min);
+  p->vce_max     = ctArgF("vce_max", p->vce_max);
+  p->n_vce       = (uint8_t)ctArgI("n_vce", p->n_vce);
+  p->ilim_coll_a = ctArgF("ilim_c", p->ilim_coll_a);
+  p->ilim_base_a = ctArgF("ilim_b", p->ilim_base_a);
+  p->order       = (uint8_t)ctArgI("order", p->order);
+  p->settle_ms   = (uint32_t)ctArgI("settle_ms", (long)p->settle_ms);
+  p->p_max_w     = ctArgF("p_max_w", p->p_max_w);
+
+  if (gCtSrv->hasArg("vbe")) {
+    float tmp[SEQ_MAX_CURVES];
+    const uint8_t n = ctParseVbeList(gCtSrv->arg("vbe"), tmp, SEQ_MAX_CURVES);
+    if (n) {
+      for (uint8_t i = 0; i < n; i++) p->vbe[i] = tmp[i];
+      p->n_vbe = n;
+    }
+  }
+  return true;
+}
+
+/* -------------------------------------------------------------- status --- */
+
+static void ctStatusBody(char *b, size_t cap, int *nOut) {
+  const CtPlan *p = seqPlan();
+  *nOut = snprintf(b, cap,
+    "{\"link\":{\"up\":%s,\"slots\":%u,\"mask\":%u,\"note\":\"%s\"},"
+    "\"sweep\":{\"running\":%s,\"phase\":%u,\"run_id\":%lu,"
+    "\"done\":%u,\"total\":%u,\"elapsed_ms\":%lu,\"verdict\":\"%s\","
+    "\"why\":\"%s\"},"
+    "\"ota\":{\"running\":\"%s\",\"pending_confirm\":%s,"
+    "\"confirm_remaining_ms\":%lu},"
+    "\"token_configured\":%s,\"image_matches_board\":%s,"
+    "\"fs\":{\"free\":%lu,\"runs\":%u},"
+    "\"plan\":{\"slot_base\":%u,\"slot_coll\":%u,\"n_vbe\":%u,"
+    "\"vce_min\":%.4f,\"vce_max\":%.4f,\"n_vce\":%u},"
+    "\"poll_ms\":%d}",
+    linkUp() ? "true" : "false", linkSlotCount(), linkSlotMask(),
+    linkLastNote(),
+    seqRunning() ? "true" : "false", (unsigned)seqPhase(),
+    (unsigned long)seqRunId(), seqPointsDone(), seqPointsTotal(),
+    (unsigned long)seqElapsedMs(), seqVerdictName(seqVerdict()), seqWhy(),
+    otaRunningLabel(), otaPendingConfirm() ? "true" : "false",
+    (unsigned long)otaConfirmRemainingMs(),
+    hwTokenConfigured() ? "true" : "false",
+    hwTokenImageMatchesBoard() ? "true" : "false",
+    (unsigned long)runstoreFreeBytes(), runstoreRunCount(),
+    p->slot_base, p->slot_coll, p->n_vbe,
+    (double)p->vce_min, (double)p->vce_max, p->n_vce,
+    CTWEB_POLL_MS);
+}
+
+/* --------------------------------------------------- streamed run data --- */
+
+// Stream a stored run's CSV, or its points as JSON, in chunks.
+//
+// LINE-WISE, NOT BLOCK-WISE, and that is the whole point.  A block boundary
+// falls in the middle of a row, and a client that assembles blocks as text
+// then splits on newlines gets one torn row per chunk - which parses as a row
+// with the wrong number of columns and lands on the chart as a spike.  Whole
+// lines only.
+static void ctStreamRun(uint32_t id, bool asJson, uint16_t fromSeq) {
+  char path[72];
+  snprintf(path, sizeof(path), "/runs/%lu/points.csv", (unsigned long)id);
+
+  File f = LittleFS.open(path, FILE_READ);
+  if (!f) {
+    gCtSrv->send(404, "application/json", "{\"err\":\"no such run\"}");
+    return;
+  }
+
+  gCtSrv->setContentLength(CONTENT_LENGTH_UNKNOWN);
+  gCtSrv->send(200, asJson ? "application/json" : "text/csv", "");
+
+  if (asJson) gCtSrv->sendContent("{\"run_id\":");
+  if (asJson) {
+    char h[48];
+    snprintf(h, sizeof(h), "%lu,\"points\":[", (unsigned long)id);
+    gCtSrv->sendContent(h);
+  }
+
+  char line[192];
+  char out[4096];
+  size_t outN = 0;
+  bool first = true;
+  bool header = true;
+
+  while (f.available()) {
+    const int got = f.readBytesUntil('\n', line, sizeof(line) - 1);
+    if (got <= 0) break;
+    line[got] = '\0';
+
+    if (header) { header = false; if (!asJson) { /* keep it */ } else continue; }
+
+    if (!asJson) {
+      if (outN + got + 1 >= sizeof(out)) {
+        gCtSrv->sendContent(out, outN);
+        outN = 0;
+      }
+      memcpy(out + outN, line, got);
+      outN += got;
+      out[outN++] = '\n';
+      continue;
+    }
+
+    // JSON: emit only the columns the chart needs, and only rows at or after
+    // fromSeq.  The CSV stays the complete record; this is a view of it.
+    unsigned seq = 0, curve = 0, visit = 0, idx = 0, clamp = 0;
+    unsigned long t_ms = 0, skew = 0;
+    double vbe_cmd = 0, vce_cmd = 0, vbe = 0, ib = 0, vce = 0, ic = 0;
+    long vbc = 0, ibc = 0, vcc = 0, icc = 0;
+
+    const int fields = sscanf(line,
+      "%u,%u,%u,%u,%lu,%lf,%lf,%lf,%lf,%lf,%lf,%ld,%ld,%ld,%ld,%lu,%u",
+      &seq, &curve, &visit, &idx, &t_ms, &vbe_cmd, &vce_cmd,
+      &vbe, &ib, &vce, &ic, &vbc, &ibc, &vcc, &icc, &skew, &clamp);
+
+    // A row that did not yield every column is SKIPPED, not partially used.
+    // The common cause is the last row of a run still being written, and half
+    // a row carries a current without the voltage it belongs with.
+    if (fields != 17) continue;
+    if (seq < fromSeq) continue;
+
+    char row[224];
+    const int n = snprintf(row, sizeof(row),
+      "%s{\"seq\":%u,\"c\":%u,\"t\":%lu,\"vbe_cmd\":%.4f,\"vce_cmd\":%.4f,"
+      "\"vbe\":%.6f,\"ib\":%.9f,\"vce\":%.6f,\"ic\":%.9f,"
+      "\"skew\":%lu,\"clamp\":%u}",
+      first ? "" : ",", seq, curve, t_ms, vbe_cmd, vce_cmd,
+      vbe, ib, vce, ic, skew, clamp);
+    if (n <= 0 || n >= (int)sizeof(row)) continue;
+    first = false;
+
+    if (outN + n >= sizeof(out)) {
+      gCtSrv->sendContent(out, outN);
+      outN = 0;
+    }
+    memcpy(out + outN, row, n);
+    outN += n;
+  }
+
+  if (outN) gCtSrv->sendContent(out, outN);
+  if (asJson) gCtSrv->sendContent("]}");
+  gCtSrv->sendContent("");
+  f.close();
+}
+
+/* -------------------------------------------------------------- routes --- */
+
+static void ctwebRoutes(WebServer &server) {
+  gCtSrv = &server;
+
+  server.on("/api/status", HTTP_GET, []() {
+    char b[1024];
+    int n = 0;
+    ctStatusBody(b, sizeof(b), &n);
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
+  // Inventory plus whatever the last group read left behind.  The readings
+  // are LABELED WITH THEIR AGE rather than presented as current: a converter
+  // that stopped answering leaves its last value in place, and a frozen
+  // plausible number is the most dangerous thing this endpoint could serve.
+  server.on("/api/smu", HTTP_GET, []() {
+    char b[1280];
+    int n = snprintf(b, sizeof(b),
+      "{\"link_up\":%s,\"mask\":%u,\"count\":%u,\"group_seq\":%lu,"
+      "\"reading_age_ms\":%lu,\"slots\":[",
+      linkUp() ? "true" : "false", linkSlotMask(), linkSlotCount(),
+      (unsigned long)linkGroupSeq(),
+      (unsigned long)(millis() - linkLastRxMs()));
+
+    bool first = true;
+    for (uint8_t s = 0; s < LINK_MAX_SLOTS; s++) {
+      if (!(linkSlotMask() & (1u << s))) continue;
+      const LinkReading *r = linkReading(s);
+      const SmuCal *c = linkCal(s);
+      n += snprintf(b + n, sizeof(b) - n,
+        "%s{\"slot\":%u,\"cal_ok\":%s,\"cal_key\":%d,\"selfcheck\":%u,"
+        "\"owned\":%s,\"valid\":%s,\"v\":%.6f,\"i\":%.9f,"
+        "\"vcode\":%ld,\"icode\":%ld}",
+        first ? "" : ",", s,
+        linkCalValid(s) ? "true" : "false",
+        c ? (int)c->cal_key : 0, (unsigned)linkCalSelfCheck(s),
+        seqOwns(s) ? "true" : "false",
+        (r && r->valid) ? "true" : "false",
+        (r ? (double)r->volts : 0.0), (r ? (double)r->amps : 0.0),
+        (r ? (long)r->vcode : 0L), (r ? (long)r->icode : 0L));
+      first = false;
+      if (n <= 0 || n >= (int)sizeof(b)) break;
+    }
+    if (n > 0 && n < (int)sizeof(b)) {
+      n += snprintf(b + n, sizeof(b) - n, "]}");
+    }
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
+  // NEVER GATED BEHIND A RUNNING SWEEP.  The one request that must always be
+  // answerable is the one that removes the bias.
+  server.on("/api/smu/safe", HTTP_POST, []() {
+    if (!ctTokenOk()) { ctDeny(); return; }
+    if (seqRunning()) seqAbort("safe requested over HTTP");
+    linkSafeAll();
+    gCtSrv->send(200, "application/json", "{\"safe\":true}");
+  });
+
+  server.on("/api/sweep/dryrun", HTTP_POST, []() {
+    if (!ctTokenOk()) { ctDeny(); return; }
+    CtPlan p;
+    ctPlanFromArgs(&p);
+    const uint8_t g = seqGate(&p);
+    char b[512];
+    const int n = snprintf(b, sizeof(b),
+      "{\"pass\":%s,\"gate\":\"%s\",\"why\":\"%s\","
+      "\"points\":%u,\"est_s\":%lu}",
+      g == 0 ? "true" : "false", seqGateName(g), seqGateWhy(),
+      (unsigned)(p.n_vbe * p.n_vce),
+      (unsigned long)(seqEstimateMs(&p) / 1000UL));
+    // 200 even on a refusal: the dry run answered the question it was asked.
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
+  server.on("/api/sweep", HTTP_POST, []() {
+    if (!ctTokenOk()) { ctDeny(); return; }
+    if (seqRunning()) {
+      char b[96];
+      const int n = snprintf(b, sizeof(b),
+        "{\"err\":\"busy\",\"run_id\":%lu}", (unsigned long)seqRunId());
+      ctSendJson(409, b, n, sizeof(b));
+      return;
+    }
+    CtPlan p;
+    ctPlanFromArgs(&p);
+
+    const uint8_t g = seqGate(&p);
+    if (g != 0) {
+      char b[448];
+      const int n = snprintf(b, sizeof(b),
+        "{\"gate\":\"%s\",\"why\":\"%s\"}", seqGateName(g), seqGateWhy());
+      ctSendJson(422, b, n, sizeof(b));     // parsed, but refused
+      return;
+    }
+
+    uint32_t id = 0;
+    if (!seqStart(&p, &id)) {
+      gCtSrv->send(500, "application/json",
+                   "{\"err\":\"could not start\"}");
+      return;
+    }
+    char b[224];
+    const int n = snprintf(b, sizeof(b),
+      "{\"run_id\":%lu,\"points\":%u,\"est_s\":%lu,\"poll_ms\":%d}",
+      (unsigned long)id, (unsigned)(p.n_vbe * p.n_vce),
+      (unsigned long)(seqEstimateMs(&p) / 1000UL), CTWEB_POLL_MS);
+    ctSendJson(202, b, n, sizeof(b));       // accepted, result is elsewhere
+  });
+
+  server.on("/api/sweep", HTTP_GET, []() {
+    char b[1024];
+    int n = 0;
+    ctStatusBody(b, sizeof(b), &n);
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
+  server.on("/api/sweep/abort", HTTP_POST, []() {
+    if (!ctTokenOk()) { ctDeny(); return; }
+    if (!seqRunning()) {
+      gCtSrv->send(200, "application/json",
+                   "{\"aborted\":false,\"note\":\"not running\"}");
+      return;
+    }
+    seqAbort("aborted over HTTP");
+    gCtSrv->send(200, "application/json", "{\"aborted\":true}");
+  });
+
+  server.on("/api/runs", HTTP_GET, []() {
+    char b[640];
+    int n = snprintf(b, sizeof(b), "{\"runs\":[");
+    const uint16_t cnt = runstoreRunCount();
+    bool first = true;
+    for (uint16_t i = 0; i < cnt; i++) {
+      uint32_t id = 0;
+      if (!runstoreRunIdAt(i, &id)) continue;
+      n += snprintf(b + n, sizeof(b) - n, "%s%lu", first ? "" : ",",
+                    (unsigned long)id);
+      first = false;
+      if (n <= 0 || n >= (int)sizeof(b)) break;
+    }
+    if (n > 0 && n < (int)sizeof(b)) {
+      n += snprintf(b + n, sizeof(b) - n, "],\"keep\":%d,\"free\":%lu}",
+                    RUNSTORE_KEEP_RUNS, (unsigned long)runstoreFreeBytes());
+    }
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
+  // /api/run?id=<n>&fmt=csv|json&from=<seq>
+  //
+  // Query arguments rather than a path, because WebServer matches literal
+  // paths only and a hand-rolled path splitter is one more thing to get
+  // wrong for no benefit.
+  server.on("/api/run", HTTP_GET, []() {
+    if (!gCtSrv->hasArg("id")) {
+      gCtSrv->send(400, "application/json", "{\"err\":\"id required\"}");
+      return;
+    }
+    const uint32_t id = (uint32_t)gCtSrv->arg("id").toInt();
+    const bool json = !gCtSrv->hasArg("fmt") || gCtSrv->arg("fmt") == "json";
+    const uint16_t from = (uint16_t)ctArgI("from", 0);
+    ctStreamRun(id, json, from);
+  });
+
+  server.on("/api/run/meta", HTTP_GET, []() {
+    if (!gCtSrv->hasArg("id")) {
+      gCtSrv->send(400, "application/json", "{\"err\":\"id required\"}");
+      return;
+    }
+    char path[72];
+    snprintf(path, sizeof(path), "/runs/%ld/meta.json",
+             gCtSrv->arg("id").toInt());
+    File f = LittleFS.open(path, FILE_READ);
+    if (!f) {
+      gCtSrv->send(404, "application/json", "{\"err\":\"no such run\"}");
+      return;
+    }
+    gCtSrv->streamFile(f, "application/json");
+    f.close();
+  });
+
+  server.on("/api/run/delete", HTTP_POST, []() {
+    if (!ctTokenOk()) { ctDeny(); return; }
+    if (!gCtSrv->hasArg("id") || gCtSrv->arg("confirm") != "yes") {
+      gCtSrv->send(400, "application/json",
+                   "{\"err\":\"id and confirm=yes required\"}");
+      return;
+    }
+    const uint32_t id = (uint32_t)gCtSrv->arg("id").toInt();
+    if (seqRunning() && id == seqRunId()) {
+      gCtSrv->send(409, "application/json",
+                   "{\"err\":\"that run is in progress\"}");
+      return;
+    }
+    const bool ok = runstoreRemove(id);
+    gCtSrv->send(ok ? 200 : 404, "application/json",
+                 ok ? "{\"deleted\":true}" : "{\"err\":\"no such run\"}");
+  });
+}

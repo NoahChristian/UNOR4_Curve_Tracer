@@ -1,0 +1,378 @@
+// Inter-processor link implementation.  See link.h for the protocol.
+//
+// SERIAL_AT is the UART to the RA4M1, already opened by esp_uno_r4_setup();
+// there is nothing to begin here.  Diagnostics go to USBSerial and never to
+// Serial, because Serial IS this link - a diagnostic printed there is one
+// nobody can read, and worse, it is indistinguishable from a protocol line to
+// the chip at the other end.
+
+#include "link.h"
+
+#include <esp_uno_r4.h>
+
+static char     gLine[LINK_LINE_MAX];
+static uint16_t gLineN   = 0;
+static bool     gOverrun = false;
+
+static uint32_t gLastRx  = 0;
+static uint32_t gLastPing = 0;
+static bool     gEverRx  = false;
+
+static uint8_t  gSlotMask  = 0;
+static uint8_t  gSlotCount = 0;
+static bool     gInvValid  = false;
+
+static SmuCal   gCal[LINK_MAX_SLOTS];
+static bool     gCalOk[LINK_MAX_SLOTS];
+static uint16_t gCalChk[LINK_MAX_SLOTS];
+
+static LinkReading gRd[LINK_MAX_SLOTS];
+
+static uint16_t gSetVa[LINK_MAX_SLOTS], gSetVb[LINK_MAX_SLOTS], gSetVc[LINK_MAX_SLOTS];
+static bool     gSetOk[LINK_MAX_SLOTS];
+
+static uint32_t gGroupSeq    = 0;
+static bool     gGroupOpen   = false;
+static uint32_t gGroupSentMs = 0;
+static bool     gGroupTmo    = false;
+
+static uint32_t gSlaveMs     = 0;    // the slave's own millis(), from `p`
+static bool     gRebootFlag  = false;
+
+static char     gNote[96];
+
+/* ------------------------------------------------------------- helpers --- */
+
+// strtok_r over a mutable buffer.  No String anywhere in the receive path:
+// this runs on every line the slave emits, and a heap allocation per line in
+// a parser that also runs during a sweep is how a long run turns into a
+// fragmentation problem hours in.
+static char *nextTok(char **cur) {
+  char *s = *cur;
+  while (*s == ' ') s++;
+  if (!*s) { *cur = s; return nullptr; }
+  char *start = s;
+  while (*s && *s != ' ') s++;
+  if (*s) { *s = '\0'; s++; }
+  *cur = s;
+  return start;
+}
+
+static bool tokI32(char **cur, int32_t *out) {
+  char *t = nextTok(cur);
+  if (!t) return false;
+  char *end = nullptr;
+  long v = strtol(t, &end, 10);
+  if (end == t || (end && *end)) return false;
+  *out = (int32_t)v;
+  return true;
+}
+
+static bool tokU32(char **cur, uint32_t *out) {
+  int32_t v;
+  if (!tokI32(cur, &v)) return false;
+  if (v < 0) return false;
+  *out = (uint32_t)v;
+  return true;
+}
+
+static bool tokFloat(char **cur, float *out) {
+  char *t = nextTok(cur);
+  if (!t) return false;
+  char *end = nullptr;
+  double v = strtod(t, &end);
+  if (end == t || (end && *end)) return false;
+  // NaN and infinity are rejected rather than stored.  A NaN that reaches the
+  // JSON writer emits a bare `nan`, which is not valid JSON, and the page
+  // then blanks with a parse error that points at the browser instead of at
+  // the link.  Refusing it here keeps that failure where it starts.
+  if (isnan(v) || isinf(v)) return false;
+  *out = (float)v;
+  return true;
+}
+
+static bool slotOk(int32_t s) { return s >= 0 && s < LINK_MAX_SLOTS; }
+
+/* --------------------------------------------------------------- parse --- */
+
+static void onPing(char *cur) {
+  uint32_t ms = 0, seq = 0;
+  if (!tokU32(&cur, &ms)) return;
+  (void)tokU32(&cur, &seq);
+
+  // A slave millis() that went BACKWARDS is a reboot.  Nothing else can make
+  // a monotonic counter decrease, and the slave cannot announce its own boot
+  // reliably - the announcement is the one line most likely to be lost, since
+  // it is emitted while the host may not yet be listening.
+  if (gSlaveMs && ms + 1000UL < gSlaveMs) gRebootFlag = true;
+  gSlaveMs = ms;
+}
+
+static void onInventory(char *cur) {
+  int32_t n = 0, mask = 0;
+  if (!tokI32(&cur, &n) || !tokI32(&cur, &mask)) return;
+  if (n < 0 || n > LINK_MAX_SLOTS || mask < 0 || mask > 0xFF) return;
+  gSlotCount = (uint8_t)n;
+  gSlotMask  = (uint8_t)mask;
+  gInvValid  = true;
+}
+
+static void onCal(char *cur) {
+  int32_t slot = 0;
+  if (!tokI32(&cur, &slot) || !slotOk(slot)) return;
+
+  int32_t key = 0, vmo = 0, io = 0, chk = 0;
+  float vsl = 0, vml = 0, iml = 0, ir = 0;
+  if (!tokI32(&cur, &key))   return;
+  if (!tokFloat(&cur, &vsl)) return;
+  if (!tokI32(&cur, &vmo))   return;
+  if (!tokFloat(&cur, &vml)) return;
+  if (!tokFloat(&cur, &iml)) return;
+  if (!tokFloat(&cur, &ir))  return;
+  if (!tokI32(&cur, &io))    return;
+  if (!tokI32(&cur, &chk))   return;
+
+  SmuCal *c = &gCal[slot];
+  smuCalDefaults(c);
+  c->cal_key       = (int16_t)key;
+  c->v_src_lsb     = vsl;
+  c->v_meas_offset = vmo;
+  c->v_meas_lsb    = vml;
+  c->i_meas_lsb    = iml;
+  c->i_meas_rout   = ir;
+  c->i_meas_offset = (int16_t)io;
+
+  gCalChk[slot] = (uint16_t)chk;
+  // VALID MEANS THE SLAVE'S OWN SELF-CHECK PASSED, not merely that the line
+  // parsed.  A cal record with a flipped bit parses perfectly and then
+  // produces a plausible curve that is wrong by a scale factor, which is the
+  // hardest kind of wrong to notice.  smuCalSelfCheck() re-derives four
+  // internal consistency relations; a non-zero return names which broke.
+  gCalOk[slot] = (chk == 0);
+}
+
+static void onSetpointEcho(char *cur) {
+  int32_t slot = 0, va = 0, vb = 0, vc = 0;
+  if (!tokI32(&cur, &slot) || !slotOk(slot)) return;
+  if (!tokI32(&cur, &va) || !tokI32(&cur, &vb) || !tokI32(&cur, &vc)) return;
+  gSetVa[slot] = (uint16_t)va;
+  gSetVb[slot] = (uint16_t)vb;
+  gSetVc[slot] = (uint16_t)vc;
+  gSetOk[slot] = true;
+}
+
+static void onReading(char *cur) {
+  int32_t slot = 0;
+  if (!tokI32(&cur, &slot) || !slotOk(slot)) return;
+
+  LinkReading r;
+  memset(&r, 0, sizeof(r));
+
+  int32_t vok = 0, iok = 0, fl = 0;
+  if (!tokI32(&cur, &r.vcode))  return;
+  if (!tokI32(&cur, &r.icode))  return;
+  if (!tokFloat(&cur, &r.volts))return;
+  if (!tokFloat(&cur, &r.amps)) return;
+  if (!tokI32(&cur, &vok))      return;
+  if (!tokI32(&cur, &iok))      return;
+  if (!tokI32(&cur, &fl))       return;
+  if (!tokU32(&cur, &r.t0_ms))  return;
+  if (!tokU32(&cur, &r.t1_ms))  return;
+
+  r.vok   = (vok != 0);
+  r.iok   = (iok != 0);
+  r.flags = (uint16_t)fl;
+  r.valid = true;
+
+  gRd[slot] = r;
+}
+
+static void onGroupEnd(char *cur) {
+  uint32_t seq = 0, ms = 0, n = 0;
+  (void)tokU32(&cur, &seq);
+  (void)tokU32(&cur, &ms);
+  (void)tokU32(&cur, &n);
+  gGroupOpen = false;
+  gGroupTmo  = false;
+  gGroupSeq++;          // the ONLY place this advances
+}
+
+static void onNote(char *cur) {
+  while (*cur == ' ') cur++;
+  snprintf(gNote, sizeof(gNote), "%s", cur);
+}
+
+static void handleLine(char *s) {
+  // Strip a trailing CR, so a slave that sends CRLF is not a different
+  // protocol from one that sends LF.
+  size_t n = strlen(s);
+  while (n && (s[n - 1] == '\r' || s[n - 1] == ' ')) s[--n] = '\0';
+  if (!n) return;
+
+  gLastRx = millis();
+  gEverRx = true;
+
+  char *cur = s;
+  char *verb = nextTok(&cur);
+  if (!verb) return;
+
+  if (!strcmp(verb, "p"))       onPing(cur);
+  else if (!strcmp(verb, "b"))  onInventory(cur);
+  else if (!strcmp(verb, "c"))  onCal(cur);
+  else if (!strcmp(verb, "s"))  onSetpointEcho(cur);
+  else if (!strcmp(verb, "r"))  onReading(cur);
+  else if (!strcmp(verb, "rr")) onGroupEnd(cur);
+  else if (!strcmp(verb, "!"))  onNote(cur);
+  else if (!strcmp(verb, "e"))  { /* enable echo; nothing to keep yet */ }
+  else if (!strcmp(verb, "x"))  { /* safe acknowledged */ }
+  // Anything else is dropped in silence.  Answering an unrecognized line
+  // would have the two sides generating traffic at each other.
+}
+
+/* ----------------------------------------------------------------- api --- */
+
+void linkBegin(void) {
+  gLineN = 0;
+  gOverrun = false;
+  memset(gRd, 0, sizeof(gRd));
+  memset(gCalOk, 0, sizeof(gCalOk));
+  memset(gSetOk, 0, sizeof(gSetOk));
+  gNote[0] = '\0';
+}
+
+void linkPump(void) {
+  while (SERIAL_AT.available()) {
+    int ch = SERIAL_AT.read();
+    if (ch < 0) break;
+
+    if (ch == '\n') {
+      if (gOverrun) {
+        // An overlong line is DISCARDED WHOLE, not truncated and parsed.  A
+        // truncated reading line parses as a shorter but still well-formed
+        // one in several of these verbs, which would silently substitute
+        // fewer fields - a reading with its timestamps missing, say - and
+        // every downstream check would pass.
+        gOverrun = false;
+        gLineN = 0;
+        continue;
+      }
+      gLine[gLineN] = '\0';
+      handleLine(gLine);
+      gLineN = 0;
+      continue;
+    }
+
+    if (gLineN + 1 >= (uint16_t)sizeof(gLine)) { gOverrun = true; continue; }
+    gLine[gLineN++] = (char)ch;
+  }
+
+  const uint32_t now = millis();
+
+  if ((uint32_t)(now - gLastPing) >= LINK_PING_MS) {
+    gLastPing = now;
+    SERIAL_AT.print("P?\n");
+  }
+
+  if (gGroupOpen && (uint32_t)(now - gGroupSentMs) >= LINK_GROUP_TMO_MS) {
+    gGroupOpen = false;
+    gGroupTmo  = true;
+  }
+}
+
+bool linkUp(void) {
+  if (!gEverRx) return false;
+  return (uint32_t)(millis() - gLastRx) < LINK_STALE_MS;
+}
+
+uint32_t linkLastRxMs(void) { return gLastRx; }
+uint32_t linkGroupSeq(void) { return gGroupSeq; }
+
+void linkRequestInventory(void) {
+  gInvValid = false;
+  SERIAL_AT.print("B?\n");
+  for (uint8_t s = 0; s < LINK_MAX_SLOTS; s++) {
+    char b[16];
+    snprintf(b, sizeof(b), "C? %u\n", (unsigned)s);
+    SERIAL_AT.print(b);
+  }
+}
+
+uint8_t linkSlotMask(void)  { return gInvValid ? gSlotMask : 0; }
+uint8_t linkSlotCount(void) { return gInvValid ? gSlotCount : 0; }
+
+const SmuCal *linkCal(uint8_t slot) {
+  if (slot >= LINK_MAX_SLOTS) return nullptr;
+  return &gCal[slot];
+}
+bool linkCalValid(uint8_t slot) {
+  return slot < LINK_MAX_SLOTS && gCalOk[slot];
+}
+uint16_t linkCalSelfCheck(uint8_t slot) {
+  return slot < LINK_MAX_SLOTS ? gCalChk[slot] : 0xFFFF;
+}
+
+bool linkSetpoint(uint8_t slot, float volts, float iSrcA, float iSnkA) {
+  if (slot >= LINK_MAX_SLOTS) return false;
+  if (isnan(volts) || isnan(iSrcA) || isnan(iSnkA)) return false;
+  gSetOk[slot] = false;
+  char b[80];
+  // %.6f on volts: the source step is 0.685 mV and the measure resolution is
+  // 2.16 uV, so six places is below anything the hardware can act on and
+  // nothing is lost in the text form.  Amps at %.9f for the same reason -
+  // the current channel resolves 6.5 nA.
+  snprintf(b, sizeof(b), "S %u %.6f %.9f %.9f\n",
+           (unsigned)slot, (double)volts, (double)iSrcA, (double)iSnkA);
+  SERIAL_AT.print(b);
+  return true;
+}
+
+bool linkEnable(uint8_t slot, bool on) {
+  if (slot >= LINK_MAX_SLOTS) return false;
+  char b[24];
+  snprintf(b, sizeof(b), "E %u %d\n", (unsigned)slot, on ? 1 : 0);
+  SERIAL_AT.print(b);
+  return true;
+}
+
+bool linkReadGroup(uint8_t slotMask) {
+  if (!slotMask) return false;
+  for (uint8_t s = 0; s < LINK_MAX_SLOTS; s++) {
+    if (slotMask & (1u << s)) gRd[s].valid = false;
+  }
+  gGroupOpen   = true;
+  gGroupTmo    = false;
+  gGroupSentMs = millis();
+  char b[24];
+  snprintf(b, sizeof(b), "R %u\n", (unsigned)slotMask);
+  SERIAL_AT.print(b);
+  return true;
+}
+
+bool linkSafeAll(void) {
+  SERIAL_AT.print("X\n");
+  return true;
+}
+
+bool linkGroupPending(void)  { return gGroupOpen; }
+bool linkGroupTimedOut(void) { return gGroupTmo; }
+
+const LinkReading *linkReading(uint8_t slot) {
+  if (slot >= LINK_MAX_SLOTS) return nullptr;
+  return &gRd[slot];
+}
+
+bool linkLastSetpointCodes(uint8_t slot, uint16_t *va, uint16_t *vb, uint16_t *vc) {
+  if (slot >= LINK_MAX_SLOTS || !gSetOk[slot]) return false;
+  if (va) *va = gSetVa[slot];
+  if (vb) *vb = gSetVb[slot];
+  if (vc) *vc = gSetVc[slot];
+  return true;
+}
+
+bool linkTakeSlaveReboot(void) {
+  if (!gRebootFlag) return false;
+  gRebootFlag = false;
+  return true;
+}
+
+const char *linkLastNote(void) { return gNote; }

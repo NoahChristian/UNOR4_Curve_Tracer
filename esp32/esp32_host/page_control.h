@@ -1,0 +1,165 @@
+/**************************************************************************
+page_control.h - GENERATED, DO NOT EDIT
+SPDX-License-Identifier: MIT
+
+Source:     web/control.html
+Regenerate: python tools/mkhtml.py
+
+This page contains template tags, so its body differs per request
+and it carries NO ETag. Serve it with Cache-Control: no-store.
+
+Design-time preview bodies have been stripped; the .html source is the
+thing to edit, and its text previews in a browser as it stands.
+ **************************************************************************/
+#pragma once
+
+#include <HtmlTplPort.h>
+
+#define PAGE_CONTROL_BUILD "e03ac9f4"
+#define PAGE_CONTROL_BYTES 5123
+#define PAGE_CONTROL_DYNAMIC 1
+
+static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
+<!--
+  CurveTracer control page.
+
+  The directives in this file are HTML comments, so they are tags to the board
+  and invisible to a browser: the file opens from disk and previews with its
+  sample values.  What does not survive a preview is state - a browser cannot
+  evaluate link_up, so it paints both branches of a condition and the device
+  sends one.
+
+  (This very comment may not contain a directive opener, even as an example:
+  the generator scans comments for them and would read the illustration as a
+  tag with a nonsense name.  It is a build error, which is the right behavior
+  and worth knowing about before writing documentation in a template.)
+
+  The chart is hand-rolled inline SVG in app.js, deliberately, with no charting
+  library.  A curve family is a few hundred points in a handful of polylines;
+  a library would be a hundred kilobytes to draw what fits in a screenful of
+  code, and it would not know that a compliance-limited point must not be drawn
+  as though it were a measurement.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CurveTracer</title>
+<link rel="stylesheet" href="/a/style.78ee29.css">
+</head>
+<body>
+
+<header>
+  <h1>CurveTracer</h1>
+  <p class="sub">
+    <span id="hostname"><!--#v host--></span>
+    &middot; build <!--#v build-->
+    &middot; up <!--#v uptime_s--> s
+    &middot; <!--#if link_up--><span class="ok">SMU link up,
+      <!--#v slots--> slot(s), mask
+      <!--#v slot_mask--></span><!--#else--><span class="bad">SMU
+      link DOWN - no measurement is possible</span><!--#/-->
+  </p>
+  <!--#if ota_pending-->
+  <p class="warn">
+    This image is <strong>unconfirmed</strong>. Confirm it, or the previous
+    firmware is restored automatically.
+    <button id="btn-confirm">Confirm firmware</button>
+  </p>
+  <!--#/-->
+  <!--#if !token_ok-->
+  <p class="warn">
+    No API token is compiled into this image, so every gated route refuses.
+    Generate <code>api_token.h</code> and reflash.
+  </p>
+  <!--#/-->
+</header>
+
+<main>
+
+<section class="panel" id="chartpanel">
+  <div class="panelhead">
+    <h2>I<sub>C</sub> against V<sub>CE</sub></h2>
+    <div class="chartctl">
+      <label><input type="checkbox" id="opt-points"> points</label>
+      <label><input type="checkbox" id="opt-clamped" checked> show clamped</label>
+      <label><input type="checkbox" id="opt-autoscale" checked> autoscale</label>
+      <select id="sel-run"><option value="">(live)</option></select>
+      <button id="btn-csv">CSV</button>
+    </div>
+  </div>
+
+  <!-- The chart draws itself into this, sized by CSS, redrawn on resize. -->
+  <div id="chart" class="chart" role="img"
+       aria-label="Collector current against collector-emitter voltage"></div>
+
+  <p class="readout" id="readout">&nbsp;</p>
+  <p class="note" id="chartnote">&nbsp;</p>
+</section>
+
+<section class="panel">
+  <div class="panelhead"><h2>Sweep</h2></div>
+
+  <div class="grid">
+    <label>V<sub>BE</sub> list (V)
+      <input id="f-vbe" value="0.600,0.620,0.640,0.655"></label>
+    <label>V<sub>CE</sub> min (V) <input id="f-vcemin" value="0"></label>
+    <label>V<sub>CE</sub> max (V) <input id="f-vcemax" value="8"></label>
+    <label>V<sub>CE</sub> points <input id="f-nvce" value="17"></label>
+    <label>I<sub>C</sub> limit (A) <input id="f-ilimc" value="0.020"></label>
+    <label>I<sub>B</sub> limit (A) <input id="f-ilimb" value="0.002"></label>
+    <label>Settle (ms) <input id="f-settle" value="250"></label>
+    <label>P<sub>max</sub> (W) <input id="f-pmax" value="0.300"></label>
+    <label>Base slot <input id="f-slotb" value="1"></label>
+    <label>Collector slot <input id="f-slotc" value="0"></label>
+    <label>Order
+      <select id="f-order">
+        <option value="0">sequential</option>
+        <option value="3" selected>interleaved (bit-reversal)</option>
+        <option value="1">reverse</option>
+        <option value="2">ends inward</option>
+        <option value="4">random</option>
+      </select></label>
+    <label>API token <input id="f-token" type="password" autocomplete="off"></label>
+  </div>
+
+  <p class="actions">
+    <button id="btn-dry">Dry run</button>
+    <button id="btn-start" class="primary">Start sweep</button>
+    <button id="btn-abort">Abort</button>
+    <button id="btn-safe" class="danger">Outputs safe</button>
+  </p>
+
+  <p class="note" id="sweepnote">
+    A dry run touches no hardware: it runs the same gates the sweep runs and
+    reports what they say.
+  </p>
+
+  <p class="status" id="progress">
+    <!--#if sweep_running-->run <!--#v run_id-->,
+      <!--#v points_done--> of
+      <!--#v points_total--> points<!--#else-->idle, last verdict
+      <!--#v verdict--><!--#/-->
+  </p>
+</section>
+
+<section class="panel">
+  <div class="panelhead"><h2>Channels</h2></div>
+  <table id="slots"><thead>
+    <tr><th>slot</th><th>cal</th><th>V</th><th>I</th><th>V code</th>
+        <th>I code</th><th>owner</th></tr>
+  </thead><tbody></tbody></table>
+  <p class="note" id="agenote">&nbsp;</p>
+</section>
+
+</main>
+
+<script src="/a/app.810eb9.js"></script>
+</body>
+</html>
+)HTMLTPL";
+
+static_assert(sizeof(PAGE_CONTROL) - 1 == PAGE_CONTROL_BYTES,
+              "PAGE_CONTROL length disagrees with its generated size; regenerate");
+static_assert(sizeof(PAGE_CONTROL) - 1 <= 32768,
+              "PAGE_CONTROL outgrew its budget of 32768 bytes");

@@ -1,0 +1,266 @@
+{
+  "note": "GENERATED, DO NOT EDIT - produced by tools/mkhtml.py",
+  "limits": {
+    "name_max": 31,
+    "lit_max": 24,
+    "attr_max": 24,
+    "tag_max": 111,
+    "max_depth": 8
+  },
+  "gen": {
+    "src": "web",
+    "out": ".",
+    "pageRegistry": {},
+    "registry": [
+      "ct_vars.h"
+    ],
+    "asset_prefix": "/a/",
+    "flags": "",
+    "extract_inline": false,
+    "no_gzip": false,
+    "budget": 32768,
+    "tool": "../../../libraries/Arduino_HTTP_HTML/tools/mkhtml.py"
+  },
+  "vars": [
+    {
+      "name": "build",
+      "kind": "str",
+      "macro": "TPL_STR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.build",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 27
+      }
+    },
+    {
+      "name": "free_bytes",
+      "kind": "num",
+      "macro": "TPL_VAR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.free_bytes",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 46
+      }
+    },
+    {
+      "name": "host",
+      "kind": "str",
+      "macro": "TPL_STR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.host",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 26
+      }
+    },
+    {
+      "name": "link_note",
+      "kind": "str",
+      "macro": "TPL_STR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.link_note",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 33
+      }
+    },
+    {
+      "name": "link_up",
+      "kind": "num",
+      "macro": "TPL_VAR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.link_up",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 30
+      }
+    },
+    {
+      "name": "ota_pending",
+      "kind": "num",
+      "macro": "TPL_VAR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.ota_pending",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 48
+      }
+    },
+    {
+      "name": "points_done",
+      "kind": "num",
+      "macro": "TPL_VAR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.points_done",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 39
+      }
+    },
+    {
+      "name": "points_total",
+      "kind": "num",
+      "macro": "TPL_VAR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.points_total",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 40
+      }
+    },
+    {
+      "name": "run_id",
+      "kind": "num",
+      "macro": "TPL_VAR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.run_id",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 41
+      }
+    },
+    {
+      "name": "slot_mask",
+      "kind": "num",
+      "macro": "TPL_VAR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.slot_mask",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 32
+      }
+    },
+    {
+      "name": "slots",
+      "kind": "num",
+      "macro": "TPL_VAR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.slots",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 31
+      }
+    },
+    {
+      "name": "sweep_running",
+      "kind": "num",
+      "macro": "TPL_VAR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.sweep_running",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 38
+      }
+    },
+    {
+      "name": "token_ok",
+      "kind": "num",
+      "macro": "TPL_VAR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.token_ok",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 47
+      }
+    },
+    {
+      "name": "uptime_s",
+      "kind": "num",
+      "macro": "TPL_VAR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.uptime_s",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 45
+      }
+    },
+    {
+      "name": "verdict",
+      "kind": "str",
+      "macro": "TPL_STR_RO",
+      "ctype": "?",
+      "cvar": "gWeb.verdict",
+      "dp": 0,
+      "lo": "",
+      "hi": "",
+      "row": false,
+      "writable": false,
+      "decl": {
+        "file": "ct_vars.h",
+        "line": 42
+      }
+    }
+  ]
+}

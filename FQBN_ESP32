@@ -1,0 +1,1 @@
+esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=default,JTAGAdapter=default,FlashMode=qio,FlashSize=8M,PartitionScheme=default_8MB,CPUFreq=240,PSRAM=disabled,LoopCore=1,EventsCore=1,DebugLevel=none

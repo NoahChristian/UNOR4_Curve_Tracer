@@ -1,0 +1,294 @@
+// Run storage on LittleFS.  See runstore.h for why the file is the record.
+
+#include "runstore.h"
+
+#include <LittleFS.h>
+#include <Preferences.h>
+
+#include "link.h"
+
+static bool gReady = false;
+
+#define RUNS_DIR "/runs"
+
+static Preferences gPrefs;
+
+/* --------------------------------------------------------------- begin --- */
+
+bool runstoreBegin(void) {
+  // formatOnFail true: an unformatted or corrupted partition should come up
+  // empty and usable rather than leaving the instrument unable to record.
+  // Losing old runs is recoverable; a board that cannot store a run is not
+  // an instrument.
+  if (!LittleFS.begin(true)) {
+    gReady = false;
+    return false;
+  }
+  if (!LittleFS.exists(RUNS_DIR)) LittleFS.mkdir(RUNS_DIR);
+  gReady = true;
+  runstoreRotate();
+  return true;
+}
+
+bool runstoreReady(void) { return gReady; }
+
+uint32_t runstoreFreeBytes(void) {
+  if (!gReady) return 0;
+  const size_t total = LittleFS.totalBytes();
+  const size_t used  = LittleFS.usedBytes();
+  return (total > used) ? (uint32_t)(total - used) : 0;
+}
+
+const char *runstoreCsvHeader(void) {
+  return "seq,curve,visit,idx,t_ms,vbe_cmd,vce_cmd,vbe,ib,vce,ic,"
+         "vbe_code,ib_code,vce_code,ic_code,skew_ms,clamp\n";
+}
+
+/* ----------------------------------------------------------------- ids --- */
+
+// Monotonic, kept in NVS.  NOT a timestamp: this board may have no clock, and
+// an id that looks like a time but is not is worse than one that obviously is
+// not.  The chart and the API treat it as an opaque identifier.
+static uint32_t nextRunId(void) {
+  gPrefs.begin("ctrace", false);
+  uint32_t id = gPrefs.getUInt("run_next", 1);
+  gPrefs.putUInt("run_next", id + 1);
+  gPrefs.end();
+  return id;
+}
+
+static void runDir(uint32_t id, char *out, size_t n) {
+  snprintf(out, n, RUNS_DIR "/%lu", (unsigned long)id);
+}
+
+static void runPath(uint32_t id, const char *leaf, char *out, size_t n) {
+  snprintf(out, n, RUNS_DIR "/%lu/%s", (unsigned long)id, leaf);
+}
+
+/* ---------------------------------------------------------------- open --- */
+
+uint32_t runstoreOpen(const CtPlan *p) {
+  if (!gReady || !p) return 0;
+
+  runstoreRotate();
+
+  const uint32_t id = nextRunId();
+  char dir[48];
+  runDir(id, dir, sizeof(dir));
+  if (!LittleFS.mkdir(dir)) {
+    // An existing directory is not a failure; a genuinely unwritable one will
+    // fail at the first file open below and be reported there.
+  }
+
+  char path[72];
+  runPath(id, "points.csv", path, sizeof(path));
+  File f = LittleFS.open(path, FILE_WRITE);
+  if (!f) return 0;
+  f.print(runstoreCsvHeader());
+  f.close();
+
+  // meta.json with verdict null.  NULL WHILE RUNNING, not "clean" or "ok":
+  // a reader that finds a verdict has a finished run, and a reader that finds
+  // null knows the run is either in progress or was interrupted.  Those are
+  // different states from a clean one and must not share a spelling.
+  runPath(id, "meta.json", path, sizeof(path));
+  f = LittleFS.open(path, FILE_WRITE);
+  if (!f) return 0;
+
+  char buf[768];
+  int n = snprintf(buf, sizeof(buf),
+    "{\"run_id\":%lu,\"verdict\":null,\"why\":\"\","
+    "\"plan\":{\"slot_base\":%u,\"slot_coll\":%u,"
+    "\"vce_min\":%.4f,\"vce_max\":%.4f,\"n_vce\":%u,"
+    "\"ilim_coll_a\":%.6f,\"ilim_base_a\":%.6f,"
+    "\"order\":%u,\"settle_ms\":%lu,\"p_max_w\":%.4f,\"vbe\":[",
+    (unsigned long)id, p->slot_base, p->slot_coll,
+    (double)p->vce_min, (double)p->vce_max, p->n_vce,
+    (double)p->ilim_coll_a, (double)p->ilim_base_a,
+    p->order, (unsigned long)p->settle_ms, (double)p->p_max_w);
+
+  for (uint8_t i = 0; i < p->n_vbe && n > 0 && n < (int)sizeof(buf); i++) {
+    n += snprintf(buf + n, sizeof(buf) - n, "%s%.4f",
+                  i ? "," : "", (double)p->vbe[i]);
+  }
+  if (n > 0 && n < (int)sizeof(buf)) {
+    n += snprintf(buf + n, sizeof(buf) - n, "]},\"cal\":{");
+  }
+
+  // THE CAL SNAPSHOT IS PART OF THE RECORD.  Without it a stored run's codes
+  // cannot be re-derived against a later cal, which is the entire reason the
+  // codes are stored; and the question "what constants produced these volts"
+  // has no answer a year later.
+  for (uint8_t k = 0; k < 2 && n > 0 && n < (int)sizeof(buf); k++) {
+    const uint8_t s = k ? p->slot_coll : p->slot_base;
+    const SmuCal *c = linkCal(s);
+    if (!c) continue;
+    n += snprintf(buf + n, sizeof(buf) - n,
+      "%s\"slot%u\":{\"key\":%d,\"v_src_lsb\":%.9g,\"v_meas_offset\":%ld,"
+      "\"v_meas_lsb\":%.9g,\"i_meas_lsb\":%.9g,\"i_meas_rout\":%.9g,"
+      "\"i_meas_offset\":%d,\"selfcheck\":%u}",
+      k ? "," : "", s, (int)c->cal_key, (double)c->v_src_lsb,
+      (long)c->v_meas_offset, (double)c->v_meas_lsb, (double)c->i_meas_lsb,
+      (double)c->i_meas_rout, (int)c->i_meas_offset,
+      (unsigned)linkCalSelfCheck(s));
+  }
+
+  if (n > 0 && n < (int)sizeof(buf)) {
+    n += snprintf(buf + n, sizeof(buf) - n, "}}");
+  }
+
+  // A truncated meta record is worse than none: it is unparseable JSON that
+  // looks like a file.  Refuse the run rather than leave one behind.
+  if (n <= 0 || n >= (int)sizeof(buf)) {
+    f.close();
+    runstoreRemove(id);
+    return 0;
+  }
+
+  f.print(buf);
+  f.close();
+  return id;
+}
+
+/* ----------------------------------------------------------------- row --- */
+
+bool runstoreRow(uint32_t runId, const RunRow *r) {
+  if (!gReady || !r) return false;
+
+  char path[72];
+  runPath(runId, "points.csv", path, sizeof(path));
+  File f = LittleFS.open(path, FILE_APPEND);
+  if (!f) return false;
+
+  // Precision chosen per column, not uniformly.  vbe and vce at six places
+  // because the measure resolution is 2.16 uV; currents at nine because the
+  // current channel resolves 6.5 nA.  Rounding a column below what the
+  // hardware resolves discards real measurement, and doing it in the stored
+  // file discards it permanently.
+  char buf[160];
+  int n = snprintf(buf, sizeof(buf),
+    "%u,%u,%u,%u,%lu,%.6f,%.6f,%.6f,%.9f,%.6f,%.9f,"
+    "%ld,%ld,%ld,%ld,%lu,%u\n",
+    r->seq, r->curve, r->visit, r->idx, (unsigned long)r->t_ms,
+    (double)r->vbe_cmd, (double)r->vce_cmd,
+    (double)r->vbe, (double)r->ib, (double)r->vce, (double)r->ic,
+    (long)r->vbe_code, (long)r->ib_code, (long)r->vce_code, (long)r->ic_code,
+    (unsigned long)r->skew_ms, r->clamp);
+
+  if (n <= 0 || n >= (int)sizeof(buf)) { f.close(); return false; }
+  f.write((const uint8_t *)buf, (size_t)n);
+  f.close();
+  return true;
+}
+
+/* --------------------------------------------------------------- close --- */
+
+bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {
+  if (!gReady) return false;
+
+  char path[72];
+  runPath(runId, "meta.json", path, sizeof(path));
+
+  // Read, patch the two fields, write back.  The record is small and this is
+  // once per run, so a rewrite is cheaper to reason about than an in-place
+  // edit of a JSON file - and an in-place edit that gets the length wrong
+  // produces a file that parses into the wrong value rather than failing.
+  File f = LittleFS.open(path, FILE_READ);
+  if (!f) return false;
+  static char buf[1024];
+  const size_t got = f.readBytes(buf, sizeof(buf) - 1);
+  buf[got] = '\0';
+  f.close();
+
+  const char *needle = "\"verdict\":null,\"why\":\"\"";
+  char *at = strstr(buf, needle);
+  if (!at) return false;
+
+  char tail[1024];
+  snprintf(tail, sizeof(tail), "%s", at + strlen(needle));
+
+  char head[1024];
+  const size_t headLen = (size_t)(at - buf);
+  if (headLen >= sizeof(head)) return false;
+  memcpy(head, buf, headLen);
+  head[headLen] = '\0';
+
+  char out[1200];
+  int n = snprintf(out, sizeof(out), "%s\"verdict\":\"%s\",\"why\":\"%s\"%s",
+                   head, seqVerdictName(verdict), why ? why : "", tail);
+  if (n <= 0 || n >= (int)sizeof(out)) return false;
+
+  f = LittleFS.open(path, FILE_WRITE);
+  if (!f) return false;
+  f.print(out);
+  f.close();
+  return true;
+}
+
+/* ------------------------------------------------------------ listing  --- */
+
+uint16_t runstoreRunCount(void) {
+  if (!gReady) return 0;
+  File d = LittleFS.open(RUNS_DIR);
+  if (!d) return 0;
+  uint16_t n = 0;
+  File e;
+  while ((e = d.openNextFile())) { if (e.isDirectory()) n++; e.close(); }
+  d.close();
+  return n;
+}
+
+bool runstoreRunIdAt(uint16_t i, uint32_t *idOut) {
+  if (!gReady) return false;
+  File d = LittleFS.open(RUNS_DIR);
+  if (!d) return false;
+  uint16_t k = 0;
+  File e;
+  bool found = false;
+  while ((e = d.openNextFile())) {
+    if (e.isDirectory()) {
+      if (k == i) {
+        const char *nm = e.name();
+        const char *slash = strrchr(nm, '/');
+        if (slash) nm = slash + 1;
+        if (idOut) *idOut = (uint32_t)strtoul(nm, nullptr, 10);
+        found = true;
+      }
+      k++;
+    }
+    e.close();
+    if (found) break;
+  }
+  d.close();
+  return found;
+}
+
+bool runstoreRemove(uint32_t runId) {
+  if (!gReady) return false;
+  char path[72];
+  runPath(runId, "points.csv", path, sizeof(path));
+  LittleFS.remove(path);
+  runPath(runId, "meta.json", path, sizeof(path));
+  LittleFS.remove(path);
+  char dir[48];
+  runDir(runId, dir, sizeof(dir));
+  return LittleFS.rmdir(dir);
+}
+
+void runstoreRotate(void) {
+  if (!gReady) return;
+  // Oldest-first by id, which is monotonic, so the lowest id is the oldest
+  // run.  Deliberately simple: a rotation policy that needs sorting needs
+  // memory proportional to the run count, and the point of rotating is to
+  // bound resources.
+  while (runstoreRunCount() > RUNSTORE_KEEP_RUNS) {
+    uint32_t lowest = 0xFFFFFFFFUL;
+    const uint16_t n = runstoreRunCount();
+    for (uint16_t i = 0; i < n; i++) {
+      uint32_t id = 0;
+      if (runstoreRunIdAt(i, &id) && id < lowest) lowest = id;
+    }
+    if (lowest == 0xFFFFFFFFUL) break;
+    if (!runstoreRemove(lowest)) break;
+  }
+}

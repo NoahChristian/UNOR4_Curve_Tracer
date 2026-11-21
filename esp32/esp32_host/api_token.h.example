@@ -1,0 +1,32 @@
+/**************************************************************************
+GENERATED FILE - this is the blanked example, not a real one
+SPDX-License-Identifier: MIT
+
+Copy this to api_token.h only to make the build compile without a token.
+Every gated route will refuse, which is correct and is what hwTokenConfigured()
+reports on.
+
+The real file is produced on the workstation:
+
+    python tools/mkapitoken.py --mac AA:BB:CC:11:22:33 --out esp32/esp32_host/api_token.h
+
+and is NOT committed.  The seed lives on the workstation, not in the repository
+and not in the image.
+
+EVERY VALUE HERE IS ZERO ON PURPOSE.  Generating an example by copying a real
+file is how live credentials have reached public repositories on this bench
+before; an example is made by blanking every value, never by copying.
+ **************************************************************************/
+#pragma once
+
+#include <stdint.h>
+
+// SHA-256 of the unit's API token.
+static const uint8_t API_TOKEN_SHA256[32] = {
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+
+// SHA-256(API_TOKEN_SHA256 || mac)[0:4] - the "is this image for this board"
+// fingerprint.
+static const uint8_t API_TOKEN_MAC_FP[4] = { 0, 0, 0, 0 };
