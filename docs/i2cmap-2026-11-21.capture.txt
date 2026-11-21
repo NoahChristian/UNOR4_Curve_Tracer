@@ -1,0 +1,18 @@
+# capture - raw I2C address map, UNEDITED. 2026-11-21. Two EasySMU boards, outputs safe, 2N2222 attached.
+# CurveTracer I2C map - read only, outputs safe
+# scan 0x08..0x77 passes=24 gap_ms=30 window_ms=720
+# base addresses: LTC2655 LLL=0x10 glob=0x73 | LTC2485 LH=0x14 LF=0x15 glob=0x77 | 24LC025=0x50
+# addr count/passes  then a plain 4-byte read
+addr 0x11 count=24/24 always    n=0
+addr 0x14 count=4/24 sometimes n=4 bytes=74 5E ED 6A 
+addr 0x15 count=4/24 sometimes n=4 bytes=7F FC 56 44 
+addr 0x19 count=24/24 always    n=0
+addr 0x1C count=6/24 sometimes n=4 bytes=76 8C 9B 81 
+addr 0x1D count=6/24 sometimes n=4 bytes=7F FD 7C 8C 
+addr 0x51 count=24/24 always    n=4 bytes=FF FF FF FF 
+addr 0x59 count=24/24 always    n=4 bytes=FF FF FF FF 
+addr 0x72 count=24/24 always    n=0
+addr 0x76 count=3/24 sometimes n=0
+# responded=10
+# silent: 0x08-0x10 0x12-0x13 0x16-0x18 0x1A-0x1B 0x1E-0x50 0x52-0x58 0x5A-0x71 0x73-0x75 0x77
+# done
