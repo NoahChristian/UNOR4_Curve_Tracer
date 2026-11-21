@@ -41,11 +41,26 @@ static const SmuSlotAddr kSmuSlot[8] = {
 #define SMU_DAC_ILIM_LO  2   /* sink / pulldown current limit    */
 #define SMU_DAC_ENABLE   3   /* LT1970A output enable, binary    */
 
-// Write-to-input-register-and-update-all, from the reference library's command
-// table.  Not the 0x20 seen in an older sketch on this bench, which is not in
-// that table at all; a write that does not land is proved by reading the
-// voltage ADC back, never assumed.
-#define SMU_DAC_CMD_WRITE_UPDATE 0x30
+// THE DAC COMMAND BYTES, FROM THE LTC2655 DATASHEET TABLE 1.
+//
+//   C3 C2 C1 C0
+//   0  0  0  0    0x00  Write to Input Register n            (no update)
+//   0  0  0  1    0x10  Update (Power-Up) DAC Register n
+//   0  0  1  0    0x20  Write to Input Register n, Update ALL
+//   0  0  1  1    0x30  Write to and Update (Power-Up) n
+//
+// THE VENDOR'S OWN HEADER GETS THIS WRONG.  LTC2655.h labels 0x30 as
+// "Write to input register n, update (power up) all" - but per the datasheet
+// 0x30 updates channel n ONLY, and 0x20 is the update-all variant.  The two
+// are swapped in that comment.
+//
+// This cost real time here: a theory that "0x30 updates all and therefore
+// stomps the enable register" was built on the header's labels, used to
+// explain a measurement, and was wrong on both counts.  Read the datasheet
+// table, not the library comment.
+#define SMU_DAC_CMD_LOAD         0x00   /* input register only, no update */
+#define SMU_DAC_CMD_WRITE_UPDATE 0x30   /* write and update channel n     */
+#define SMU_DAC_CMD_UPDATE_ALL   0x20   /* write n, update every channel  */
 
 // LTC2485 config: 1X speed, 60 Hz rejection.  What the reference firmware
 // always uses.
@@ -77,13 +92,57 @@ static inline bool smuPing(uint8_t addr) {
   return Wire.endTransmission() == 0;
 }
 
-// Write one DAC channel.  Returns the Wire status, 0 on success.
-static inline uint8_t smuDacWrite(uint8_t dacAddr, uint8_t chan, uint16_t code) {
+static inline uint8_t smuDacRaw(uint8_t dacAddr, uint8_t cmd, uint8_t chan,
+                                uint16_t code) {
   Wire.beginTransmission(dacAddr);
-  Wire.write((uint8_t)(SMU_DAC_CMD_WRITE_UPDATE | (chan & 0x0F)));
+  Wire.write((uint8_t)(cmd | (chan & 0x0F)));
   Wire.write((uint8_t)(code >> 8));
   Wire.write((uint8_t)(code & 0xFF));
   return Wire.endTransmission();
+}
+
+// Load a channel's INPUT REGISTER.  Nothing reaches the output until an
+// update.
+static inline uint8_t smuDacLoad(uint8_t dacAddr, uint8_t chan, uint16_t code) {
+  return smuDacRaw(dacAddr, SMU_DAC_CMD_LOAD, chan, code);
+}
+
+// Write one channel and update THAT channel only.
+static inline uint8_t smuDacWrite(uint8_t dacAddr, uint8_t chan, uint16_t code) {
+  return smuDacRaw(dacAddr, SMU_DAC_CMD_WRITE_UPDATE, chan, code);
+}
+
+// ---------------------------------------------------------------------------
+// LOAD EVERY REGISTER, THEN UPDATE ONCE.
+//
+// This is the pattern the LTC2655's command set is built for: load the three
+// other channels' input registers with 0x00 (no update), then issue ONE 0x20
+// write which loads the voltage channel and updates every channel at the same
+// instant.
+//
+// Two things it buys:
+//
+//   All four outputs move together, so there is no window in which a new
+//   voltage is live against an old compliance limit.  "Compliance before
+//   enable" becomes a property of this function rather than a convention a
+//   caller has to remember in the right order.
+//
+//   It cannot half-apply.  A sequence of per-channel writes can, and did: an
+//   enable that is written and then never updated leaves the output off while
+//   the code believes it is on.
+//
+// The voltage channel deliberately carries the update, because it is the one
+// value that must never lead the limits.
+// ---------------------------------------------------------------------------
+static inline uint8_t smuApply(uint8_t slot, uint16_t vcode,
+                               uint16_t ilimHi, uint16_t ilimLo, bool enable) {
+  uint8_t d = kSmuSlot[slot].dac;
+  uint8_t rc = 0;
+  rc |= smuDacLoad(d, SMU_DAC_ILIM_HI, ilimHi);
+  rc |= smuDacLoad(d, SMU_DAC_ILIM_LO, ilimLo);
+  rc |= smuDacLoad(d, SMU_DAC_ENABLE,  enable ? 0xFFFF : 0x0000);
+  rc |= smuDacRaw(d, SMU_DAC_CMD_UPDATE_ALL, SMU_DAC_V, vcode);
+  return rc;
 }
 
 // Read one converter.  Mirrors the reference driver's single transaction:
@@ -181,12 +240,25 @@ static inline void smuAdcReadSplit(uint8_t addr, uint8_t cfg, uint32_t convMs,
   out->ovr = false;
   out->code = 0;
 
-  Wire.beginTransmission(addr);
-  Wire.write(cfg);
-  if (Wire.endTransmission() != 0) {        // STOP, not a repeated start
-    out->t_end = millis();
-    out->rc = SMU_RC_TIMEOUT;               // nothing acknowledged the config
-    return;
+  // THE CONFIG WRITE MUST BE RETRIED, because the datasheet says the part
+  // "generates a NAK signal indicating the conversion cycle is in progress"
+  // whenever a valid address selects it mid-conversion.  So a NACK here means
+  // "busy", not "absent".
+  //
+  // The first version of this returned immediately on that NACK, with no
+  // retry at all - which made the split form fail in EVERY cell of a test
+  // matrix and look like a hardware incompatibility.  It was this bug.
+  uint32_t deadline = millis() + convMs * 3 + 200UL;
+  for (;;) {
+    Wire.beginTransmission(addr);
+    Wire.write(cfg);
+    if (Wire.endTransmission() == 0) break;   // STOP, not a repeated start
+    if ((int32_t)(millis() - deadline) >= 0) {
+      out->t_end = millis();
+      out->rc = SMU_RC_TIMEOUT;
+      return;
+    }
+    delay(1);
   }
 
   delay(convMs);
@@ -222,6 +294,26 @@ static inline void smuAdcReadSplit(uint8_t addr, uint8_t cfg, uint32_t convMs,
   out->rc = SMU_RC_OK;
 }
 
+// RECOVERY FROM A PARTIAL READOUT.
+//
+// The datasheet: "The following conversion begins after all 32 bits are read
+// out of the device or after the STOP command."  So a readout that was started
+// and not finished leaves the part with NO conversion running - and since it
+// NACKs whenever it is addressed without a result ready, it then NACKs
+// forever.  No amount of waiting fixes that; the readout has to be completed.
+//
+// This does the one thing that can clear it: a plain four-byte read with no
+// configuration write in front of it, which is the datasheet's "continuous
+// read" and both finishes any partial transfer and starts a new conversion.
+//
+// Call it when a read has failed repeatedly.  It is cheap and it cannot make
+// a healthy converter worse - on a healthy part it just consumes one sample.
+static inline bool smuAdcRecover(uint8_t addr) {
+  uint8_t n = Wire.requestFrom(addr, (uint8_t)4, (uint8_t)true);
+  while (Wire.available()) Wire.read();
+  return n == 4;
+}
+
 // ---------------------------------------------------------------------------
 // SAFETY
 //
@@ -230,9 +322,17 @@ static inline void smuAdcReadSplit(uint8_t addr, uint8_t cfg, uint32_t convMs,
 // transactions.  Then drop both compliance limits to zero code so a later
 // accidental enable cannot deliver current either.
 // ---------------------------------------------------------------------------
+// Three per-channel writes, each updating only its own channel, and the
+// voltage register deliberately LEFT ALONE.
+//
+// Not smuApply(): that would need a voltage code, and code 0x0000 is not 0 V -
+// it is a large negative output.  Loading it would leave that value sitting in
+// the input register waiting for the next update to push it out.  With the
+// enable off and both limits at zero, no update can deliver current, so the
+// voltage register does not need touching and must not be guessed at.
 static inline void smuSafeSlot(uint8_t slot) {
   const SmuSlotAddr *a = &kSmuSlot[slot];
-  smuDacWrite(a->dac, SMU_DAC_ENABLE,  0x0000);
+  smuDacWrite(a->dac, SMU_DAC_ENABLE,  0x0000);   /* stops current first */
   smuDacWrite(a->dac, SMU_DAC_ILIM_HI, 0x0000);
   smuDacWrite(a->dac, SMU_DAC_ILIM_LO, 0x0000);
 }

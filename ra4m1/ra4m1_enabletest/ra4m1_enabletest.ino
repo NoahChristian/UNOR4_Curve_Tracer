@@ -27,7 +27,6 @@
 #include <smuio.h>
 #include <smucal.h>
 
-#define SMU_DAC_CMD_LEGACY 0x20
 
 static SmuCal gCal;
 
@@ -43,7 +42,7 @@ static uint8_t dacWriteCmd(uint8_t dacAddr, uint8_t cmd, uint8_t chan, uint16_t 
 static void hardSafe(void) {
   for (uint8_t s = 0; s < 2; s++) {
     for (uint8_t k = 0; k < 2; k++) {
-      uint8_t cmd = k ? SMU_DAC_CMD_LEGACY : SMU_DAC_CMD_WRITE_UPDATE;
+      uint8_t cmd = k ? SMU_DAC_CMD_WRITE_UPDATE : SMU_DAC_CMD_UPDATE_ALL;
       dacWriteCmd(kSmuSlot[s].dac, cmd, SMU_DAC_ENABLE,  0x0000);
       dacWriteCmd(kSmuSlot[s].dac, cmd, SMU_DAC_ILIM_HI, 0x0000);
       dacWriteCmd(kSmuSlot[s].dac, cmd, SMU_DAC_ILIM_LO, 0x0000);
@@ -114,32 +113,32 @@ static void runMatrix(void) {
   for (uint8_t s = 0; s < 2; s++) {
     // A: command byte, with the enable OFF.  Isolates whether 0x30's
     // "update all" side effect alone is enough to break anything.
-    cell("cmd30-noenable", s, SMU_DAC_CMD_WRITE_UPDATE, 2864, false);
-    cell("cmd20-noenable", s, SMU_DAC_CMD_LEGACY,       2864, false);
+    cell("cmd30-noenable", s, SMU_DAC_CMD_UPDATE_ALL, 2864, false);
+    cell("cmd20-noenable", s, SMU_DAC_CMD_WRITE_UPDATE,       2864, false);
 
     // B: command byte, with the enable ON.  The suspected trigger.
-    cell("cmd30-enabled",  s, SMU_DAC_CMD_WRITE_UPDATE, 2864, true);
-    cell("cmd20-enabled",  s, SMU_DAC_CMD_LEGACY,       2864, true);
+    cell("cmd30-enabled",  s, SMU_DAC_CMD_UPDATE_ALL, 2864, true);
+    cell("cmd20-enabled",  s, SMU_DAC_CMD_WRITE_UPDATE,       2864, true);
 
     // C: compliance at code 0, enabled - which is what the sibling project
     // actually runs with, since it never writes channel 1.
-    cell("cmd20-ilim0-en", s, SMU_DAC_CMD_LEGACY,       0,    true);
-    cell("cmd30-ilim0-en", s, SMU_DAC_CMD_WRITE_UPDATE, 0,    true);
+    cell("cmd20-ilim0-en", s, SMU_DAC_CMD_WRITE_UPDATE,       0,    true);
+    cell("cmd30-ilim0-en", s, SMU_DAC_CMD_UPDATE_ALL, 0,    true);
 
     // D: a larger compliance, in case a low limit puts the amplifier into a
     // persistent limiting state that the sense amp cannot be read through.
     // 20 mA, mid-range and well inside the trustworthy 1-40 mA band.
-    cell("cmd20-ilim20ma-en", s, SMU_DAC_CMD_LEGACY,    31560, true);
-    cell("cmd30-ilim20ma-en", s, SMU_DAC_CMD_WRITE_UPDATE, 31560, true);
+    cell("cmd20-ilim20ma-en", s, SMU_DAC_CMD_WRITE_UPDATE,    31560, true);
+    cell("cmd30-ilim20ma-en", s, SMU_DAC_CMD_UPDATE_ALL, 31560, true);
 
     // E: the sibling's exact init sequence, both command bytes.
     hardSafe();
-    siblingInit(s, SMU_DAC_CMD_LEGACY);
+    siblingInit(s, SMU_DAC_CMD_WRITE_UPDATE);
     delay(300);
     readBoth(s, "siblinginit-cmd20");
     hardSafe();
 
-    siblingInit(s, SMU_DAC_CMD_WRITE_UPDATE);
+    siblingInit(s, SMU_DAC_CMD_UPDATE_ALL);
     delay(300);
     readBoth(s, "siblinginit-cmd30");
     hardSafe();
@@ -166,18 +165,18 @@ static void runMatrix(void) {
     uint8_t dc = kSmuSlot[0].dac;   /* slot 0 = collector */
 
     // Compliance first, both channels, then setpoints, then both enables.
-    dacWriteCmd(db, SMU_DAC_CMD_WRITE_UPDATE, SMU_DAC_ILIM_HI, 2864);
-    dacWriteCmd(db, SMU_DAC_CMD_WRITE_UPDATE, SMU_DAC_ILIM_LO, 2864);
-    dacWriteCmd(dc, SMU_DAC_CMD_WRITE_UPDATE, SMU_DAC_ILIM_HI, 31560);
-    dacWriteCmd(dc, SMU_DAC_CMD_WRITE_UPDATE, SMU_DAC_ILIM_LO, 31560);
+    dacWriteCmd(db, SMU_DAC_CMD_UPDATE_ALL, SMU_DAC_ILIM_HI, 2864);
+    dacWriteCmd(db, SMU_DAC_CMD_UPDATE_ALL, SMU_DAC_ILIM_LO, 2864);
+    dacWriteCmd(dc, SMU_DAC_CMD_UPDATE_ALL, SMU_DAC_ILIM_HI, 31560);
+    dacWriteCmd(dc, SMU_DAC_CMD_UPDATE_ALL, SMU_DAC_ILIM_LO, 31560);
 
-    dacWriteCmd(db, SMU_DAC_CMD_WRITE_UPDATE, SMU_DAC_V,
+    dacWriteCmd(db, SMU_DAC_CMD_UPDATE_ALL, SMU_DAC_V,
                 (uint16_t)smuCodeFromVolts(&gCal, kBoth[k].vb));
-    dacWriteCmd(dc, SMU_DAC_CMD_WRITE_UPDATE, SMU_DAC_V,
+    dacWriteCmd(dc, SMU_DAC_CMD_UPDATE_ALL, SMU_DAC_V,
                 (uint16_t)smuCodeFromVolts(&gCal, kBoth[k].vc));
 
-    dacWriteCmd(db, SMU_DAC_CMD_WRITE_UPDATE, SMU_DAC_ENABLE, 0xFFFF);
-    dacWriteCmd(dc, SMU_DAC_CMD_WRITE_UPDATE, SMU_DAC_ENABLE, 0xFFFF);
+    dacWriteCmd(db, SMU_DAC_CMD_UPDATE_ALL, SMU_DAC_ENABLE, 0xFFFF);
+    dacWriteCmd(dc, SMU_DAC_CMD_UPDATE_ALL, SMU_DAC_ENABLE, 0xFFFF);
     delay(400);
 
     readBoth(1, kBoth[k].label);
