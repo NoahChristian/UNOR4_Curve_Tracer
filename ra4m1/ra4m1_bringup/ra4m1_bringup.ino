@@ -1,6 +1,20 @@
 // CurveTracer bring-up.  RA4M1.  Writes DACs; drives a real DUT.
 //
-// DUT: 2N2222, common emitter, emitter to ground, no series base resistor.
+// DUT: 2N2222, no series base resistor.
+//
+// THE CONFIGURATION IS AN OPEN QUESTION, not a premise.  It was wired as
+// common emitter, but the run of 2026-11-21 measured a forward beta peaking at
+// 23.7 where the part should give 100-300, rising with Ic rather than flat,
+// and an output resistance near 48 kOhm at 0.4 mA where a few hundred kOhm is
+// expected.  Low beta that climbs with current, with soft output curves, is
+// the signature of a device driven backwards - a common-collector hookup, with
+// this board's "collector" lead actually on the emitter, puts the transistor
+// in reverse-active operation and produces exactly that.  Pending a lead
+// check, so no number here is a transistor parameter yet.
+//
+// The instrument results do NOT depend on resolving it: the off-state fit
+// below measures the current path with the device OFF, where the hookup does
+// not matter.
 //
 // SLOT ROLES ARE DECLARED, NOT DISCOVERED.  Which card sits on which node is a
 // static bench fact - the DIP switch is set by hand and the leads are wired by
@@ -50,8 +64,36 @@ static const float kVbe[] = {
 #define VCE_N      17
 #define VCE_MAX_A  8.0f
 
-static const float kIbTarget[] = { 1.0e-6f, 3.0e-6f, 10.0e-6f, 30.0e-6f };
-#define FAMILY_N (sizeof(kIbTarget) / sizeof(kIbTarget[0]))
+// Curve family bias points, AS FORCED Vbe - no longer selected by targeting a
+// measured base current.
+//
+// TWO RUNS KILLED THE Ib-TARGET APPROACH, for two different reasons, and the
+// second is the one that settles it.
+//
+// First the targets { 1, 3, 10, 30 } uA all sat below the measured Ib floor of
+// about 16 uA, so three curves came out identical.  Raising them to
+// { 50, 100, 200, 350 } uA fixed that and immediately produced duplicates
+// again - because measured Ib IS NOT MONOTONIC IN Vbe on this bench.  It falls
+// as Vbe rises, crosses zero, and comes back; see the Ic-correlated error in
+// docs/. "The lowest Vbe whose Ib reached the target" presumes monotonicity,
+// and a lookup cannot be repaired while its ordering assumption is false.
+//
+// Forcing Vbe needs no such assumption.  Ib is still measured and recorded on
+// every row, so nothing is lost except a dependence on the one quantity
+// currently known to be unreliable.  Values chosen from the measured Gummel
+// data to spread Ic across the range while leaving room below the 20 mA limit.
+static const float kVbeCurve[] = { 0.600f, 0.620f, 0.640f, 0.655f };
+#define FAMILY_N (sizeof(kVbeCurve) / sizeof(kVbeCurve[0]))
+
+// A forced voltage that the channel did not reach means the current limit is
+// holding it, so the row is a point on a compliance plateau and NOT a point on
+// an output characteristic.  One conversion LSB is 2.16 uV and the source step
+// is 0.685 mV, so 50 mV is far above any settling or resolution effect and
+// catches only real clamping.
+#define CLAMP_V  0.050f
+
+// Points in the off-state current fit.  Shares the Vce axis with the family.
+#define OFF_FIT_N  VCE_N
 
 #define SETTLE_MS    250UL
 #define ANCHOR_EVERY 8
@@ -66,6 +108,25 @@ static uint8_t gN = 0;
 // set atomically instead of poking one channel.
 typedef struct { uint16_t v, hi, lo; bool en; } SlotState;
 static SlotState gSt[2];
+
+// One group read's worth of data.  The raw CODES come back alongside the SI
+// values because the calibration model is defined on codes, not on volts and
+// amps: fitting the off-state current in code space recovers the two
+// cross-coupling constants exactly, with no reference to the LSB sizes at all
+// - see phaseOffStateFit().
+//
+// DECLARED UP HERE, ABOVE EVERY FUNCTION, DELIBERATELY.  The Arduino
+// preprocessor inserts its generated prototypes near the top of the file, so a
+// type used in any function SIGNATURE must already exist at that point.  With
+// this typedef sitting beside its first user further down, the generated
+// prototype for readGroupRaw() named an unknown type and the build failed with
+// "'readGroupRaw' cannot be used as a function", which says nothing about the
+// real cause.  SlotState above survives in that position only because it never
+// appears in a signature.
+typedef struct {
+  int32_t vb_code, ib_code, vc_code, ic_code;
+  float   vb, ib, vc, ic;
+} GroupRead;
 
 static void emitSafe(const char *why) {
   smuSafeAll();
@@ -125,7 +186,7 @@ static bool armSlot(uint8_t slot, float volts, float ilimA) {
 // Continuous reads throughout - no configuration byte.  The config is set once
 // at startup and never changes, and a config write would only add a NACK to
 // retry around.
-static bool readGroup(float *vb, float *ib, float *vc, float *ic) {
+static bool readGroupRaw(GroupRead *g) {
   SmuReading d;
   smuAdcReadNow(kSmuSlot[SLOT_BASE].vadc,      &d);
   smuAdcReadNow(kSmuSlot[SLOT_BASE].iadc,      &d);
@@ -158,10 +219,20 @@ static bool readGroup(float *vb, float *ib, float *vc, float *ic) {
     return false;
   }
 
-  *vb = smuVoltsFromCode(&gCal, bv.code);
-  *ib = smuAmpsFromCode(&gCal, bi.code, bv.code);
-  *vc = smuVoltsFromCode(&gCal, cv.code);
-  *ic = smuAmpsFromCode(&gCal, ci.code, cv.code);
+  g->vb_code = bv.code;  g->ib_code = bi.code;
+  g->vc_code = cv.code;  g->ic_code = ci.code;
+
+  g->vb = smuVoltsFromCode(&gCal, bv.code);
+  g->ib = smuAmpsFromCode(&gCal, bi.code, bv.code);
+  g->vc = smuVoltsFromCode(&gCal, cv.code);
+  g->ic = smuAmpsFromCode(&gCal, ci.code, cv.code);
+  return true;
+}
+
+static bool readGroup(float *vb, float *ib, float *vc, float *ic) {
+  GroupRead g;
+  if (!readGroupRaw(&g)) return false;
+  *vb = g.vb;  *ib = g.ib;  *vc = g.vc;  *ic = g.ic;
   return true;
 }
 
@@ -252,25 +323,144 @@ static bool phaseVbeSweep(void) {
   return true;
 }
 
-// Lowest measured Vbe whose Ib reached the target.  NAN if the sweep never got
-// there, and the caller then skips that curve rather than substituting a guess.
-static float vbeForIb(float target) {
-  for (uint8_t i = 0; i < gN; i++) if (gIb[i] >= target) return gVbe[i];
-  return NAN;
+// vbeForIb() USED TO LIVE HERE and has been deleted rather than fixed.  It
+// returned the lowest measured Vbe whose Ib reached a target, which presumes
+// Ib rises monotonically with Vbe - and on this bench it does not: measured Ib
+// falls as Vbe rises, crosses zero and returns.  Two runs produced duplicate
+// curves through it, the second after the obvious repair.  A lookup whose
+// ordering assumption is false cannot be patched into correctness, so the
+// family forces Vbe from kVbeCurve instead and records the Ib it finds.
+
+// The off-state current fit: the collector board's two current-path constants,
+// measured against the DUT's own off state and nothing else.
+//
+// With the base held AT GROUND the transistor is off, so the true collector
+// current is zero at every Vce.  Whatever the instrument reports instead is
+// its own error, and the calibration model says exactly what shape that error
+// has.  Working on raw codes, where the model is defined:
+//
+//     I = (ic_code + vc_code * rout - ioff) * i_lsb
+//
+// Fit the measured ic_code against vc_code as ic_code = a + b * vc_code.  For
+// I to be zero at every point, the bracket must vanish identically, which
+// needs b + rout = 0 and a - ioff = 0.  So
+//
+//     i_meas_rout   = -b          i_meas_offset = a
+//
+// exactly, with no LSB size entering anywhere - the fit is in the same
+// coordinates the constants are. The run of 2026-11-21 showed this error as a
+// clean straight line, -7.76 uA/V and linear to within 0.08 uA across 17
+// points, which is why a two-constant fit is the right model and not a
+// convenient one.
+//
+// This is the whole self-calibration argument in miniature: a bias the
+// instrument can set and a device state it can verify are enough to recover
+// the dominant terms of the current path, with no external meter present.
+static bool phaseOffStateFit(void) {
+  Serial.println(F("# off-state current fit: base at ground, device off, so"
+                   " true ic is zero"));
+
+  if (!setVolts(SLOT_BASE, 0.0f)) { emitSafe("base to ground refused"); return false; }
+  delay(SETTLE_MS);
+
+  static int32_t xv[OFF_FIT_N], yv[OFF_FIT_N];
+  uint8_t n = 0;
+
+  for (uint8_t v = 0; v < OFF_FIT_N; v++) {
+    uint32_t idx = ctVisitIndex(ORD_INTERLEAVED, OFF_FIT_N, v, 0);
+    float vce = VCE_MAX_A * (float)idx / (float)(OFF_FIT_N - 1);
+
+    if (!setVolts(SLOT_COLLECTOR, vce)) { emitSafe("off-fit vce refused"); return false; }
+    delay(SETTLE_MS);
+
+    GroupRead g;
+    if (!readGroupRaw(&g)) { emitSafe("read failed in the off-state fit"); return false; }
+
+    xv[n] = g.vc_code;
+    yv[n] = g.ic_code;
+    n++;
+
+    Serial.print(F("off ")); Serial.print(v);
+    Serial.print(F(" vce_cmd=")); Serial.print(vce, 4);
+    Serial.print(F(" vce=")); Serial.print(g.vc, 5);
+    Serial.print(F(" ic_ua=")); Serial.print(g.ic * 1e6f, 4);
+    Serial.print(F(" vc_code=")); Serial.print(g.vc_code);
+    Serial.print(F(" ic_code=")); Serial.print(g.ic_code);
+    Serial.print(F(" vbe=")); Serial.print(g.vb, 5);
+    Serial.print(F(" ib_ua=")); Serial.println(g.ib * 1e6f, 4);
+
+    if (faulted(g.ib, g.ic)) { emitSafe("fault in the off-state fit"); return false; }
+  }
+
+  // Centered least squares.  Codes run to a couple of million, so the
+  // uncentered sum of squares would reach 1e13 and lose most of a float's
+  // significand; subtracting the means first keeps every term small.  Doubles
+  // throughout regardless - this runs once, and a software-emulated double on
+  // a chip with no FPU costs nothing at one fit per run.
+  double sx = 0.0, sy = 0.0;
+  for (uint8_t i = 0; i < n; i++) { sx += (double)xv[i]; sy += (double)yv[i]; }
+  double xbar = sx / n, ybar = sy / n;
+
+  double sxy = 0.0, sxx = 0.0;
+  for (uint8_t i = 0; i < n; i++) {
+    double dx = (double)xv[i] - xbar;
+    sxy += dx * ((double)yv[i] - ybar);
+    sxx += dx * dx;
+  }
+  if (sxx <= 0.0) {
+    Serial.println(F("# off-fit: PENDING - the Vce axis did not move, no fit"));
+    return true;
+  }
+
+  double b = sxy / sxx;
+  double a = ybar - b * xbar;
+
+  double ss = 0.0;
+  for (uint8_t i = 0; i < n; i++) {
+    double r = (double)yv[i] - (a + b * (double)xv[i]);
+    ss += r * r;
+  }
+  double rms = sqrt(ss / n);
+
+  Serial.print(F("# off-fit n=")); Serial.print(n);
+  Serial.print(F(" slope_codes=")); Serial.print(b, 7);
+  Serial.print(F(" intercept_codes=")); Serial.print(a, 1);
+  Serial.print(F(" resid_rms_codes=")); Serial.print(rms, 2);
+  Serial.print(F(" resid_rms_ua="));
+  Serial.println(fabs(rms * gCal.i_meas_lsb) * 1e6, 4);
+
+  Serial.print(F("# off-fit SUGGESTS i_meas_rout=")); Serial.print(-b, 7);
+  Serial.print(F(" i_meas_offset=")); Serial.print((long)(a + (a < 0 ? -0.5 : 0.5)));
+  Serial.print(F("   (in use: rout=")); Serial.print(gCal.i_meas_rout, 7);
+  Serial.print(F(" offset=")); Serial.print(gCal.i_meas_offset);
+  Serial.println(F(")"));
+  Serial.println(F("# off-fit NOT APPLIED - this run reports it, it does not"
+                   " adopt it.  A constant fitted and used inside one run"
+                   " cannot be checked by that run."));
+
+  // RESTORE Vce.  Leaving it wherever the interleaved order happened to stop
+  // is what went wrong on the first run of this phase: the last visited point
+  // was 7.5 V, so the Vbe sweep that followed ran at Vce = 7.51 V instead of
+  // the intended 1.005 V, drove Ic into the 20 mA limit from Vbe = 0.63 V up,
+  // and produced a Gummel plot whose conditions were set by an accident of
+  // visit order.  A phase that moves a setpoint owns putting it back.
+  if (!setVolts(SLOT_COLLECTOR, VCE_READBACK_A)) {
+    emitSafe("off-fit could not restore vce");
+    return false;
+  }
+  delay(SETTLE_MS);
+  Serial.print(F("# off-fit done, vce restored to "));
+  Serial.println(VCE_READBACK_A, 4);
+  return true;
 }
 
 static bool phaseFamily(void) {
-  Serial.println(F("# family: ic against vce, one curve per measured ib"));
+  Serial.println(F("# family: ic against vce, one curve per FORCED vbe;"
+                   " clamp=1 marks a row the current limit is holding"));
 
   for (uint8_t cv = 0; cv < FAMILY_N; cv++) {
-    float vbe = vbeForIb(kIbTarget[cv]);
-    if (isnan(vbe)) {
-      Serial.print(F("# curve ")); Serial.print(cv);
-      Serial.print(F(" SKIPPED: the sweep never reached ib="));
-      Serial.print(kIbTarget[cv] * 1e6f, 1);
-      Serial.println(F(" uA, so there is no measured Vbe to use"));
-      continue;
-    }
+    float vbe = kVbeCurve[cv];
+    uint8_t clamped = 0;
     if (!setVolts(SLOT_BASE, vbe)) { emitSafe("base setpoint refused"); return false; }
     delay(SETTLE_MS);
 
@@ -286,19 +476,34 @@ static bool phaseFamily(void) {
       if (!setVolts(SLOT_COLLECTOR, vce)) { emitSafe("vce refused"); return false; }
       delay(SETTLE_MS);
 
-      float vb, ib, vc, ic;
-      if (!readGroup(&vb, &ib, &vc, &ic)) { emitSafe("read failed in the family"); return false; }
+      GroupRead g;
+      if (!readGroupRaw(&g)) { emitSafe("read failed in the family"); return false; }
 
+      // vbe is the MEASURED base voltage, not the command.  The run of
+      // 2026-11-21 recorded only the command, and when Ib then fell from
+      // 34.6 uA to -1.3 uA as Vce rose, a base channel sagging off its
+      // setpoint and a real base-current effect were indistinguishable in the
+      // record.  A forced quantity still has to be measured back.
       Serial.print(F("fam ")); Serial.print(cv);
       Serial.print(F(" vbe_cmd=")); Serial.print(vbe, 4);
+      Serial.print(F(" vbe=")); Serial.print(g.vb, 5);
       Serial.print(F(" vce_cmd=")); Serial.print(vce, 4);
-      Serial.print(F(" vce=")); Serial.print(vc, 5);
-      Serial.print(F(" ic_ma=")); Serial.print(ic * 1e3f, 5);
-      Serial.print(F(" ib_ua=")); Serial.print(ib * 1e6f, 4);
+      Serial.print(F(" vce=")); Serial.print(g.vc, 5);
+      Serial.print(F(" ic_ma=")); Serial.print(g.ic * 1e3f, 5);
+      Serial.print(F(" ib_ua=")); Serial.print(g.ib * 1e6f, 4);
+      // A row whose Vce never reached its command is a point on a compliance
+      // plateau, not a point on an output characteristic.  The run of
+      // 2026-11-21 produced two curves that were plateau end to end - Ic
+      // pinned at 19.84 mA while Vce sat at 1.5-2.1 V against commands up to
+      // 8 V - and nothing in the record said so, which is exactly how a
+      // clamped flat top gets plotted as saturation behavior.
+      uint8_t rowClamp = (fabsf(g.vc - vce) > CLAMP_V) ? 1 : 0;
+      clamped += rowClamp;
+      Serial.print(F(" clamp=")); Serial.print(rowClamp);
       Serial.print(F(" visit=")); Serial.print(v);
       Serial.print(F(" idx=")); Serial.println(idx);
 
-      if (faulted(ib, ic)) { emitSafe("fault in the family"); return false; }
+      if (faulted(g.ib, g.ic)) { emitSafe("fault in the family"); return false; }
 
       if (v > 0 && (v % ANCHOR_EVERY) == 0) {
         if (!setVolts(SLOT_COLLECTOR, VCE_MAX_A)) { emitSafe("anchor refused"); return false; }
@@ -308,12 +513,26 @@ static bool phaseFamily(void) {
           if (isnan(anchor0)) anchor0 = aa;
           Serial.print(F("anc ")); Serial.print(cv);
           Serial.print(F(" at_visit=")); Serial.print(v);
+          Serial.print(F(" vbe=")); Serial.print(bv2, 5);
           Serial.print(F(" vce=")); Serial.print(av, 5);
           Serial.print(F(" ic_ma=")); Serial.print(aa * 1e3f, 5);
           Serial.print(F(" ib_ua=")); Serial.print(ba * 1e6f, 4);
           Serial.print(F(" dic_ua=")); Serial.println((aa - anchor0) * 1e6f, 3);
         }
       }
+    }
+
+    Serial.print(F("# curve ")); Serial.print(cv);
+    Serial.print(F(" vbe=")); Serial.print(vbe, 4);
+    Serial.print(F(" clamped_rows=")); Serial.print(clamped);
+    Serial.print('/'); Serial.print(VCE_N);
+    if (clamped == VCE_N) {
+      Serial.println(F("  ENTIRELY COMPLIANCE-LIMITED - no output"
+                       " characteristic in this curve"));
+    } else if (clamped) {
+      Serial.println(F("  partially compliance-limited"));
+    } else {
+      Serial.println(F("  clean"));
     }
   }
   return true;
@@ -324,7 +543,8 @@ static void runBringup(void) {
   for (uint8_t s = 0; s < 2; s++) { gSt[s].v = 0; gSt[s].hi = 0; gSt[s].lo = 0; gSt[s].en = false; }
 
   Serial.println();
-  Serial.println(F("# CurveTracer bring-up - 2N2222 common emitter"));
+  Serial.println(F("# CurveTracer bring-up - 2N2222, hookup UNCONFIRMED"
+                   " (common emitter assumed, reverse-active suspected)"));
   Serial.println(F("# UNCALIBRATED: both EEPROMs are blank, reference typicals in use"));
   Serial.print(F("# declared: base=slot")); Serial.print(SLOT_BASE);
   Serial.print(F(" collector=slot")); Serial.println(SLOT_COLLECTOR);
@@ -371,8 +591,12 @@ static void runBringup(void) {
   if (!armSlot(SLOT_COLLECTOR, VCE_READBACK_A, ILIM_COLLECTOR_A)) { emitSafe("coll arm failed"); return; }
   delay(SETTLE_MS);
 
-  if (!phaseVbeSweep()) return;
-  if (!phaseFamily())   return;
+  // Off-state fit FIRST: the device is cold and certainly off, so it is the
+  // cleanest zero the run will ever have, and its two constants are what the
+  // rest of the run's current numbers have to be read against.
+  if (!phaseOffStateFit()) return;
+  if (!phaseVbeSweep())    return;
+  if (!phaseFamily())      return;
 
   emitSafe("run complete");
   Serial.println(F("# done"));
