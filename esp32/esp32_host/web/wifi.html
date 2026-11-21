@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<!--
+  The provisioning form.
+
+  SELF-CONTAINED ON PURPOSE: its CSS and its script are inline and it loads
+  nothing.  This is the page served when the board cannot reach the network, so
+  it is also the page most likely to be opened over a flaky link from a phone
+  that has just joined the board's own access point - and an external
+  stylesheet that fails to load would leave an unreadable form at exactly the
+  moment the form is the only way in.
+
+  It is also deliberately NOT a template: it names no registry variable, so it
+  renders identically whether the board filled it in or not, and it cannot fail
+  to render because a tag was misspelled.  Everything live on it is fetched by
+  the script below after it is already on screen.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CurveTracer setup</title>
+<style>
+  :root { color-scheme: dark light; }
+  body {
+    margin: 0; padding: 20px;
+    background: #10151a; color: #dde6ef;
+    font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+  .wrap { max-width: 460px; margin: 0 auto; }
+  h1 { font-size: 19px; margin: 0 0 4px; }
+  .sub { color: #8a9aab; font-size: 13px; margin: 0 0 18px; }
+  .card {
+    background: #171e26; border: 1px solid #2a3642;
+    border-radius: 6px; padding: 14px;
+  }
+  label { display: block; font-size: 12px; color: #8a9aab; margin: 10px 0 3px; }
+  input {
+    width: 100%; box-sizing: border-box;
+    background: #1e262f; color: #dde6ef;
+    border: 1px solid #2a3642; border-radius: 4px; padding: 8px;
+    font: 14px ui-monospace, Menlo, Consolas, monospace;
+  }
+  button {
+    margin-top: 14px; width: 100%;
+    background: #15395c; color: #dde6ef;
+    border: 1px solid #2d6da3; border-radius: 4px;
+    padding: 10px; font-size: 14px; cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .msg { margin-top: 12px; font-size: 13px; min-height: 1.5em; }
+  .bad { color: #ff6b6b; }
+  .ok  { color: #5fd38d; }
+  .state { font-size: 12px; color: #8a9aab; margin-top: 14px;
+           font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .note { font-size: 12px; color: #8a9aab; margin-top: 14px; }
+  @media (prefers-color-scheme: light) {
+    body { background: #f4f6f8; color: #1b2430; }
+    .card { background: #fff; border-color: #d6dde4; }
+    input { background: #f0f3f6; color: #1b2430; border-color: #d6dde4; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>CurveTracer setup</h1>
+  <p class="sub">Give the instrument a network to join.</p>
+
+  <div class="card">
+    <label for="ssid">Network name (SSID)</label>
+    <input id="ssid" autocomplete="off" autocapitalize="none" spellcheck="false">
+
+    <label for="pass">Passphrase</label>
+    <input id="pass" type="password" autocomplete="off">
+
+    <label for="token">API token</label>
+    <input id="token" type="password" autocomplete="off">
+
+    <button id="save">Save and join</button>
+    <p class="msg" id="msg">&nbsp;</p>
+  </div>
+
+  <p class="state" id="state">reading state&hellip;</p>
+
+  <p class="note">
+    If the credentials are wrong the instrument cannot join, and this access
+    point comes back on its own - so a typo costs a reconnection here, not a
+    trip to the board.
+  </p>
+
+</div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/wifi', { cache: 'no-store' });
+    const d = await r.json();
+    $('state').textContent =
+      'station ' + (d.sta_connected ? 'connected ' + d.ip : 'not connected') +
+      ' | access point ' + (d.ap_up ? 'up as ' + d.ap_ssid : 'down') +
+      ' | mac ' + d.mac +
+      (d.ssid ? ' | stored ssid ' + d.ssid : ' | no stored ssid');
+    // Prefill the stored SSID so re-entering a passphrase does not mean
+    // retyping the network name.  The passphrase is never sent back by the
+    // board, so that field always starts empty - which is correct.
+    if (d.ssid && !$('ssid').value) $('ssid').value = d.ssid;
+  } catch (e) {
+    $('state').textContent = 'state unavailable: ' + e.message;
+  }
+}
+
+$('save').addEventListener('click', async () => {
+  const ssid = $('ssid').value.trim();
+  const token = $('token').value.trim();
+  if (!ssid)  { $('msg').className = 'msg bad'; $('msg').textContent = 'enter a network name'; return; }
+  if (!token) { $('msg').className = 'msg bad'; $('msg').textContent = 'enter the API token'; return; }
+
+  $('save').disabled = true;
+  $('msg').className = 'msg';
+  $('msg').textContent = 'saving…';
+
+  const body = new URLSearchParams({
+    token: token, ssid: ssid, pass: $('pass').value,
+  }).toString();
+
+  try {
+    const r = await fetch('/api/wifi', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body,
+    });
+    const d = await r.json();
+    if (r.ok && d.saved) {
+      $('msg').className = 'msg ok';
+      $('msg').textContent =
+        'Saved. The board is rebooting to join ' + ssid +
+        '. This access point will disappear; if the board cannot associate it' +
+        ' comes back within about half a minute.';
+    } else {
+      $('msg').className = 'msg bad';
+      $('msg').textContent = 'refused: ' + (d.err || ('HTTP ' + r.status));
+      $('save').disabled = false;
+    }
+  } catch (e) {
+    // A failed fetch here is AMBIGUOUS and must be reported as such.  The
+    // board answers and then reboots, so a dropped connection can mean the
+    // save worked and the radio went down a moment later.  Telling the
+    // operator it failed would invite a second attempt against a board that
+    // is already on its way to the new network.
+    $('msg').className = 'msg';
+    $('msg').textContent =
+      'The connection dropped before an answer arrived. That usually means ' +
+      'the save succeeded and the board is rebooting. Wait half a minute, ' +
+      'then look for it on ' + ssid + ' before trying again.';
+    $('save').disabled = false;
+  }
+});
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

@@ -120,12 +120,28 @@ def main():
     with open(args.out, "w", encoding="ascii", newline="\n") as fh:
         fh.write(body)
 
+    # The provisioning access point's name and passphrase, derived here the
+    # SAME WAY the firmware derives them in wifiprov.cpp - the name from the
+    # MAC's last three octets, the passphrase from the first six bytes of the
+    # token digest.  Both sides compute them from the same inputs rather than
+    # one telling the other, so they cannot disagree; and nothing has to store
+    # a third secret.
+    ap_ssid = "curvetracer-%02x%02x%02x" % (mac[3], mac[4], mac[5])
+    ap_pass = digest[:6].hex()
+
     print("wrote %s for %s" % (args.out, args.mac.upper()))
     print()
-    print("  token: %s" % token)
+    print("  API token:        %s" % token)
+    print("  setup AP name:    %s" % ap_ssid)
+    print("  setup AP pass:    %s" % ap_pass)
     print()
-    print("Paste that into the page's token field.  It is not stored anywhere;")
-    print("re-run this with the same seed and MAC to print it again.")
+    print("The board brings up that access point whenever it has no network to")
+    print("join, or cannot join the one it has.  Connect to it, open")
+    print("http://192.168.4.1/ and give it a network; the API token is what")
+    print("authorizes the change.")
+    print()
+    print("None of these are stored anywhere - re-run this with the same seed")
+    print("and MAC to print them again.")
     return 0
 
 
