@@ -933,14 +933,29 @@ void setup(void) {
   // the loop.  Nothing is enabled during setup, so a hang there leaves
   // nothing biased.
   //
-  // 5 s is provisional and chosen to be unmistakably safe rather than tight:
-  // the longest legitimate pass is a group read - one discard pass, a 160 ms
-  // conversion and a collect pass, measured at 195 ms for four converters -
-  // so 5 s is more than an order of magnitude of headroom.  The figure wants
-  // narrowing once loop_max_us below has been watched across a real sweep,
-  // because this timeout is also how long a DUT stays biased after a hang.
-  if (WDT.begin(5000)) {
-    Serial.println(F("# hardware watchdog armed, 5000 ms"));
+  // 2 s, FROM A MEASUREMENT RATHER THAN FROM COMFORT.  It was 5 s while the
+  // worst case was a guess; loop_max_us is 429 ms and did not move across a
+  // full 175-point sweep, so this is 4.7x the longest pass ever observed.
+  //
+  // IT IS WORTH TIGHTENING BECAUSE THIS NUMBER IS ALSO HOW LONG A DUT STAYS
+  // BIASED AFTER A HANG.  Outputs hold whatever they held until the reset
+  // reaches smuSafeAll(), so every second here is a second of unattended
+  // bias.  5 s to 2 s is a 60% cut in that exposure.
+  //
+  // NOT TIGHTER, because the two failures are not symmetric: too loose costs
+  // a few extra seconds of bias after a rare hang, while too tight aborts a
+  // good run, destroys its data, and presents as an intermittent hardware
+  // fault - the worst thing to debug. 4.7x leaves room for a slower bus or an
+  // extra converter without revisiting this.
+  //
+  // THE CONSTRAINT THIS PLACES ON FUTURE WORK: anything added to loop() must
+  // finish well inside 2 s. There is no unbounded wait in the read path today
+  // - smuAdcRead() is a fixed delay, not a NAK-poll - and that property is
+  // what makes the figure safe to rely on.
+  if (WDT.begin(2000)) {
+    Serial.print(F("# hardware watchdog armed, "));
+    Serial.print(WDT.getTimeout());
+    Serial.println(F(" ms"));
   } else {
     // SAID OUT LOUD RATHER THAN IGNORED.  A watchdog that silently failed to
     // start is worse than none: the hazard is unchanged and the belief that
