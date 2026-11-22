@@ -20,6 +20,7 @@
 // does not make this file any less usable from a plain C compilation unit than
 // Wire.h already does.
 #include "smucal.h"
+#include "smucalrec.h"
 
 // ---------------------------------------------------------------------------
 // Address map, CONFIRMED BY OBSERVATION 2026-11-21.
@@ -422,6 +423,33 @@ static inline bool smuCalRead(uint8_t slot, SmuCal *out) {
   smuCalDefaults(out);
   if (slot >= 8) return false;
 
+  // THE v2 RECORD IS TRIED FIRST, both copies, then v1.
+  //
+  // Without this a v2 record would be written and silently ignored, since the
+  // v1 addresses hold whatever they held before - which on this bench is a
+  // blank EEPROM, so every conversion would go on using typicals while the
+  // record said otherwise.  That is the worst available outcome: a calibration
+  // that exists, reads back correctly, and is not in use.
+  //
+  // Primary then backup, and the backup is not a formality: the primary spans
+  // five page writes, so an interruption partway leaves it failing its CRC
+  // while the backup is still whole.
+  {
+    uint8_t rec[SMU_CALREC_SIZE];
+    const uint8_t at[2] = { SMU_CALREC_ADDR, SMU_CALREC_BACKUP_ADDR };
+    for (uint8_t k = 0; k < 2; k++) {
+      bool got = true;
+      for (uint8_t p = 0; p < SMU_CALREC_SIZE && got; p += SMU_EE_PAGE) {
+        uint8_t n = (uint8_t)(SMU_CALREC_SIZE - p);
+        if (n > SMU_EE_PAGE) n = SMU_EE_PAGE;
+        got = smuEepromRead(kSmuSlot[slot].eeprom, (uint8_t)(at[k] + p),
+                            rec + p, n);
+      }
+      SmuCalRec r;
+      if (got && smuCalRecFromBlob(rec, &r)) { *out = r.cal; return true; }
+    }
+  }
+
   uint8_t blob[SMU_CAL_AVR_SIZE];
   const uint8_t addrs[2] = { SMU_CAL_ADDR, SMU_CAL_FACTORY_ADDR };
 
@@ -434,6 +462,77 @@ static inline bool smuCalRead(uint8_t slot, SmuCal *out) {
     if (smuCalIsCalibrated(&c)) { *out = c; return true; }
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Writing the cal EEPROM.
+//
+// The read-only note above still stands as the reason this is shaped the way
+// it is: the calibration record is the one thing on a board that cannot be
+// regenerated from anything else on the bench, so a stray write is
+// unrecoverable.  This is the "deliberate calibration path with its own
+// confirmation" that note asked for, and it carries three protections the
+// primitive deliberately lacked.
+//
+// 1. A REGION GUARD, structural rather than advisory.  Only the v2 record's
+//    two windows are writable.  0x50..0xAF is refused outright, which is
+//    where the v1 FACTORY record lives - the copy that cannot be rewritten by
+//    this bench even in principle, because nothing here wrote it.  A typo in
+//    an address cannot reach it.
+//
+// 2. THE PRIOR CONTENTS ARE RETURNED, not just overwritten.  The caller gets
+//    the bytes that were there, so a mistaken write still leaves the original
+//    in the transcript and can be put back.  This is the only backup that
+//    exists for a region nothing else holds a copy of.
+//
+// 3. READ-BACK VERIFY.  The part has a write-protect pin, the write cycle can
+//    be interrupted, and a page boundary crossed by accident silently wraps
+//    within the page rather than spilling into the next one.  None of those
+//    announce themselves, so the write is read back and compared.
+// ---------------------------------------------------------------------------
+
+// SMU_EE_PAGE and SMU_EE_WRITE_MS are defined in smucalrec.h, which the
+// reader above already needs them from.
+
+// The writable windows, matching smucalrec.h's SMU_CALREC_ADDR (0x00, 80 B)
+// and SMU_CALREC_BACKUP_ADDR (0xB0, 80 B).
+static inline bool smuEepromWritable(uint8_t off, uint8_t n) {
+  if (!n || n > SMU_EE_PAGE) return false;
+  if ((uint16_t)off + n > 256u) return false;
+  if ((off % SMU_EE_PAGE) != 0) return false;     /* page-aligned only */
+  if (off + n <= 0x50) return true;               /* primary record */
+  if (off >= 0xB0) return true;                   /* backup record */
+  return false;                                   /* 0x50..0xAF is protected */
+}
+
+// Write up to one page, page-aligned.  `before` receives the prior contents
+// and must hold at least n bytes; it is filled even when the write then fails,
+// because that is exactly when the caller needs it.
+//
+// Returns true only if the read-back matches what was asked for.
+static inline bool smuEepromWrite(uint8_t addr, uint8_t off,
+                                  const uint8_t *data, uint8_t n,
+                                  uint8_t *before, uint8_t *after) {
+  if (!smuEepromWritable(off, n) || !data) return false;
+
+  // Read first, always.  A write whose prior contents were never captured is
+  // the one case that cannot be undone.
+  if (before && !smuEepromRead(addr, off, before, n)) return false;
+
+  Wire.beginTransmission(addr);
+  Wire.write(off);
+  for (uint8_t i = 0; i < n; i++) Wire.write(data[i]);
+  if (Wire.endTransmission() != 0) return false;   /* STOP starts the cycle */
+
+  delay(SMU_EE_WRITE_MS);
+
+  uint8_t tmp[SMU_EE_PAGE];
+  uint8_t *rb = after ? after : tmp;
+  if (!smuEepromRead(addr, off, rb, n)) return false;
+  for (uint8_t i = 0; i < n; i++) {
+    if (rb[i] != data[i]) return false;
+  }
+  return true;
 }
 
 #endif  // SMUIO_H

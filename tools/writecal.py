@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Build a v2 calibration record from measured constants and write it.
+
+    python tools/writecal.py <port> <slot> --backup-dir docs --dry-run
+    python tools/writecal.py <port> <slot> --backup-dir docs --commit
+
+DRY RUN BY DEFAULT.  --commit is required to write anything, because the cal
+EEPROM is the one thing on a board that cannot be regenerated from anything
+else on this bench.
+
+THE PRIOR CONTENTS ARE SAVED BEFORE ANYTHING IS WRITTEN, to a file under
+--backup-dir, and the slave also returns them page by page in its `w-` lines.
+That is the only copy that will ever exist of what was there, so it is written
+to disk before the first write and the run aborts if it cannot be.
+
+WHAT IS AND IS NOT CORRECTED.  Six fields are measured well enough to write;
+seven stay typical with their provenance bits clear.  The bitmap is the whole
+reason this is honest: partial calibration that cannot be told from full
+calibration is worse than none, because the first person to trust it has no
+way to know which half to doubt.
+
+Left typical on purpose:
+
+  i_meas_lsb      measured about 0.41% high, but DERIVED from an apparent
+                  resistance that also contains the voltage-measure gain error
+                  - which is not separated yet.  Correcting it by a figure
+                  whose own uncertainty is its own size buys nothing.
+  i_meas_offset   never measured separately.
+  i_src_pulldown  the sink limit was never swept; only the source was.
+  v_meas_lsb      the gain error is not apportioned between source and
+                  measure, so all of it goes into v_src_lsb and this stays
+                  typical.  SMU_PROV_GAIN_LUMPED records that.
+  tdie_*          there is no Tm verb, so no die temperature can be read.
+"""
+
+import argparse
+import json
+import os
+import struct
+import sys
+import time
+import zlib
+
+import serial
+
+# ---------------------------------------------------------------------------
+# Typicals, mirroring smuCalDefaults() in shared/smucal.h.
+# ---------------------------------------------------------------------------
+TYP = {
+    "v_src_offset": 29801,
+    "v_src_lsb": -6.852983e-4,
+    "i_src_pullup_offset": 324,
+    "i_src_pullup_lsb": 6.273333e-07,
+    "i_src_pulldown_offset": -262,
+    "i_src_pulldown_lsb": 6.226666e-07,
+    "v_meas_offset": -1525982,
+    "v_meas_lsb": 2.158354e-06,
+    "i_meas_lsb": -6.538718e-09,
+    "i_meas_rout": 0.00813102536,
+    "i_meas_offset": -2420,
+    "tdie_vadc_code": 0,
+    "tdie_iadc_code": 0,
+}
+
+# ---------------------------------------------------------------------------
+# What this bench measured, per slot.  See docs/envelope-2026-11-21.md.
+# ---------------------------------------------------------------------------
+MEASURED = {
+    1: {
+        # Section 3: open-circuit fit, positive ramp.
+        "gain_err_frac": 0.001339,
+        # Section 4b: the short is a 0 V reference, so these are separated.
+        "adc_offset_v": 1.685e-3,
+        "src_offset_v": 11.503e-3,
+        # i_meas_rout IS DELIBERATELY NOT WRITTEN, and the reason is the most
+        # expensive thing learned today.
+        #
+        # It was written once, as 0.005236 from section 4, and it broke this
+        # channel's current reading: base current fell to 2.5 uA where it
+        # should have been about 30 uA, and beta came out 659 on a BD139.
+        #
+        # WHY.  amps = (icode + vcode*rout - i_meas_offset) * i_meas_lsb.  At
+        # a single operating voltage rout and i_meas_offset are DEGENERATE -
+        # moving either shifts the reading the same way - so a fit that pins
+        # one while assuming the other is correct is not measuring either.  The
+        # 1 kohm derivation fitted the SLOPE and took i_meas_offset on trust,
+        # and i_meas_offset is demonstrably wrong: an off-state run read
+        # +17.5 uA on this channel with the device off, where the true current
+        # was zero.  Changing rout alone then moved the reading by -23 uA.
+        #
+        # THE FIX IS THE MEASUREMENT THE PLAN ALREADY SPECIFIES and whose
+        # output was half ignored: with the output open, true current is zero
+        # at every voltage, so fitting ic_code = a + b*vc_code over a voltage
+        # sweep gives i_meas_rout = -b AND i_meas_offset = a, both exactly and
+        # with no LSB sizes involved.  They come as a PAIR or not at all.
+        #
+        # That needs the DUT disconnected, so it waits.
+        "i_meas_rout": None,
+        # Section 5: the limiter into a short, where V_out is near zero.
+        "ilim_scale": 0.99351,
+        "ilim_offset_a": -149.28e-6,
+        "note": "slot 1: offsets separated by a short; limiter swept 1..40 mA",
+    },
+    0: {
+        # Only the open-circuit fit exists for this board - no short was
+        # applied to it, so the offset is NOT separated and the whole of it
+        # goes into the source term.
+        "gain_err_frac": 0.001115,
+        "adc_offset_v": None,
+        "src_offset_v": 3.764e-3,
+        "i_meas_rout": None,
+        "ilim_scale": None,
+        "ilim_offset_a": None,
+        "note": "slot 0: offset NOT separated (no short applied); gain only",
+    },
+}
+
+# Provenance bits, mirroring smucalrec.h.
+P_V_SRC_OFF, P_V_SRC_LSB = 1 << 0, 1 << 1
+P_I_PU_OFF, P_I_PU_LSB = 1 << 2, 1 << 3
+P_V_MEAS_OFF, P_V_MEAS_LSB = 1 << 6, 1 << 7
+P_I_MEAS_ROUT = 1 << 9
+P_GAIN_LUMPED = 1 << 14
+
+MAGIC, VERSION, METHOD_VER = 0x5343, 2, 1
+REC_SIZE, PAGE = 80, 16
+ADDRS = (0x00, 0xB0)
+
+
+def build(slot):
+    """Return (80 bytes, field dict, provenance, list of notes)."""
+    c = dict(TYP)
+    m = MEASURED[slot]
+    prov = 0
+    notes = []
+
+    # --- gain, lumped into the source -------------------------------------
+    # Output = v x (k / lsb_assumed), measured as v x (1 + e).  So the true
+    # volts-per-code is lsb_assumed x (1 + e), and setting lsb to that makes
+    # the commanded value come out.
+    g = 1.0 + m["gain_err_frac"]
+    c["v_src_lsb"] = TYP["v_src_lsb"] * g
+    prov |= P_V_SRC_LSB | P_GAIN_LUMPED
+    notes.append("gain %+.4f%% lumped into v_src_lsb; v_meas_lsb left typical"
+                 % (m["gain_err_frac"] * 100.0))
+
+    # --- the converter's own offset, where it is known --------------------
+    if m["adc_offset_v"] is not None:
+        d = int(round(m["adc_offset_v"] / TYP["v_meas_lsb"]))
+        c["v_meas_offset"] = TYP["v_meas_offset"] + d
+        prov |= P_V_MEAS_OFF
+        notes.append("v_meas_offset %+d codes (%.3f mV of converter offset)"
+                     % (d, m["adc_offset_v"] * 1e3))
+
+    # --- the source's offset ----------------------------------------------
+    # code = v_src_offset + round(v / |v_src_lsb|) and output rises with code,
+    # so to lower the output the offset goes down.
+    d = int(round(m["src_offset_v"] / abs(TYP["v_src_lsb"])))
+    c["v_src_offset"] = TYP["v_src_offset"] - d
+    prov |= P_V_SRC_OFF
+    notes.append("v_src_offset %+d codes (%.3f mV of source offset)"
+                 % (-d, m["src_offset_v"] * 1e3))
+
+    # --- cross-coupling ----------------------------------------------------
+    if m["i_meas_rout"] is not None:
+        c["i_meas_rout"] = m["i_meas_rout"]
+        prov |= P_I_MEAS_ROUT
+        notes.append("i_meas_rout %.6f, was %.6f typical"
+                     % (m["i_meas_rout"], TYP["i_meas_rout"]))
+
+    # --- the source current limit -----------------------------------------
+    # Delivered = G*a + B.  Solving for the pair that makes delivered == a:
+    #   lsb' = G * lsb        off' = off + B / (G * lsb)
+    if m["ilim_scale"] is not None:
+        G, B = m["ilim_scale"], m["ilim_offset_a"]
+        lsb2 = TYP["i_src_pullup_lsb"] * G
+        off2 = TYP["i_src_pullup_offset"] + int(round(B / lsb2))
+        c["i_src_pullup_lsb"] = lsb2
+        c["i_src_pullup_offset"] = off2
+        prov |= P_I_PU_LSB | P_I_PU_OFF
+        notes.append("limiter scale %+.3f%% and %+.1f uA offset -> lsb %.6e, "
+                     "offset %d (valid near V_out = 0)"
+                     % ((G - 1) * 100.0, B * 1e6, lsb2, off2))
+
+    b = bytearray(REC_SIZE)
+    struct.pack_into("<H", b, 0, MAGIC)
+    b[2] = VERSION
+    b[3] = METHOD_VER
+    struct.pack_into("<I", b, 4, prov)
+    struct.pack_into("<h", b, 8, c["v_src_offset"])
+    struct.pack_into("<f", b, 10, c["v_src_lsb"])
+    struct.pack_into("<h", b, 14, c["i_src_pullup_offset"])
+    struct.pack_into("<f", b, 16, c["i_src_pullup_lsb"])
+    struct.pack_into("<h", b, 20, c["i_src_pulldown_offset"])
+    struct.pack_into("<f", b, 22, c["i_src_pulldown_lsb"])
+    struct.pack_into("<i", b, 26, c["v_meas_offset"])
+    struct.pack_into("<f", b, 30, c["v_meas_lsb"])
+    struct.pack_into("<f", b, 34, c["i_meas_lsb"])
+    struct.pack_into("<f", b, 38, c["i_meas_rout"])
+    struct.pack_into("<i", b, 42, c["i_meas_offset"])
+    struct.pack_into("<i", b, 46, c["tdie_vadc_code"])
+    struct.pack_into("<i", b, 50, c["tdie_iadc_code"])
+    struct.pack_into("<I", b, 54, int(time.time()))
+    struct.pack_into("<h", b, 58, 0)            # no die temperature available
+    struct.pack_into("<H", b, 60, 0)            # no traceable reference yet
+    struct.pack_into("<H", b, 62, 1000 + slot)  # unit_id, provisional
+    struct.pack_into("<I", b, 76, zlib.crc32(bytes(b[:76])) & 0xFFFFFFFF)
+    return bytes(b), c, prov, notes
+
+
+# --------------------------------------------------------------- transport ---
+
+def readlines_for(sp, seconds):
+    out, end = [], time.time() + seconds
+    while time.time() < end:
+        raw = sp.readline()
+        if raw:
+            s = raw.decode("ascii", "replace").strip()
+            if s:
+                out.append(s)
+    return out
+
+
+def send(sp, cmd, wait=0.5):
+    sp.write((cmd + "\n").encode("ascii"))
+    sp.flush()
+    return readlines_for(sp, wait)
+
+
+def ee_read(sp, slot, off, n):
+    for ln in send(sp, "G %d %d %d" % (slot, off, n), 0.6):
+        f = ln.split()
+        if len(f) == 5 and f[0] == "g":
+            return bytes.fromhex(f[4])
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("port")
+    ap.add_argument("slot", type=int)
+    ap.add_argument("--backup-dir", default="docs")
+    ap.add_argument("--commit", action="store_true")
+    args = ap.parse_args()
+
+    if args.slot not in MEASURED:
+        print("writecal: nothing measured for slot %d" % args.slot,
+              file=sys.stderr)
+        return 2
+
+    rec, fields, prov, notes = build(args.slot)
+    print("record for slot %d, %d bytes, provenance 0x%04X"
+          % (args.slot, len(rec), prov))
+    for n in notes:
+        print("  - " + n)
+    print()
+    print("  " + MEASURED[args.slot]["note"])
+    print()
+
+    sp = serial.Serial(args.port, 115200, timeout=0.15)
+    time.sleep(0.4)
+    sp.reset_input_buffer()
+    try:
+        st = send(sp, "?", 1.0)
+        if [l for l in st if l.startswith("# slot") and "en=1" in l]:
+            print("writecal: an output is enabled; the slave will refuse",
+                  file=sys.stderr)
+            return 3
+
+        # READ EVERYTHING FIRST, and get it onto disk, before any write.
+        prior = {}
+        for base in ADDRS:
+            for p in range(0, REC_SIZE, PAGE):
+                got = ee_read(sp, args.slot, base + p, PAGE)
+                if got is None:
+                    print("writecal: could not read 0x%02X; aborting before "
+                          "any write" % (base + p), file=sys.stderr)
+                    return 4
+                prior[base + p] = got
+
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        path = os.path.join(args.backup_dir,
+                            "eeprom-slot%d-prior-%s.capture.json"
+                            % (args.slot, stamp))
+        with open(path, "w") as fh:
+            json.dump({"slot": args.slot, "when": stamp,
+                       "prior": {("0x%02X" % k): v.hex().upper()
+                                 for k, v in sorted(prior.items())}},
+                      fh, indent=2)
+        print("prior contents saved to %s" % path)
+        allff = all(all(x == 0xFF for x in v) for v in prior.values())
+        allzero = all(all(x == 0x00 for x in v) for v in prior.values())
+        print("  that region was %s"
+              % ("blank (all 0xFF)" if allff else
+                 "all zeros" if allzero else "NOT BLANK - read the file"))
+        print()
+
+        if not args.commit:
+            print("DRY RUN. Nothing written. Re-run with --commit to write.")
+            return 0
+
+        okall = True
+        for base in ADDRS:
+            for p in range(0, REC_SIZE, PAGE):
+                page = rec[p:p + PAGE]
+                rep = send(sp, "W %d %d %s"
+                           % (args.slot, base + p, page.hex().upper()), 0.8)
+                done = [l for l in rep if l.startswith("w ")]
+                if not done or done[0].split()[-1] != "1":
+                    okall = False
+                    print("  0x%02X FAILED: %s" % (base + p, "; ".join(rep)))
+                else:
+                    print("  0x%02X written and verified" % (base + p))
+        print()
+        if not okall:
+            print("writecal: at least one page failed; the prior contents are "
+                  "in %s" % path, file=sys.stderr)
+            return 5
+
+        # Does the SLAVE now use it?  That is the only question that matters:
+        # a record that reads back correctly and is not in use is the worst
+        # outcome available.
+        for ln in send(sp, "C? %d" % args.slot, 1.0):
+            if ln.startswith("c ") or ln.strip().startswith("cal slot"):
+                print("  " + ln)
+    finally:
+        send(sp, "X", 0.4)
+        sp.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

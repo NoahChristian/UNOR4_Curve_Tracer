@@ -54,6 +54,15 @@
 #define SMU_CALREC_ADDR        0x00
 #define SMU_CALREC_BACKUP_ADDR 0xB0
 
+// The 24LC025's page.  A write may not cross one: the part WRAPS within the
+// page instead of spilling into the next, so a 32-byte write at 0x00 would
+// leave the first half holding the second half's bytes and report success.
+// Lives here rather than in smuio.h because the record's layout is what makes
+// the page size matter, and smuio.h's reader needs it before its own write
+// section is reached.
+#define SMU_EE_PAGE            16
+#define SMU_EE_WRITE_MS         6      /* datasheet write cycle, 5 ms max */
+
 #define SMU_CALREC_MAGIC       0x5343u    /* 'S','C' little-endian */
 #define SMU_CALREC_VERSION     2
 

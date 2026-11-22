@@ -413,6 +413,43 @@ static bool tokFloat(char **cur, float *out) {
   return true;
 }
 
+// Bytes as upper-case hex, two digits each, no separator.
+//
+// UPPER CASE AND ZERO PADDED, both load-bearing: a decoder that split on byte
+// boundaries would mis-frame every byte after a single-digit one, so the width
+// is fixed rather than minimal.  Same reasoning as smuF32ToHex().
+static void emitHex(const uint8_t *b, uint8_t n) {
+  static const char kHex[] = "0123456789ABCDEF";
+  for (uint8_t i = 0; i < n; i++) {
+    gOut->write(kHex[(b[i] >> 4) & 0xF]);
+    gOut->write(kHex[b[i] & 0xF]);
+  }
+}
+
+// Parse upper or lower case hex into bytes.  STRICT: an odd number of digits,
+// a non-hex character, or more than `cap` bytes is a refusal, never a partial
+// parse.  A partial parse here would write half a calibration record.
+static bool parseHex(const char *s, uint8_t *out, uint8_t cap, uint8_t *nOut) {
+  uint8_t n = 0;
+  while (*s) {
+    const char hi = s[0], lo = s[1];
+    if (!lo) return false;                      /* odd digit count */
+    int8_t h = -1, l = -1;
+    for (uint8_t k = 0; k < 16; k++) {
+      const char c = "0123456789ABCDEF"[k];
+      const char d = "0123456789abcdef"[k];
+      if (hi == c || hi == d) h = (int8_t)k;
+      if (lo == c || lo == d) l = (int8_t)k;
+    }
+    if (h < 0 || l < 0) return false;
+    if (n >= cap) return false;
+    out[n++] = (uint8_t)((h << 4) | l);
+    s += 2;
+  }
+  if (nOut) *nOut = n;
+  return n > 0;
+}
+
 static void handleLine(char *s) {
   size_t n = strlen(s);
   while (n && (s[n - 1] == '\r' || s[n - 1] == ' ')) s[--n] = '\0';
@@ -451,6 +488,107 @@ static void handleLine(char *s) {
     if (!tokLong(&cur, &slot) || slot < 0 || slot > 7) return;
     if (!(gSlotMask & (1u << (uint8_t)slot))) return;   /* silence, not a lie */
     emitCal((uint8_t)slot);
+    return;
+  }
+
+  // G <slot> <off> <len>   raw EEPROM read, no interpretation
+  //
+  // Separate from C? on purpose: C? answers with a DECODED cal record and
+  // falls back to typicals when none is found, which is right for the host's
+  // conversions and useless for calibration work.  Writing a record requires
+  // seeing the actual bytes, including the ones that are not a valid record.
+  if (!strcmp(verb, "G")) {
+    long slot = 0, off = 0, len = 0;
+    if (!tokLong(&cur, &slot) || !tokLong(&cur, &off) || !tokLong(&cur, &len)) {
+      note("G: want <slot> <off> <len>");
+      return;
+    }
+    if (slot < 0 || slot > 7 || !(gSlotMask & (1u << (uint8_t)slot))) {
+      note("G: no such slot");
+      return;
+    }
+    if (off < 0 || len < 1 || len > SMU_EE_PAGE || off + len > 256) {
+      note("G: range; len is at most one page");
+      return;
+    }
+    uint8_t buf[SMU_EE_PAGE];
+    if (!smuEepromRead(kSmuSlot[slot].eeprom, (uint8_t)off, buf,
+                       (uint8_t)len)) {
+      note("G: read failed");
+      return;
+    }
+    gOut->print("g ");
+    gOut->print(slot);  gOut->print(' ');
+    gOut->print(off);   gOut->print(' ');
+    gOut->print(len);   gOut->print(' ');
+    emitHex(buf, (uint8_t)len);
+    gOut->println();
+    return;
+  }
+
+  // W <slot> <off> <hex>   write one page, returning what was there before
+  //
+  // ONE PAGE PER COMMAND, because the 24LC025 wraps a write within its 16-byte
+  // page instead of spilling into the next one - a 32-byte write at 0x00 would
+  // leave the first half holding the second half's bytes and report success.
+  // Refusing anything unaligned or longer makes that unreachable rather than
+  // merely documented.  LINE_MAX is 96, which also would not hold more.
+  //
+  // REFUSED WHILE ANY OUTPUT IS ENABLED.  Calibration is not something to do
+  // while a DUT is biased: the write blocks the I2C bus for milliseconds at a
+  // time and the record being changed is the one the next conversion will use.
+  if (!strcmp(verb, "W")) {
+    long slot = 0, off = 0;
+    if (!tokLong(&cur, &slot) || !tokLong(&cur, &off)) {
+      note("W: want <slot> <off> <hex>");
+      return;
+    }
+    if (slot < 0 || slot > 7 || !(gSlotMask & (1u << (uint8_t)slot))) {
+      note("W: no such slot");
+      return;
+    }
+    for (uint8_t s = 0; s < 8; s++) {
+      if ((gSlotMask & (1u << s)) && gSt[s].en) {
+        note("W refused: an output is enabled");
+        return;
+      }
+    }
+    const char *hex = nextTok(&cur);
+    uint8_t data[SMU_EE_PAGE];
+    uint8_t n = 0;
+    if (!hex || !parseHex(hex, data, SMU_EE_PAGE, &n) || !n) {
+      note("W: bad hex payload");
+      return;
+    }
+    if (!smuEepromWritable((uint8_t)off, n)) {
+      note("W refused: not a writable page (0x50..0xAF is protected)");
+      return;
+    }
+
+    uint8_t before[SMU_EE_PAGE], after[SMU_EE_PAGE];
+    const bool okw = smuEepromWrite(kSmuSlot[slot].eeprom, (uint8_t)off,
+                                    data, n, before, after);
+
+    // The PRIOR contents go out first and unconditionally.  If the write
+    // succeeded this is the only copy of what it replaced; if it failed this
+    // is what is still in there.
+    gOut->print("w- ");
+    gOut->print(slot); gOut->print(' ');
+    gOut->print(off);  gOut->print(' ');
+    emitHex(before, n);
+    gOut->println();
+
+    gOut->print("w+ ");
+    gOut->print(slot); gOut->print(' ');
+    gOut->print(off);  gOut->print(' ');
+    emitHex(after, n);
+    gOut->println();
+
+    gOut->print("w ");
+    gOut->print(slot); gOut->print(' ');
+    gOut->print(off);  gOut->print(' ');
+    gOut->print(n);    gOut->print(' ');
+    gOut->println(okw ? 1 : 0);
     return;
   }
 
