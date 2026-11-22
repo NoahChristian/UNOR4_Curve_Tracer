@@ -95,6 +95,12 @@ static uint16_t  gTotal      = 0;
 static float     gLastPowerW    = 0.0f;
 static uint32_t  gCoolMaxSeenMs = 0;
 
+// Thermal run state.  gThPhaseMs is indexed by CT_TH_*, so the phase table and
+// the phase constants cannot drift apart.
+static uint32_t  gPhaseEndMs    = 0;
+static uint32_t  gThPhaseMs[3]  = { 0, 0, 0 };
+static float     gThPowerTarget = 0.0f;   // watts, 0 until the step begins
+
 static bool      gOwns       = false;
 
 static float     gVceNow     = 0.0f;
@@ -120,6 +126,15 @@ void seqPlanDefaults(CtPlan *p) {
   p->settle_ms   = 250UL;
   p->cool_ms     = 0UL;        // off unless asked for; it costs run time
   p->cool_per_w_ms = 0UL;      // the power-scaled part, also off by default
+  p->mclass      = CT_CLASS_CURVE;
+  p->vce_low     = 0.4f;       // clear of V_CE(sat); see sweep.h
+  p->base_s      = 150UL;
+  p->step_s      = 300UL;
+  p->relax_s     = 300UL;
+  p->hold_power  = 1;          // on by default: without it the step is a ramp
+  p->n_samples   = 256;        // about 90 s, so the band reaches 0.011 Hz
+  p->noise_v     = 0.0f;       // the floor is wanted at zero, not at a bias
+  p->selflin_ilim_a = 0.001f;  // two sources tied together; keep it small
   p->vce_sweep   = CT_SWEEP_LIN;   // even spacing, exactly the old behavior
   p->vce_break   = 0.5f;           // only consulted by the piecewise kinds
   p->vce_n_low   = 0;              // 0 means "half the points", filled at arm
@@ -187,6 +202,101 @@ uint8_t seqGate(const CtPlan *p) {
                "slot %u cal self-check returned 0x%04X", s, linkCalSelfCheck(s));
       return G_CAL;
     }
+  }
+
+  if (p->mclass >= CT_CLASS__COUNT) {
+    snprintf(gWhy, sizeof(gWhy), "mclass=%u, limit is 0..%d",
+             p->mclass, CT_CLASS__COUNT - 1);
+    return G_N_CURVES;
+  }
+
+  // A thermal plan is gated on its own terms.  Running it through the family
+  // gates would refuse it for having one V_BE and no V_CE axis, which are not
+  // defects in a measurement whose axis is time.
+  if (p->mclass == CT_CLASS_THERMAL) {
+    if (p->n_vbe != 1) {
+      snprintf(gWhy, sizeof(gWhy),
+               "a thermal run holds ONE bias; n_vbe=%u", p->n_vbe);
+      return G_N_CURVES;
+    }
+    if (isnan(p->vce_low) || p->vce_low < 0.1f || p->vce_low >= p->vce_max) {
+      snprintf(gWhy, sizeof(gWhy),
+               "vce_low=%.4f must be 0.1..%.4f; below V_CE(sat) the current "
+               "stops reporting temperature", (double)p->vce_low,
+               (double)p->vce_max);
+      return G_V_RANGE;
+    }
+    if (p->base_s < 5UL || p->step_s < 5UL || p->relax_s < 5UL) {
+      snprintf(gWhy, sizeof(gWhy),
+               "each phase needs at least 5 s; got %lu/%lu/%lu",
+               (unsigned long)p->base_s, (unsigned long)p->step_s,
+               (unsigned long)p->relax_s);
+      return G_SETTLE;
+    }
+    if (seqThermalPoints(p) >= GATE_POINTS_MAX) {
+      snprintf(gWhy, sizeof(gWhy),
+               "%lu s of sampling exceeds the %d row limit",
+               (unsigned long)(p->base_s + p->step_s + p->relax_s),
+               GATE_POINTS_MAX);
+      return G_POINTS;
+    }
+  }
+
+  // A NOISE RUN HAS NO DUT AND NO AXIS, so the family gates would refuse it
+  // for every one of those.  What it does need is enough samples to mean
+  // something: the low end of the band it reports is 1/record_length, so a
+  // short record does not measure a slow process faster, it fails to measure
+  // it at all.
+  if (p->mclass == CT_CLASS_NOISE) {
+    if (p->n_samples < 32) {
+      snprintf(gWhy, sizeof(gWhy),
+               "n_samples=%u; below 32 the band is too narrow to report",
+               p->n_samples);
+      return G_POINTS;
+    }
+    if (p->n_samples > GATE_POINTS_MAX) {
+      snprintf(gWhy, sizeof(gWhy), "n_samples=%u exceeds the %d row limit",
+               p->n_samples, GATE_POINTS_MAX);
+      return G_POINTS;
+    }
+    if (isnan(p->noise_v) || p->noise_v < GATE_V_MIN ||
+        p->noise_v > GATE_V_MAX) {
+      snprintf(gWhy, sizeof(gWhy), "noise_v=%.4f outside %.1f..%.1f",
+               (double)p->noise_v, (double)GATE_V_MIN, (double)GATE_V_MAX);
+      return G_V_RANGE;
+    }
+    return 0;      // nothing else applies; no DUT, no power, no axis
+  }
+
+  // CROSS-CHANNEL LINEARITY, where the compliance IS the safety gate.  The two
+  // outputs are tied together, so a generous limit is two amplifiers fighting
+  // rather than headroom.  Capped hard and deliberately low.
+  if (p->mclass == CT_CLASS_SELFLIN) {
+    if (isnan(p->selflin_ilim_a) || p->selflin_ilim_a <= 0.0f ||
+        p->selflin_ilim_a > 0.005f) {
+      snprintf(gWhy, sizeof(gWhy),
+               "selflin_ilim_a=%.6f must be 0..0.005; the outputs are tied "
+               "together and this bounds how hard they can fight",
+               (double)p->selflin_ilim_a);
+      return G_ILIM_RANGE;
+    }
+    if (p->n_vce < 3 || p->n_vce > SEQ_MAX_VCE) {
+      snprintf(gWhy, sizeof(gWhy),
+               "n_vce=%u; a line fit needs at least 3 points", p->n_vce);
+      return G_N_VCE;
+    }
+    if (p->vce_max <= p->vce_min) {
+      snprintf(gWhy, sizeof(gWhy), "vce_max=%.4f is not above vce_min=%.4f",
+               (double)p->vce_max, (double)p->vce_min);
+      return G_V_RANGE;
+    }
+    if (p->vce_min < GATE_V_MIN || p->vce_max > GATE_V_MAX) {
+      snprintf(gWhy, sizeof(gWhy), "range %.4f..%.4f outside %.1f..%.1f",
+               (double)p->vce_min, (double)p->vce_max,
+               (double)GATE_V_MIN, (double)GATE_V_MAX);
+      return G_V_RANGE;
+    }
+    return 0;      // no DUT, so no p_max and no compliance-power gate
   }
 
   if (p->n_vbe == 0 || p->n_vbe > SEQ_MAX_CURVES) {
@@ -332,8 +442,24 @@ uint8_t seqGate(const CtPlan *p) {
   return G_OK;
 }
 
+// How many samples a thermal run will take, give or take.  One group read is
+// about 330 ms and the settle is paid once per phase, not per point.
+uint32_t seqThermalPoints(const CtPlan *p) {
+  if (!p) return 0;
+  const uint32_t secs = p->base_s + p->step_s + p->relax_s;
+  const uint32_t per  = 330UL + 20UL;
+  uint32_t n = (secs * 1000UL) / per;
+  if (n > GATE_POINTS_MAX) n = GATE_POINTS_MAX;
+  return n ? n : 1;
+}
+
 uint32_t seqEstimateMs(const CtPlan *p) {
   if (!p) return 0;
+  if (p->mclass == CT_CLASS_THERMAL) {
+    // Known exactly, unlike a family's: it is the sum of the phases plus one
+    // settle each.
+    return (p->base_s + p->step_s + p->relax_s) * 1000UL + 3UL * p->settle_ms;
+  }
   const uint32_t pts = (uint32_t)p->n_vbe * (uint32_t)p->n_vce;
   // Per point: the setpoint write, the settle, then a group read costing a
   // discard pass, one conversion and a collect pass.  ~310 ms for the read on
@@ -431,7 +557,24 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   gCurve   = 0;
   gVisit   = 0;
   gDone    = 0;
-  gTotal   = (uint16_t)((uint32_t)gPlan.n_vbe * (uint32_t)gPlan.n_vce);
+  // A thermal run's length is a DURATION, so its point count is an estimate
+  // rather than a fact - the real number depends on how long each group read
+  // takes.  Estimated here only so progress can be reported as a fraction;
+  // SQ_ADVANCE ends each phase on the clock, never on this count.
+  switch (gPlan.mclass) {
+    case CT_CLASS_THERMAL:
+      gTotal = (uint16_t)seqThermalPoints(&gPlan);
+      break;
+    case CT_CLASS_NOISE:
+      gTotal = gPlan.n_samples;
+      break;
+    case CT_CLASS_SELFLIN:
+      gTotal = gPlan.n_vce;
+      break;
+    default:
+      gTotal = (uint16_t)((uint32_t)gPlan.n_vbe * (uint32_t)gPlan.n_vce);
+      break;
+  }
   gStartMs = millis();
   gDueMs   = gStartMs;
   gOwns    = true;
@@ -440,6 +583,11 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   // last point of the previous one - which may have been a different DUT.
   gLastPowerW    = 0.0f;
   gCoolMaxSeenMs = 0;
+  gThPowerTarget = 0.0f;
+  gThPhaseMs[CT_TH_BASE]  = gPlan.base_s  * 1000UL;
+  gThPhaseMs[CT_TH_STEP]  = gPlan.step_s  * 1000UL;
+  gThPhaseMs[CT_TH_RELAX] = gPlan.relax_s * 1000UL;
+  gPhaseEndMs    = gStartMs;
   gRunWhy[0] = '\0';
 
   gRunId = runstoreOpen(&gPlan);
@@ -582,6 +730,58 @@ void seqPump(void) {
 
     case SQ_SET: {
       if ((int32_t)(now - gDueMs) < 0) break;
+
+      // A thermal run sets its bias once per PHASE, not once per point.  The
+      // axis is time, so between points nothing moves except the servo's trim
+      // - which is why SQ_ADVANCE below comes straight back here only when
+      // the phase changes.
+      // ZERO AXES.  One setpoint, applied once, and SQ_ADVANCE never comes
+      // back here - which is the whole point of the class: if this needed a
+      // new phase or a new read path, the abstraction would not be real.
+      if (gPlan.mclass == CT_CLASS_NOISE) {
+        gVceNow = gPlan.noise_v;
+        linkSetpoint(gPlan.slot_base, gPlan.vbe[0],
+                     gPlan.ilim_base_a, gPlan.ilim_base_a);
+        linkSetpoint(gPlan.slot_coll, gPlan.noise_v,
+                     gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+        gDueMs = now + gPlan.settle_ms;
+        gPhase = SQ_SETTLE;
+        break;
+      }
+
+      // BOTH CHANNELS TO THE SAME VOLTAGE.  Their outputs are tied together,
+      // so commanding them apart would be commanding a short between two
+      // amplifiers; the compliance bounds what their residual disagreement
+      // can push.
+      if (gPlan.mclass == CT_CLASS_SELFLIN) {
+        // vceAt(), not a raw index, so a cross-channel sweep inherits the
+        // SAME ordering policy as a family: drift becomes a high-frequency
+        // residual instead of a slope along the axis.  A linearity residual
+        // measured in axis order cannot be told apart from drift.
+        const float v = vceAt(&gPlan, gVisit, NULL);
+        gVceNow = v;
+        linkSetpoint(gPlan.slot_base, v,
+                     gPlan.selflin_ilim_a, gPlan.selflin_ilim_a);
+        linkSetpoint(gPlan.slot_coll, v,
+                     gPlan.selflin_ilim_a, gPlan.selflin_ilim_a);
+        gDueMs = now + gPlan.settle_ms;
+        gPhase = SQ_SETTLE;
+        break;
+      }
+
+      if (gPlan.mclass == CT_CLASS_THERMAL) {
+        const float vce = (gCurve == CT_TH_STEP) ? gPlan.vce_max
+                                                 : gPlan.vce_low;
+        gVceNow = vce;
+        linkSetpoint(gPlan.slot_base, gPlan.vbe[0],
+                     gPlan.ilim_base_a, gPlan.ilim_base_a);
+        linkSetpoint(gPlan.slot_coll, vce,
+                     gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+        gPhaseEndMs = now + gThPhaseMs[gCurve];
+        gDueMs = now + gPlan.settle_ms;
+        gPhase = SQ_SETTLE;
+        break;
+      }
       uint32_t idx = 0;
       gVceNow = vceAt(&gPlan, gVisit, &idx);
       linkSetpoint(gPlan.slot_base, gPlan.vbe[gCurve],
@@ -644,6 +844,29 @@ void seqPump(void) {
       // which way the current went.
       gLastPowerW = fabsf(c->volts * c->amps);
 
+      // THE CONSTANT-POWER SERVO, applied only during the step.
+      //
+      // The first reading of the step sets the target, so the plan does not
+      // have to predict a power it cannot know in advance.  After that each
+      // reading trims V_CE by dP/I_C - which is exactly the voltage error,
+      // since P = V x I and I is what moved.
+      //
+      // Half the correction per reading, not all of it: the measurement lags
+      // the correction by one group read, and a loop that fully corrects an
+      // error it sees one cycle late oscillates.  Observed on the bench
+      // version at full gain as a two-state hunt.
+      if (gPlan.mclass == CT_CLASS_THERMAL && gPlan.hold_power &&
+          gCurve == CT_TH_STEP) {
+        if (gThPowerTarget <= 0.0f) {
+          gThPowerTarget = gLastPowerW;
+        } else if (c->amps > 1e-6f) {
+          const float dv = 0.5f * (gThPowerTarget - gLastPowerW) / c->amps;
+          gVceNow = fminf(GATE_V_MAX, fmaxf(gPlan.vce_low, gVceNow + dv));
+          linkSetpoint(gPlan.slot_coll, gVceNow,
+                       gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+        }
+      }
+
       uint32_t idx = 0;
       (void)vceAt(&gPlan, gVisit, &idx);
 
@@ -679,6 +902,42 @@ void seqPump(void) {
     }
 
     case SQ_ADVANCE:
+      // A noise run advances its SAMPLE counter and nothing else.  No
+      // setpoint write, no settle: the setpoint has not changed, and at a
+      // static setpoint every collect pass after the first is already an
+      // independent conversion.  That property is what makes a noise record
+      // cost 150 ms a sample instead of a second.
+      if (gPlan.mclass == CT_CLASS_NOISE) {
+        gVisit++;
+        if (gVisit >= gPlan.n_samples) {
+          gVerdict = CT_VERDICT_CLEAN;
+          gPhase   = SQ_DISABLE;
+        } else {
+          gPhase = SQ_READ_REQ;
+        }
+        break;
+      }
+
+      if (gPlan.mclass == CT_CLASS_THERMAL) {
+        gVisit++;
+        if ((int32_t)(now - gPhaseEndMs) < 0) {
+          // Same phase: straight back to a reading, with no setpoint write
+          // and no settle.  The settle exists to let a CHANGED bias arrive,
+          // and nothing changed - waiting again would only sparsen the time
+          // axis the measurement is made of.
+          gPhase = SQ_READ_REQ;
+          break;
+        }
+        gCurve++;
+        if (gCurve > CT_TH_RELAX) {
+          gVerdict = CT_VERDICT_CLEAN;
+          gPhase   = SQ_DISABLE;
+        } else {
+          gDueMs = now;
+          gPhase = SQ_SET;      // next phase, which does move the bias
+        }
+        break;
+      }
       gVisit++;
       if (gVisit >= gPlan.n_vce) {
         gVisit = 0;

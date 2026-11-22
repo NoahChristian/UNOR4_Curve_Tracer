@@ -83,7 +83,54 @@ typedef enum {
   CT_VERDICT_ABORTED, CT_VERDICT_FAULTED
 } CtVerdict;
 
+// WHICH MEASUREMENT THIS PLAN IS, which decides the gates and the reduction
+// and NOTHING about the control flow.
+//
+// Both classes set a bias, settle, read a group and record a row.  They
+// differ in what moves between points: a curve family walks a V_BE x V_CE
+// grid, a thermal run holds one bias and lets TIME be the axis.  That is why
+// the row format needs no new fields - `curve` carries the phase instead of
+// the curve index, and t_ms was always recorded.
+typedef enum {
+  CT_CLASS_CURVE = 0,     // I_C against V_CE, a family per V_BE
+  CT_CLASS_THERMAL,       // I_C against time, through a power step
+
+  // Instrument noise floor.  ZERO AXES - one setpoint, N samples - which is
+  // the test of whether this abstraction is real rather than a curve engine
+  // wearing extra fields.  It needs no new control flow: the thermal advance
+  // rule already returns to a reading without moving the bias, and a noise
+  // run is that with one phase and no step.
+  //
+  // IT MEASURES THE INSTRUMENT, NOT A DEVICE, which is why it is not an
+  // optional extra: a noise figure for a DUT, a gain floor, and the outlier
+  // threshold that marks a point unstable all divide by this number.  Until it
+  // is measured each of those is PENDING rather than wrong.
+  CT_CLASS_NOISE,
+
+  // Cross-channel linearity.  Both channels are commanded to the SAME voltage
+  // and both measure the node, so the difference between them is the sum of
+  // their two errors.
+  //
+  // THE SUM, WHICH IS WHY THE RESULT IS NAMED inl_consistency_v AND NEVER inl.
+  // Two channels cross-measured cannot separate their own contributions, and
+  // three do not fix it either - the three pairwise differences are linearly
+  // dependent (d12 + d23 + d31 = 0), the three-cornered-hat problem - so each
+  // channel's INL is determined only up to a common additive function.  An
+  // absolute figure needs an external reference this instrument does not have.
+  // Reporting this as INL would be reporting half a measurement under the name
+  // of a whole one.
+  CT_CLASS_SELFLIN,
+
+  CT_CLASS__COUNT
+} CtClass;
+
+// Thermal phases, stored in RunRow.curve so one run file holds all three.
+#define CT_TH_BASE   0    // low power, establishing the baseline
+#define CT_TH_STEP   1    // stimulus on
+#define CT_TH_RELAX  2    // stimulus off
+
 typedef struct {
+  uint8_t  mclass;        // CtClass
   uint8_t  slot_base;
   uint8_t  slot_coll;
 
@@ -144,6 +191,62 @@ typedef struct {
   // quantity itself.
   uint32_t cool_per_w_ms;
 
+  // --- CT_CLASS_THERMAL only ------------------------------------------------
+  //
+  // The stimulus is a POWER STEP, and the three phases exist because a step
+  // response needs a baseline taken BEFORE it.  Measuring the reference after
+  // the stimulus has begun reads the response against a point already partway
+  // up itself - on this bench that reported 0.97 degC where the true rise was
+  // 2.14 degC.
+  //
+  // vce_low is the approximated zero.  It is not zero because the thermometer
+  // IS a current, so measuring at all needs some bias; it does not have to be
+  // zero because theta comes from a DIFFERENCE and any rise it causes is
+  // present in both states.  Its floor is not noise but SATURATION: below
+  // V_CE(sat) the collector current stops being independent of V_CE and the
+  // thermometer starts reading the stimulus.
+  float    vce_low;
+  uint32_t base_s;        // baseline duration
+  uint32_t step_s;        // stimulus on
+  uint32_t relax_s;       // stimulus off
+
+  // Trim V_CE to hold V_CE x I_C constant through the step.
+  //
+  // Without it the step is not a step: at fixed V_BE the current rises with
+  // temperature, so the power rises too - measured here as +15% across one
+  // run - and the response is to a ramp.  Holding power with V_CE rather than
+  // holding current with V_BE is deliberate: it leaves I_C free to act as the
+  // thermometer at 6.5 nA, where servoing V_BE would make the thermometer the
+  // DAC and quantize it to 0.34 degC.
+  uint8_t  hold_power;
+
+  // --- CT_CLASS_NOISE only --------------------------------------------------
+  //
+  // How many samples to take at one setpoint, and at what voltage.
+  //
+  // THE BAND IS SET BY THE RECORD, NOT BY A CHOICE.  The low end is
+  // 1/(n_samples x sample period) and the high end is the conversion filter's
+  // noise bandwidth, about 3 Hz for the 150 ms 1X window.  So the
+  // conventional 0.1 to 10 Hz figure is NOT reachable - the 10 Hz end is above
+  // the filter - and the report names the band actually measured rather than
+  // the one a datasheet would quote.
+  uint16_t n_samples;
+  float    noise_v;       // the setpoint to sit at while sampling
+
+  // --- CT_CLASS_SELFLIN only ------------------------------------------------
+  //
+  // Both channels are driven to the same voltage, swept vce_min..vce_max in
+  // n_vce steps, and the residual of (v_a - v_b) about a straight line is the
+  // result.  No DUT is connected and none may be: the two outputs are wired to
+  // each other.
+  //
+  // THE COMPLIANCE IS THE SAFETY PROPERTY HERE.  Two voltage sources tied
+  // together push current at each other in proportion to how much they
+  // disagree, so ilim_coll_a bounds what their disagreement can do.  A
+  // generous limit on this plan is not generosity, it is two amplifiers
+  // fighting.
+  float    selflin_ilim_a;
+
   // Declared, never defaulted.  A plan that does not say what the DUT can
   // dissipate is refused rather than assigned a guess, because the guess is
   // the number that would let a gate pass.
@@ -179,6 +282,7 @@ uint32_t    seqElapsedMs(void);
 // per-watt term is decided from a measurement, so no estimate can state it.
 uint32_t    seqCoolMaxSeenMs(void);
 uint32_t    seqEstimateMs(const CtPlan *p);
+uint32_t    seqThermalPoints(const CtPlan *p);
 CtVerdict   seqVerdict(void);
 const char *seqVerdictName(CtVerdict v);
 const char *seqWhy(void);

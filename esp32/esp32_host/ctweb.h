@@ -117,6 +117,20 @@ static bool ctPlanFromArgs(CtPlan *p) {
   }
   p->p_max_w     = ctArgF("p_max_w", p->p_max_w);
 
+  // The measurement class, and the fields only it uses.  Parsed for every
+  // plan rather than switched on mclass: a field the caller set and the gate
+  // then checked is one /api/sweep/plan can report back, which is what makes
+  // a dry run a statement about the plan that will actually run.
+  p->mclass      = (uint8_t)ctArgI("mclass", p->mclass);
+  p->vce_low     = ctArgF("vce_low", p->vce_low);
+  p->base_s      = (uint32_t)ctArgI("base_s", (long)p->base_s);
+  p->step_s      = (uint32_t)ctArgI("step_s", (long)p->step_s);
+  p->relax_s     = (uint32_t)ctArgI("relax_s", (long)p->relax_s);
+  p->hold_power  = (uint8_t)ctArgI("hold_power", p->hold_power);
+  p->n_samples   = (uint16_t)ctArgI("n_samples", p->n_samples);
+  p->noise_v     = ctArgF("noise_v", p->noise_v);
+  p->selflin_ilim_a = ctArgF("selflin_ilim", p->selflin_ilim_a);
+
   if (gCtSrv->hasArg("vbe")) {
     float tmp[SEQ_MAX_CURVES];
     const uint8_t n = ctParseVbeList(gCtSrv->arg("vbe"), tmp, SEQ_MAX_CURVES);
