@@ -111,8 +111,58 @@ static bool     gCalReal[8];       /* a real record, not the typicals */
 // Live commanded state per slot, so a setpoint change can re-apply the whole
 // register set atomically instead of poking one channel and leaving a window
 // where a new voltage is live against an old limit.
-typedef struct { uint16_t v, hi, lo; bool en; bool armed; } SlotState;
+// `by` records WHICH STREAM enabled this slot. `lease` is how long that stream
+// said it would keep holding the output, and `expires` is when that promise
+// runs out. See the watchdog in loop().
+typedef struct {
+  uint16_t v, hi, lo;
+  bool     en, armed;
+  uint8_t  by;
+  uint32_t lease;      /* ms the owner asked for */
+  uint32_t expires;    /* absolute millis() deadline */
+} SlotState;
 static SlotState gSt[8];
+
+// THE LEASE, AND WHY PETTING A WATCHDOG IS THE WRONG PRIMITIVE.
+//
+// The previous design inferred "somebody is watching" from "this stream said
+// something recently", which obliged every tool to emit traffic it did not
+// otherwise need - and a tool stuck in a loop emits that traffic perfectly
+// while being just as absent as a dead one. Worse, a legitimate long soak is
+// SUPPOSED to be silent: holding one bias for ten minutes is the measurement,
+// not a fault, and a scheme that cannot tell those apart punishes the correct
+// use.
+//
+// So the owner DECLARES a duration instead: `E <slot> 1 <hold_ms>`. The slave
+// disables the output when that deadline passes, whatever anyone is doing. A
+// ten minute study says ten minutes and then stays quiet with a clear
+// conscience; a tool that dies takes its output down at a time IT chose rather
+// than never.
+//
+// Any command from the owning stream renews the lease, so the host's ordinary
+// chatter keeps its own outputs alive exactly as before and nothing had to
+// change on that side.
+//
+// A CEILING, because a declared duration is only as safe as its largest
+// possible typo: an extra zero on ten minutes is not a measurement anyone
+// meant to run, and nothing on this bench needs a single uninterrupted hour.
+#define IO_LEASE_DEFAULT_MS  IO_LINK_TIMEOUT_MS
+#define IO_LEASE_MAX_MS      3600000UL
+
+#define IO_STREAM_LINK 0
+#define IO_STREAM_USB  1
+
+// Last activity on each stream, kept separately.
+//
+// THEY USED TO BE ONE TIMER, AND THAT WAS THE BUG.  Any line from either side
+// refreshed it, which read as "somebody is attended to this".  But the host
+// heartbeats once a second forever, so a DUT biased from the USB console
+// stayed biased after the tool driving it died - the timer was fresh, the
+// operator was gone, and the watchdog's whole premise had quietly inverted.
+// It measured "the host is alive" while claiming to measure "somebody is
+// watching".  Found by an interrupted tool leaving a transistor at 0.26 W.
+static uint32_t gLastRxMs[2] = { 0, 0 };
+static bool     gEverRx[2]   = { false, false };
 
 /* ----------------------------------------------------------------- note --- */
 
@@ -255,7 +305,7 @@ static void doSetpoint(uint8_t slot, float volts, float iSrc, float iSnk) {
   gOut->println(gSt[slot].lo);
 }
 
-static void doEnable(uint8_t slot, bool on) {
+static void doEnable(uint8_t slot, bool on, uint32_t holdMs) {
   if (slot >= 8 || !(gSlotMask & (1u << slot))) return;
 
   // ENABLING WITHOUT A SETPOINT IS REFUSED.  The voltage register's reset
@@ -267,6 +317,15 @@ static void doEnable(uint8_t slot, bool on) {
   }
 
   gSt[slot].en = on;
+  // Remember who turned it on and until when.  The deadline is absolute, so
+  // nothing has to keep track of elapsed time afterwards.
+  if (on) {
+    gSt[slot].by      = (gOut == (Print *)&LINK) ? IO_STREAM_LINK : IO_STREAM_USB;
+    gSt[slot].lease   = holdMs ? holdMs : IO_LEASE_DEFAULT_MS;
+    gSt[slot].expires = millis() + gSt[slot].lease;
+  } else {
+    gSt[slot].lease = 0;
+  }
   if (!applySlot(slot)) return;
 
   gOut->print("e ");
@@ -467,6 +526,20 @@ static void handleLine(char *s) {
   gLastHostMs = millis();
   gEverHeard  = true;
 
+  // Per-stream too.  gOut was set to the asking stream before this call.
+  const uint8_t from = (gOut == (Print *)&LINK) ? IO_STREAM_LINK : IO_STREAM_USB;
+  gLastRxMs[from] = gLastHostMs;
+  gEverRx[from]   = true;
+
+  // ANY command from the owner renews that owner's leases.  This is what lets
+  // the host keep its sweeps alive without knowing leases exist, and it is why
+  // the change is invisible to every tool written before it.
+  for (uint8_t s = 0; s < 8; s++) {
+    if (gSt[s].en && gSt[s].by == from && gSt[s].lease) {
+      gSt[s].expires = gLastHostMs + gSt[s].lease;
+    }
+  }
+
   char *cur = s;
   const char *verb = nextTok(&cur);
   if (!verb) return;
@@ -605,12 +678,24 @@ static void handleLine(char *s) {
     return;
   }
 
+  // E <slot> <0|1> [hold_ms]
+  //
+  // hold_ms is how long the caller promises to keep this output under
+  // supervision. Omitted, it is the old 10 s, so the host and every existing
+  // tool behave exactly as before. A long study states its real duration and
+  // then does not have to say anything else.
   if (!strcmp(verb, "E")) {
-    long slot = 0, on = 0;
+    long slot = 0, on = 0, hold = 0;
     if (!tokLong(&cur, &slot) || !tokLong(&cur, &on)) return;
     if (slot < 0 || slot > 7) return;
+    const bool gotHold = tokLong(&cur, &hold);
+    if (gotHold && (hold < 0 || (uint32_t)hold > IO_LEASE_MAX_MS)) {
+      note("E refused: hold_ms outside 0..3600000");
+      return;
+    }
     gSafeByWd = false;
-    doEnable((uint8_t)slot, on != 0);
+    doEnable((uint8_t)slot, on != 0,
+             gotHold ? (uint32_t)hold : IO_LEASE_DEFAULT_MS);
     return;
   }
 
@@ -639,6 +724,22 @@ static void handleLine(char *s) {
     gOut->print(F("# group_seq=")); gOut->println(gGroupSeq);
     gOut->print(F("# heard_host="));gOut->print(gEverHeard ? 1 : 0);
     gOut->print(F(" ms_since="));   gOut->println(millis() - gLastHostMs);
+    gOut->print(F("# quiet_link_ms=")); gOut->print(gEverRx[IO_STREAM_LINK] ? (millis()-gLastRxMs[IO_STREAM_LINK]) : 0UL);
+    gOut->print(F(" quiet_usb_ms="));   gOut->println(gEverRx[IO_STREAM_USB] ? (millis()-gLastRxMs[IO_STREAM_USB]) : 0UL);
+    // Every enabled output says how long it has left.  An output with no
+    // stated expiry is the thing this design does not allow, so there is
+    // always a number here.
+    for (uint8_t s = 0; s < 8; s++) {
+      if (!(gSlotMask & (1u << s)) || !gSt[s].en) continue;
+      // "# lease", NOT a second kind of "# slot" line.  Two line types sharing
+      // a prefix is how a parser that stops at its first match silently reads
+      // the wrong one - which happened to this project's own lease test
+      // within minutes of the line being added.
+      gOut->print(F("# lease "));        gOut->print(s);
+      gOut->print(F(" owner="));         gOut->print(gSt[s].by == IO_STREAM_USB ? "usb" : "link");
+      gOut->print(F(" lease_ms="));      gOut->print(gSt[s].lease);
+      gOut->print(F(" remaining_ms="));  gOut->println((int32_t)(gSt[s].expires - millis()));
+    }
     gOut->print(F("# safe_by_watchdog=")); gOut->println(gSafeByWd ? 1 : 0);
     for (uint8_t s = 0; s < 8; s++) {
       if (!(gSlotMask & (1u << s))) continue;
@@ -775,13 +876,38 @@ void loop(void) {
   // It says so over the link and on the console, because a slave that went
   // safe on its own and a slave that died are indistinguishable from the
   // outside, and the difference matters to whoever is holding the DUT.
-  if (gEverHeard && !gSafeByWd &&
-      (uint32_t)(now - gLastHostMs) >= IO_LINK_TIMEOUT_MS) {
-    gSafeByWd = true;
-    smuSafeAll();
-    for (uint8_t s = 0; s < 8; s++) gSt[s].en = false;
-    gOut = &LINK;
-    note("host silent: outputs disabled and limits zeroed");
-    Serial.println(F("# watchdog: host went quiet, outputs safe"));
+  // EACH ENABLED OUTPUT IS WATCHED AGAINST THE STREAM THAT ENABLED IT.
+  //
+  // Not against "any traffic", which is what this did before and which the
+  // host's own heartbeat defeated: a DUT biased from the USB console stayed
+  // biased after the tool driving it died, because the link kept chattering.
+  // Whoever turned an output on is who has to keep proving they are there.
+  // EVERY ENABLED OUTPUT HAS A DEADLINE, so this does not have to guess what
+  // silence means.  An output is on because somebody said "for this long", and
+  // it goes off when that runs out - whether they died, hung, or simply asked
+  // for less time than they needed.
+  if (!gSafeByWd) {
+    uint8_t quiet = 0xFF;
+    for (uint8_t s = 0; s < 8; s++) {
+      if (!gSt[s].en || !gSt[s].lease) continue;
+      // Signed compare, so a millis() rollover during a long lease does not
+      // read as an expiry that already happened.
+      if ((int32_t)(now - gSt[s].expires) >= 0) {
+        quiet = gSt[s].by;
+        break;
+      }
+    }
+    if (quiet != 0xFF) {
+      gSafeByWd = true;
+      smuSafeAll();
+      for (uint8_t s = 0; s < 8; s++) gSt[s].en = false;
+      gOut = &LINK;
+      note(quiet == IO_STREAM_USB
+             ? "console lease expired: outputs disabled and limits zeroed"
+             : "host lease expired: outputs disabled and limits zeroed");
+      Serial.print(F("# watchdog: "));
+      Serial.print(quiet == IO_STREAM_USB ? F("console") : F("host"));
+      Serial.println(F(" lease expired, outputs safe"));
+    }
   }
 }
