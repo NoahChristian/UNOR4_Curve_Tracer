@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Plant a violation at each gate and check the named refusal comes back.
+
+    python tools/gateprobe.py <host> <token>
+
+TOUCHES NO HARDWARE.  Every case goes to /api/sweep/dryrun, which runs the
+same seqGate() a real sweep runs and then stops.  That endpoint exists so the
+gates can be tested without a DUT connected - a compliance gate you can only
+exercise by wiring up a transistor is a gate nobody exercises.
+
+WHY A TABLE AND NOT A READING OF THE CODE.  A control that has never been seen
+to fire has not been tested.  Each case below states the gate it expects by
+name, so a gate that silently stops firing - because a limit moved, or because
+the argument that reaches it got clamped on the way in - fails this script
+instead of passing review.
+
+CASES THAT EXPECT A PASS ARE NOT FILLER.  Half of them sit one step inside a
+boundary whose other side is a refusal, so together they measure where the
+edge actually is rather than asserting that one exists.
+"""
+
+import json
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HOST = sys.argv[1] if len(sys.argv) > 2 else None
+TOKEN = sys.argv[2] if len(sys.argv) > 2 else None
+if not HOST or not TOKEN:
+    print(__doc__.strip(), file=sys.stderr)
+    sys.exit(2)
+
+EIGHT = "0.60,0.61,0.62,0.63,0.64,0.65,0.66,0.67"
+NINE = EIGHT + ",0.68"
+
+# (label, params, expected gate or None for a pass)
+CASES = [
+    ("defaults",                   {},                                    None),
+
+    ("slot index past the end",    {"slot_base": 9},                      "bound_exists"),
+    ("both roles on one slot",     {"slot_base": 0, "slot_coll": 0},      "no_double_bind"),
+    ("slot not in the inventory",  {"slot_base": 5},                      "slot_absent"),
+
+    ("n_vce below the floor",      {"n_vce": 1},                          "point_count"),
+    ("n_vce at the floor",         {"n_vce": 2},                          None),
+    ("n_vce at the ceiling",       {"n_vce": 128},                        None),
+    ("n_vce past the ceiling",     {"n_vce": 129},                        "point_count"),
+
+    ("vce_max at the limit",       {"vce_max": 11.0, "ilim_c": 0.02,
+                                    "p_max_w": 0.25},                     None),
+    ("vce_max past the limit",     {"vce_max": 11.001},                   "v_range"),
+    ("vce_min at the limit",       {"vce_min": -11.0, "vce_max": -1.0,
+                                    "ilim_c": 0.02, "p_max_w": 0.25},     None),
+    ("vce_min past the limit",     {"vce_min": -11.001},                  "v_range"),
+    ("vce range not rising",       {"vce_min": 2.0, "vce_max": 1.0},      "v_range"),
+    ("vbe past the limit",         {"vbe": "11.5"},                       "v_range"),
+
+    ("ilim below the floor",       {"ilim_c": 0.0009},                    "compliance_range"),
+    ("ilim at the floor",          {"ilim_c": 0.001},                     None),
+    ("ilim at the ceiling",        {"ilim_c": 0.020},                     None),
+    ("ilim past the ceiling",      {"ilim_c": 0.0201},                    "compliance_range"),
+    ("base ilim past ceiling",     {"ilim_b": 0.0201},                    "compliance_range"),
+
+    ("power budget exceeded",      {"vce_max": 8.0, "ilim_c": 0.02,
+                                    "p_max_w": 0.1},                      "dut_power"),
+    ("power not declared",         {"p_max_w": 0.0},                      "dut_power"),
+
+    ("settle under a conversion",  {"settle_ms": 149},                    "settle_floor"),
+    ("settle at one conversion",   {"settle_ms": 150},                    None),
+
+    # Documents behavior rather than asserting a refusal: the list is capped by
+    # truncation on the way in, so this PASSES with eight curves.  If that ever
+    # becomes a refusal this case fails and the change gets noticed.
+    ("nine curves requested",      {"vbe": NINE},                         None),
+    ("eight curves requested",     {"vbe": EIGHT},                        None),
+    ("largest plan expressible",   {"vbe": EIGHT, "n_vce": 128,
+                                    "ilim_c": 0.02, "p_max_w": 0.25},     None),
+]
+
+
+def dryrun(params):
+    q = dict(params)
+    q["token"] = TOKEN
+    url = "http://%s/api/sweep/dryrun?%s" % (HOST, urllib.parse.urlencode(q))
+    req = urllib.request.Request(url, data=b"", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status, json.loads(r.read().decode("ascii", "replace"))
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode("ascii", "replace"))
+
+
+print("%-28s %-6s %-18s %s" % ("case", "code", "gate", "points / why"))
+print("-" * 92)
+
+bad = 0
+seen = set()
+for label, params, want in CASES:
+    code, d = dryrun(params)
+    got = d.get("gate")
+    passed = d.get("pass")
+    if got and got != "ok":
+        seen.add(got)
+
+    ok = (passed and want is None) or (not passed and got == want)
+    if not ok:
+        bad += 1
+    detail = ("%d pts, est %ss" % (d.get("points", 0), d.get("est_s", 0))
+              if passed else d.get("why", ""))
+    print("%-28s %-6d %-18s %s%s"
+          % (label, code, got, detail[:46],
+             "" if ok else "   <-- EXPECTED %s" % (want or "pass")))
+
+print()
+print("gates seen to fire: %s" % ", ".join(sorted(seen)))
+print("%d case(s), %d unmet expectation(s)" % (len(CASES), bad))
+sys.exit(1 if bad else 0)
