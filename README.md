@@ -7,6 +7,66 @@ Transistor curve families, op-amp open-loop DC gain and PSRR, low-frequency
 noise, and DUT converter linearity — from one measurement engine, slowly, with
 stated limits on what the hardware can honestly claim.
 
+## Why a precise I/V system, rather than a curve tracer
+
+A curve tracer answers one question: what current flows at this bias. A precise
+I/V system that can also *step* a bias and *watch what follows* answers a much
+larger class, because the second question is the one linear systems theory is
+built around.
+
+**Linear systems theory is the same formalism everywhere it shows up — impulse
+response, step response, relaxation to baseline — which is exactly why
+neuroscience, dielectrics, calorimetry and this transistor all borrow it. And
+it is domain-neutral in a useful way: it does not smuggle in an assumption
+about mechanism.**
+
+That neutrality is practical, not decorative. Naming the phases of a thermal
+measurement "heating" and "cooling" on this bench made two different time
+constants feel unremarkable — they sounded like two different processes.
+Calling them the response to a step and the relaxation afterwards makes it
+plain they are one system under two drive conditions, so a discrepancy becomes
+something that demands an explanation instead of something a label absorbs.
+The vocabulary caught an error the arithmetic had not.
+
+What it asks of the instrument is a known stimulus, a response sampled at known
+instants, and a baseline taken before the step rather than after it. Those are
+the properties this design spends its effort on, and they are what turn a curve
+tracer into something that can measure a thermal impedance, a settling time, or
+a relaxation spectrum with the same engine that draws a family.
+
+### Precision and accuracy buy different things, and the difference is not pedantic
+
+**Precision is what makes a response measurable. Accuracy is what makes it
+comparable — across domains, across operators, across instruments.** A
+measurement can have either without the other, and most of this project's
+results currently have the first and not the second.
+
+The split falls cleanly along the formalism. **Time constants come from the
+SHAPE of a curve, so every scale error cancels**: a 10% error in the current
+scale does not move where an exponential bends. They are limited by resolution
+and by the time base, both of which are good here — a thermal relaxation on
+this bench fits to 13 m°C over 210 points, and its slow constant agrees within
+3% with the same system measured under the opposite drive condition.
+
+**Absolute figures are a different matter**, because they depend on every scale
+factor between the quantity and the number. A junction-to-ambient thermal
+resistance in °C/W rests on the current scale, the voltage scale, and the
+coefficient that converts current into temperature. On this bench the first two
+are partly calibrated and the third is a textbook figure never measured on the
+device under test — so the thermal resistance moved 101 → 106 → 126 °C/W as the
+method improved, while the conversion factor underneath it never changed.
+
+The practical rule that follows: **report shapes and ratios freely; report
+absolutes with their calibration state attached.** The v2 record's provenance
+bitmap exists for exactly this, naming which constants were measured on the
+unit and which are carried-over typicals, so a number is never separated from
+how much it can be trusted.
+
+Its limits follow from the same frame. One conversion is 150 ms, so any
+process faster than that is outside the window entirely — no averaging, no
+cleverness and no fitting recovers it, because the information was never
+sampled. See `docs/` for what that has cost in practice.
+
 ## State
 
 **Phase 0.** The read-only probe sketch and its off-board interpreter exist.
