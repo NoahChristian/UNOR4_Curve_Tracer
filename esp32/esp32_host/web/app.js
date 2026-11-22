@@ -21,6 +21,12 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const state = {
   runId: 0,          // the run being displayed
+
+  // The plan of the run being displayed, which carries mclass - so the chart
+  // knows WHICH MEASUREMENT it is rendering.  Without it every class would
+  // draw as a curve family, which is the failure mode where a wrong chart
+  // looks like a right one.
+  plan: null,
   liveRunId: 0,      // the run the board says is current
   nextSeq: 0,        // the first sequence number we do not hold
   points: [],
@@ -192,6 +198,86 @@ function el(name, attrs, text) {
   return e;
 }
 
+/* --------------------------------------------------------- the classes --- */
+/*
+ * ONE TABLE, NOT FOUR CHARTS.  Each measurement class says what its axes are,
+ * how to group its rows and how to label a hovered point - and draw() reads
+ * those rather than knowing anything about any of them.
+ *
+ * This mirrors the firmware deliberately: there the class selects the gates
+ * and the reduction and NEVER the control flow, because four copies of a
+ * state machine is four places for a safety property to be missing from
+ * three.  The same argument applies to a renderer.  Four draw() functions
+ * would be four places for the zoom, the hover, the clamp marker and the
+ * tick logic to drift apart, and the drift would show up as one view being
+ * subtly wrong rather than as a failure.
+ *
+ * X AND Y ARE FUNCTIONS OF A ROW, IN DISPLAY UNITS.  Volts and milliamps and
+ * seconds, converted here, because the wire format is strictly SI and the
+ * conversion belongs at the edge where it is shown.
+ */
+const CLASSES = {
+  0: {
+    key: 'curve', name: 'Curve family',
+    x: (p) => p.vce,            xlab: 'V_CE  (V)',
+    y: (p) => p.ic * 1e3,       ylab: 'I_C  (mA)',
+    group: (p) => p.c,
+    glabel: (c, plan) => (plan && plan.vbe && plan.vbe[c] != null)
+      ? `V_BE ${plan.vbe[c].toFixed(3)} V` : `curve ${c}`,
+    blurb: 'I_C against V_CE, one curve per base voltage. Every point is DC '
+         + 'and thermally soaked - there is no pulsed mode, so a family is '
+         + 'the device as it actually sits, self-heating included.',
+  },
+
+  1: {
+    key: 'thermal', name: 'Thermal step and relaxation',
+    x: (p) => p.t / 1e3,        xlab: 'time  (s)',
+    y: (p) => p.ic * 1e3,       ylab: 'I_C  (mA)   - the thermometer',
+    group: (p) => p.c,
+    glabel: (c) => ['baseline', 'stimulus on', 'relaxation'][c] || `phase ${c}`,
+    blurb: 'The device is its own thermometer: at fixed V_BE the collector '
+         + 'current rises about 7.7%/degC. A power step goes in, the current '
+         + 'reports the junction, and the relaxation afterwards carries the '
+         + 'same time constants as the response - one system, two drive '
+         + 'conditions. The baseline phase exists because a step response '
+         + 'measured from a reference taken AFTER the step reads low.',
+  },
+
+  2: {
+    key: 'noise', name: 'Instrument noise floor',
+    x: (p) => p.t / 1e3,        xlab: 'time  (s)',
+    y: (p) => p.vce * 1e6,      ylab: 'V  (uV, offset removed)',
+    group: () => 0,
+    glabel: () => 'time record',
+    blurb: 'Zero axes: one setpoint, N samples. This measures the '
+         + 'INSTRUMENT, not a device - and four other results divide by it, '
+         + 'so until it exists each of those is pending rather than wrong. '
+         + 'The band is set by the record, not chosen: the low end is '
+         + '1/record_length and the high end is about 3 Hz, the conversion '
+         + 'filter. The conventional 0.1-10 Hz figure is NOT reachable.',
+  },
+
+  3: {
+    key: 'selflin', name: 'Cross-channel linearity',
+    x: (p) => p.vce,            xlab: 'commanded  (V)',
+    y: (p) => (p.vbe - p.vce) * 1e6,
+    ylab: 'channel A - channel B  (uV)',
+    group: () => 0,
+    glabel: () => 'disagreement',
+    blurb: 'Both channels are driven to the same voltage and both measure the '
+         + 'node, so this is the SUM of two nonlinearities and never either '
+         + 'one. A third channel does not separate them - the three pairwise '
+         + 'differences are linearly dependent - so this is reported as '
+         + 'consistency and an absolute INL needs a reference the instrument '
+         + 'does not have.',
+  },
+};
+
+function classOf() {
+  const mc = (state.plan && state.plan.mclass) | 0;
+  return CLASSES[mc] || CLASSES[0];
+}
+
 function curveGroups(points) {
   const by = new Map();
   for (const p of points) {
@@ -203,11 +289,16 @@ function curveGroups(points) {
   // arrive scattered across Vce on purpose, and drawing them in arrival order
   // would produce a zigzag that is an artifact of the ordering policy and
   // nothing else.
-  for (const [, arr] of by) arr.sort((a, b) => a.vce - b.vce);
+  // Sorted along THE CLASS'S OWN X AXIS, not along V_CE.  A thermal or noise
+  // record's axis is time, and sorting those by voltage would scramble a
+  // record whose whole content is its order.
+  const CL = classOf();
+  for (const [, arr] of by) arr.sort((a, b) => CL.x(a) - CL.x(b));
   return [...by.entries()].sort((a, b) => a[0] - b[0]);
 }
 
 function draw() {
+  const CL = classOf();
   const host = $('chart');
   host.textContent = '';
 
@@ -238,10 +329,10 @@ function draw() {
   if (zoomed) {
     ({ xlo, xhi, ylo, yhi } = state.zoom);
   } else if ($('opt-autoscale').checked) {
-    xlo = Math.min(...shown.map((p) => p.vce));
-    xhi = Math.max(...shown.map((p) => p.vce));
-    ylo = Math.min(...shown.map((p) => p.ic * 1e3));
-    yhi = Math.max(...shown.map((p) => p.ic * 1e3));
+    xlo = Math.min(...shown.map((p) => CL.x(p)));
+    xhi = Math.max(...shown.map((p) => CL.x(p)));
+    ylo = Math.min(...shown.map((p) => CL.y(p)));
+    yhi = Math.max(...shown.map((p) => CL.y(p)));
   } else {
     xlo = parseFloat($('f-vcemin').value) || 0;
     xhi = parseFloat($('f-vcemax').value) || 8;
@@ -327,12 +418,12 @@ function draw() {
   svg.appendChild(el('text', {
     x: m.l + pw / 2, y: H - 6, fill: dimCol,
     'text-anchor': 'middle', 'font-size': 11,
-  }, 'Vce (V)'));
+  }, CL.xlab));
   svg.appendChild(el('text', {
     x: 14, y: m.t + ph / 2, fill: dimCol,
     'text-anchor': 'middle', 'font-size': 11,
     transform: `rotate(-90 14 ${m.t + ph / 2})`,
-  }, 'Ic (mA)'));
+  }, CL.ylab));
 
   // Traces.  A curve is split into runs of same-clamp points so a clamped
   // stretch can be drawn differently from a clean one WITHOUT breaking the
@@ -350,7 +441,7 @@ function draw() {
     const flush = () => {
       if (seg.length < 2) { seg = []; return; }
       svg.appendChild(el('polyline', {
-        points: seg.map((p) => `${X(p.vce)},${Y(p.ic * 1e3)}`).join(' '),
+        points: seg.map((p) => `${X(CL.x(p))},${Y(CL.y(p))}`).join(' '),
         fill: 'none',
         stroke: col,
         'stroke-width': segClamp ? 1.2 : 1.8,
@@ -379,7 +470,7 @@ function draw() {
     if (showPoints) {
       for (const p of arr) {
         svg.appendChild(el('circle', {
-          cx: X(p.vce), cy: Y(p.ic * 1e3), r: p.clamp ? 1.6 : 2.2,
+          cx: X(CL.x(p)), cy: Y(CL.y(p)), r: p.clamp ? 1.6 : 2.2,
           fill: p.clamp ? 'none' : col,
           stroke: col,
           'stroke-width': 1,
@@ -393,8 +484,8 @@ function draw() {
     const last = arr[arr.length - 1];
     if (last) {
       svg.appendChild(el('text', {
-        x: Math.min(X(last.vce) + 5, m.l + pw - 2),
-        y: Y(last.ic * 1e3) - 4,
+        x: Math.min(X(CL.x(last)) + 5, m.l + pw - 2),
+        y: Y(CL.y(last)) - 4,
         fill: col, 'font-size': 10, 'text-anchor': 'end',
       }, 'Vbe ' + last.vbe_cmd.toFixed(3)));
     }
@@ -404,15 +495,15 @@ function draw() {
   if (state.hover) {
     const p = state.hover;
     svg.appendChild(el('line', {
-      x1: X(p.vce), y1: m.t, x2: X(p.vce), y2: m.t + ph,
+      x1: X(CL.x(p)), y1: m.t, x2: X(CL.x(p)), y2: m.t + ph,
       stroke: axisCol, 'stroke-width': 1, 'stroke-dasharray': '2 3',
     }));
     svg.appendChild(el('line', {
-      x1: m.l, y1: Y(p.ic * 1e3), x2: m.l + pw, y2: Y(p.ic * 1e3),
+      x1: m.l, y1: Y(CL.y(p)), x2: m.l + pw, y2: Y(CL.y(p)),
       stroke: axisCol, 'stroke-width': 1, 'stroke-dasharray': '2 3',
     }));
     svg.appendChild(el('circle', {
-      cx: X(p.vce), cy: Y(p.ic * 1e3), r: 3.5,
+      cx: X(CL.x(p)), cy: Y(CL.y(p)), r: 3.5,
       fill: 'none', stroke: cssVar('--ink'), 'stroke-width': 1.5,
     }));
   }
@@ -485,7 +576,7 @@ function draw() {
     }
     let best = null, bestD = Infinity;
     for (const p of shown) {
-      const dx = X(p.vce) - sx, dy = Y(p.ic * 1e3) - sy;
+      const dx = X(CL.x(p)) - sx, dy = Y(CL.y(p)) - sy;
       const d = dx * dx + dy * dy;
       if (d < bestD) { bestD = d; best = p; }
     }
@@ -533,12 +624,22 @@ function draw() {
 function showReadout(p) {
   const r = $('readout');
   if (!p) { r.innerHTML = '&nbsp;'; return; }
+  // EVERY MEASURED FIELD, WHATEVER THE CLASS, plus the class's own two axes
+  // named.  The readout is where a number gets checked against what the
+  // instrument actually recorded, so it does not hide the columns this view
+  // happens not to plot - the row is the record, the chart is one reading of
+  // it.
+  const CL = classOf();
   const beta = (p.ib !== 0) ? (p.ic / p.ib) : NaN;
   r.textContent =
-    `seq ${p.seq}  curve ${p.c}  Vbe_cmd ${p.vbe_cmd.toFixed(4)} V` +
-    `   Vbe ${p.vbe.toFixed(5)} V   Ib ${(p.ib * 1e6).toFixed(3)} uA` +
+    `seq ${p.seq}  ${CL.glabel(p.c, state.plan)}` +
+    `   ${CL.xlab.split(' ')[0]} ${CL.x(p).toFixed(5)}` +
+    `   ${CL.ylab.split(' ')[0]} ${CL.y(p).toFixed(5)}` +
+    `  |  Vbe ${p.vbe.toFixed(5)} V   Ib ${(p.ib * 1e6).toFixed(3)} uA` +
     `   Vce ${p.vce.toFixed(5)} V   Ic ${(p.ic * 1e3).toFixed(5)} mA` +
-    (isFinite(beta) ? `   Ic/Ib ${beta.toFixed(1)}` : '   Ic/Ib n/a') +
+    `   P ${(p.vce * p.ic * 1e3).toFixed(3)} mW` +
+    (isFinite(beta) && state.plan && !state.plan.mclass
+       ? `   Ic/Ib ${beta.toFixed(1)}` : '') +
     `   skew ${p.skew} ms   t ${(p.t / 1000).toFixed(1)} s` +
     (p.clamp ? '   CLAMPED' : '');
 }
@@ -571,8 +672,45 @@ function selectRun(id) {
   state.nextSeq = 0;
   state.points = [];
   state.hover = null;
+  state.plan = null;
+  state.zoom = null;     // a zoom from another class's axes means nothing here
   draw();
+  loadPlan(id);
   extendPoints();
+}
+
+// FETCH THE PLAN BEFORE TRUSTING THE CHART.  meta.json carries mclass, and
+// without it every run would render as a curve family - a wrong chart that
+// looks like a right one, which is worse than a blank one.  So the class
+// legend says "unknown" until this lands rather than defaulting silently.
+async function loadPlan(id) {
+  if (!id) { state.plan = null; showClass(); draw(); return; }
+  try {
+    const d = await getJson(`/api/run/meta?id=${id}`);
+    state.plan = (d && d.plan) || null;
+  } catch (e) {
+    state.plan = null;
+  }
+  showClass();
+  draw();
+}
+
+// The class banner: what this view IS, and the honest limits that come with
+// it.  Carried in the page rather than only in docs/ because the person
+// reading a number is the person who needs to know what it cannot mean.
+function showClass() {
+  const el = $('class-note');
+  if (!el) return;
+  if (!state.plan) {
+    el.textContent = state.runId
+      ? 'measurement class unknown - plan not loaded'
+      : 'no run selected';
+    el.className = 'note';
+    return;
+  }
+  const CL = classOf();
+  el.textContent = CL.name + ' - ' + CL.blurb;
+  el.className = 'note ok';
 }
 
 async function refreshRunList() {
@@ -677,9 +815,72 @@ async function refreshSlots(status) {
 
 /* ------------------------------------------------------------- controls --- */
 
+// Show only the selected class's fields.
+//
+// A FIELD THE CALLER FILLED IN AND THE INSTRUMENT NEVER READ is the shape of
+// a wrong result nobody can trace: the run completes, the number is plausible,
+// and the parameter the person thought they set was not in the request. So the
+// form offers a class's own fields and nothing else.
+function showClassForm() {
+  const mc = $('f-mclass').value;
+  document.querySelectorAll('.cls').forEach((d) => {
+    d.hidden = !d.classList.contains('cls-' + mc);
+  });
+}
+
 function planParams() {
-  return {
+  const mc = $('f-mclass').value;
+
+  // Common to every class.  Sent for all of them because the gates check and
+  // /api/sweep/plan echoes back what was accepted - a field only sometimes
+  // transmitted is a field the dry run only sometimes tested.
+  const common = {
     token: token(),
+    mclass: mc,
+    slot_base: $('f-slotb').value.trim(),
+    slot_coll: $('f-slotc').value.trim(),
+    settle_ms: $('f-settle').value.trim(),
+    order: $('f-order').value,
+  };
+
+  if (mc === '1') {
+    return Object.assign(common, {
+      vbe: $('f-th-vbe').value.trim(),
+      vce_max: $('f-th-vce').value.trim(),
+      vce_low: $('f-th-vcelow').value.trim(),
+      base_s: $('f-th-base').value.trim(),
+      step_s: $('f-th-step').value.trim(),
+      relax_s: $('f-th-relax').value.trim(),
+      hold_power: $('f-th-hold').value,
+      n_vce: '2',          // unused by the thermal path; keeps the plan legal
+      ilim_c: $('f-ilimc').value.trim(),
+      ilim_b: $('f-ilimb').value.trim(),
+      p_max_w: $('f-pmax').value.trim(),
+    });
+  }
+
+  if (mc === '2') {
+    return Object.assign(common, {
+      n_samples: $('f-nz-n').value.trim(),
+      noise_v: $('f-nz-v').value.trim(),
+      vbe: '0',
+      ilim_c: '0.001',
+      ilim_b: '0.001',
+    });
+  }
+
+  if (mc === '3') {
+    return Object.assign(common, {
+      vce_min: $('f-sl-min').value.trim(),
+      vce_max: $('f-sl-max').value.trim(),
+      n_vce: $('f-sl-n').value.trim(),
+      selflin_ilim: $('f-sl-ilim').value.trim(),
+      vbe: '0',
+      vce_sweep: '0',
+    });
+  }
+
+  return Object.assign(common, {
     vbe: $('f-vbe').value.trim(),
     vce_min: $('f-vcemin').value.trim(),
     vce_max: $('f-vcemax').value.trim(),
@@ -693,13 +894,16 @@ function planParams() {
     vce_break: $('f-break').value.trim(),
     vce_n_low: $('f-nlow').value.trim(),
     p_max_w: $('f-pmax').value.trim(),
-    slot_base: $('f-slotb').value.trim(),
-    slot_coll: $('f-slotc').value.trim(),
-    order: $('f-order').value,
-  };
+  });
 }
 
 function wire() {
+  // The class selector swaps the visible fields AND is applied once at wire
+  // time, so a page reloaded with a non-default class selected does not show
+  // another class's form.
+  $('f-mclass').addEventListener('change', showClassForm);
+  showClassForm();
+
   $('btn-dry').addEventListener('click', async () => {
     const r = await post('/api/sweep/dryrun', planParams());
     if (!r.data) { note('sweepnote', 'dry run failed: HTTP ' + r.status, 'bad'); return; }
