@@ -90,6 +90,9 @@ def main():
                     help="confirm a transistor is wired base/collector/emitter")
     ap.add_argument("--base-slot", type=int, default=1)
     ap.add_argument("--coll-slot", type=int, default=0)
+    ap.add_argument("--ib", type=float, default=None,
+                    help="hold this BASE CURRENT instead of a base voltage; "
+                         "the stable way to run this measurement")
     ap.add_argument("--vbe", type=float, default=0.69)
     ap.add_argument("--vce", type=float, default=8.0)
     ap.add_argument("--ilim-c", type=float, default=0.035)
@@ -152,10 +155,33 @@ def main():
         """
         time.sleep(seconds)
 
+    # FIXED BASE CURRENT, NOT FIXED BASE VOLTAGE, when --ib is given.
+    #
+    # At fixed V_BE the measurement destroys itself: I_C rises about 7.7% per
+    # degree, P = V_CE x I_C rises with it, and the loop gain
+    # V_CE x I_C x 0.077 x theta_JA passes 1 somewhere around 17 mA at 8 V on
+    # this part.  Measured: I_C doubled in 150 s and was still accelerating,
+    # so there was never a steady state to take a time constant from.
+    #
+    # Holding I_B instead breaks the loop.  I_C is then beta x I_B, and beta's
+    # temperature coefficient is roughly a hundredth of the fixed-V_BE one, so
+    # the power barely moves and the device settles.
+    #
+    # The instrument has no current-forcing mode, but it does not need one: a
+    # channel driven well past the load's needs sits in COMPLIANCE, which is a
+    # current source.  Park the base at a voltage the junction cannot reach
+    # and let its own limit set I_B.
+    #
+    # The thermometer then becomes V_BE at that fixed current - about
+    # -2 mV/degC - which is the temperature-sensitive parameter MIL-STD-883
+    # Method 1012 specifies, rather than something invented here.
     def bias(on):
         if on:
             send(sp, "S %d %.6f %.6f %.6f" % (c, args.vce, args.ilim_c, args.ilim_c))
-            send(sp, "S %d %.6f %.6f %.6f" % (b, args.vbe, args.ilim_b, args.ilim_b))
+            if args.ib is not None:
+                send(sp, "S %d %.6f %.6f %.6f" % (b, 3.0, args.ib, args.ib))
+            else:
+                send(sp, "S %d %.6f %.6f %.6f" % (b, args.vbe, args.ilim_b, args.ilim_b))
         else:
             # ZERO VOLTS, NOT DISABLED.  A disabled output pulls to about
             # 2.76 V through about 50 kohm, which forward-biases the base and
@@ -194,9 +220,21 @@ def main():
         send(sp, "E %d 1 %d" % (b, hold_ms))
         dwell(1.0)
 
-        print("=== heating: V_BE %.3f V, V_CE %.2f V ===" % (args.vbe, args.vce))
-        print("%9s %12s %12s %10s" % ("t_s", "ic_mA", "vce_V", "dT_degC"))
-        print("-" * 48)
+        if args.ib is not None:
+            print("=== heating: I_B %.4f mA (forced by compliance), "
+                  "V_CE %.2f V ===" % (args.ib * 1e3, args.vce))
+            print("   thermometer is V_BE at -2.0 mV/degC, the MIL-STD-883 "
+                  "Method 1012 temperature-sensitive parameter")
+            print("%9s %12s %12s %12s %10s"
+                  % ("t_s", "vbe_V", "ic_mA", "vce_V", "dT_degC"))
+            print("-" * 60)
+        else:
+            print("=== heating: V_BE %.3f V, V_CE %.2f V ==="
+                  % (args.vbe, args.vce))
+            print("   thermometer is I_C at +7.7%/degC - UNSTABLE at power, "
+                  "see --ib")
+            print("%9s %12s %12s %10s" % ("t_s", "ic_mA", "vce_V", "dT_degC"))
+            print("-" * 48)
         # COMPLIANCE INVALIDATES THE WHOLE MEASUREMENT, so it is checked before
         # any of it is believed.
         #
@@ -215,12 +253,13 @@ def main():
             print("REFUSED: the collector is in compliance - V_CE commanded "
                   "%.3f V, measured %.3f V, I_C %.3f mA against a %.1f mA "
                   "limit.\nI_C is pinned by the limiter here, so it is not a "
-                  "thermometer. Lower --vbe or raise --ilim-c."
+                  "thermometer. Lower the drive or raise --ilim-c."
                   % (args.vce, chk[2], chk[3] * 1e3, args.ilim_c * 1e3))
             return 4
 
         t0 = time.time()
         first = None
+        lastP = 0.0
         heat = []
         while time.time() - t0 < args.heat_s:
             r, rb = read()
@@ -228,14 +267,49 @@ def main():
                 continue
             t = time.time() - t0
             ic = r[3]
-            if first is None:
-                first = ic
-            # 7.7%/degC at fixed V_BE; relative to the first reading.
-            dT = (ic / first - 1.0) / 0.077 if first else 0.0
-            heat.append((t, ic))
-            print("%9.2f %12.5f %12.5f %10.2f" % (t, ic * 1e3, r[2], dT))
+            if args.ib is not None:
+                # V_BE at a fixed current, falling about 2.0 mV per degree.
+                # The sign is why this reads as a rise: V_BE goes DOWN as the
+                # junction warms, so dT is the drop divided by the coefficient.
+                vbe = rb[2] if rb else float("nan")
+                if first is None:
+                    first = vbe
+                dT = (first - vbe) / 0.0020 if first == first else 0.0
+                heat.append((t, vbe))
+                lastP = abs(r[2] * ic)      # V_CE x I_C, the heating power
+                print("%9.2f %12.5f %12.5f %12.5f %10.2f"
+                      % (t, vbe, ic * 1e3, r[2], dT))
+            else:
+                if first is None:
+                    first = ic
+                # 7.7%/degC at fixed V_BE; relative to the first reading.
+                dT = (ic / first - 1.0) / 0.077 if first else 0.0
+                heat.append((t, ic))
+                print("%9.2f %12.5f %12.5f %10.2f" % (t, ic * 1e3, r[2], dT))
 
-        if heat:
+        if heat and args.ib is not None:
+            dT_tot = (heat[0][1] - heat[-1][1]) / 0.0020
+            print()
+            print("  V_BE %.5f -> %.5f V, a fall of %.2f mV = %.2f degC"
+                  % (heat[0][1], heat[-1][1],
+                     (heat[0][1] - heat[-1][1]) * 1e3, dT_tot))
+            # IS IT SETTLING OR RUNNING AWAY?  The question the fixed-V_BE run
+            # could not answer.  Successive equal-length windows shrink for a
+            # settling exponential and grow for a runaway, so print them and
+            # let the shape speak.
+            n = len(heat)
+            print("  dT in four successive windows (shrinking = settling):")
+            for k in range(4):
+                a = heat[n * k // 4]
+                z = heat[min(n - 1, n * (k + 1) // 4)]
+                print("    %6.1f-%6.1f s: %+6.2f degC"
+                      % (a[0], z[0], (a[1] - z[1]) / 0.0020))
+            # Steady-state theta_JA, if it did settle.  P is from the last
+            # reading, which is the one the final temperature belongs to.
+            if lastP:
+                print("  at %.4f W that is theta_JA = %.1f degC/W, IF settled"
+                      % (lastP, dT_tot / lastP))
+        elif heat:
             print()
             print("  first %.5f mA -> last %.5f mA, a rise of %.2f%% = %.2f degC"
                   % (heat[0][1] * 1e3, heat[-1][1] * 1e3,
