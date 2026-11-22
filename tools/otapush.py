@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Push a built image to a running host over the air, then verify it came back.
+
+    python tools/otapush.py <host> <token> [--bin build/host/esp32_host.ino.bin]
+    python tools/otapush.py <host> <token> --confirm-only
+
+NO DEFAULT HOST AND NO DEFAULT TOKEN, on purpose.  Both identify one board on
+one bench, and a committed default is how a tool ends up carrying somebody's
+address into a repository - the same reason tools/flashhost.py takes its port
+as an argument.
+
+THIS SCRIPT DOES NOT CONFIRM THE IMAGE, and that is the point of the design it
+is driving.  A pushed image boots UNCONFIRMED and reverts to the previous one
+unless something posts /api/ota/confirm inside the window.  Confirming
+automatically at the end of a push would make the revert unreachable: the only
+image that can be rolled back is one nobody has yet declared good, and a script
+that always declares it good has thrown that away while appearing to use it.
+
+So the push reports what came back - the slot, the build id, the remaining
+window - and stops.  Run with --confirm-only once the new image has been seen
+to do its job.
+"""
+
+import argparse
+import json
+import mimetypes
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_BIN = os.path.join("build", "host", "esp32_host.ino.bin")
+
+BOUNDARY = "----CurveTracerOtaPush"
+
+
+def get(host, path, timeout=5):
+    with urllib.request.urlopen(
+            "http://%s%s" % (host, path), timeout=timeout) as r:
+        return json.loads(r.read().decode("ascii", "replace"))
+
+
+def post(host, path, token, timeout=20):
+    url = "http://%s%s?%s" % (host, path,
+                              urllib.parse.urlencode({"token": token}))
+    req = urllib.request.Request(url, data=b"", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode("ascii", "replace"))
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode("ascii", "replace"))
+
+
+def multipart(field, filename, blob):
+    """Build the upload body by hand rather than pulling in a dependency."""
+    ctype = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    head = (
+        "--%s\r\n"
+        'Content-Disposition: form-data; name="%s"; filename="%s"\r\n'
+        "Content-Type: %s\r\n\r\n" % (BOUNDARY, field,
+                                      os.path.basename(filename), ctype)
+    ).encode("ascii")
+    tail = ("\r\n--%s--\r\n" % BOUNDARY).encode("ascii")
+    return head + blob + tail
+
+
+def wait_back(host, limit_s=180.0):
+    """Wait for the board to answer again, polling fast with a SHORT timeout.
+
+    A long per-request timeout silently rides through the outage via TCP SYN
+    retransmission and reports a success that spans the reboot, which is how a
+    reboot on this bench was first mistaken for a software fault.  Short
+    timeout, fast cadence, and the gap is visible.
+    """
+    t0 = time.time()
+    gap_start = None
+    while time.time() - t0 < limit_s:
+        try:
+            s = get(host, "/api/status", timeout=0.8)
+            if gap_start is not None:
+                print("  back after %.1f s of silence" % (time.time() - gap_start))
+            return s
+        except Exception:
+            if gap_start is None:
+                gap_start = time.time()
+            time.sleep(0.2)
+    return None
+
+
+def report(s):
+    ota = s["ota"]
+    print("  running slot    : %s" % ota["running"])
+    print("  pending confirm : %s  (%.0f s left)"
+          % (ota["pending_confirm"], ota["confirm_remaining_ms"] / 1000.0))
+    print("  link up         : %s  slots=%d" % (s["link"]["up"], s["link"]["slots"]))
+    print("  image for board : %s" % s["image_matches_board"])
+    h = s.get("health")
+    if h:
+        print("  reset reason    : %s" % h.get("reset"))
+        print("  heap free/min   : %s / %s B"
+              % (h.get("heap_free"), h.get("heap_min")))
+        print("  longest loop    : %s us" % h.get("loop_max_us"))
+        # Only shout when the reset was NOT an orderly one.  An OTA ends in
+        # ESP.restart(), so "software" is the expected reason on every push,
+        # and printing PREVIOUS IMAGE DIED after each one trains the reader to
+        # ignore the line that matters.  A report that cries wolf gets skipped
+        # exactly like a gate that does.
+        prev = h.get("prev")
+        orderly = h.get("reset") in ("software", "poweron")
+        if prev and not orderly:
+            print("  PREVIOUS IMAGE DIED in %s: sweep phase %s, point %s of "
+                  "run %s, heap %s B, up %.1f s"
+                  % (prev.get("stage", "?"), prev["phase"], prev["point"],
+                     prev["run_id"], prev["heap_free"],
+                     prev["up_ms"] / 1000.0))
+        elif prev and prev.get("up_ms"):
+            print("  previous image: %s, phase %s, point %s of run %s, up %.1f s"
+                  % (prev.get("stage", "?"), prev["phase"], prev["point"],
+                     prev["run_id"], prev["up_ms"] / 1000.0))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("host", help="address or name of the running instrument")
+    ap.add_argument("token", help="API token (tools/mkapitoken.py prints it)")
+    ap.add_argument("--bin", default=DEFAULT_BIN, help="image to push")
+    ap.add_argument("--confirm-only", action="store_true",
+                    help="confirm the running image, push nothing")
+    args = ap.parse_args()
+
+    if args.confirm_only:
+        code, d = post(args.host, "/api/ota/confirm", args.token)
+        print("confirm %d: %s" % (code, json.dumps(d)))
+        if code == 200:
+            report(get(args.host, "/api/status"))
+        return 0 if code == 200 else 1
+
+    path = args.bin if os.path.isabs(args.bin) else os.path.join(REPO, args.bin)
+    if not os.path.isfile(path):
+        print("otapush: no image at %s\n"
+              "Build one first with tools/flashhost.py or arduino-cli compile."
+              % path, file=sys.stderr)
+        return 2
+    blob = open(path, "rb").read()
+
+    before = get(args.host, "/api/status")
+    if before["sweep"]["running"]:
+        print("otapush: a sweep is running (run %d). The board will refuse, "
+              "and it is right to. Abort it first."
+              % before["sweep"]["run_id"], file=sys.stderr)
+        return 3
+    print("pushing %s (%d bytes) to %s" % (args.bin, len(blob), args.host))
+    print("  currently on slot %s" % before["ota"]["running"])
+
+    body = multipart("firmware", path, blob)
+    url = "http://%s/api/ota?%s" % (args.host,
+                                    urllib.parse.urlencode({"token": args.token}))
+    req = urllib.request.Request(url, data=body, method="POST")
+    req.add_header("Content-Type",
+                   "multipart/form-data; boundary=%s" % BOUNDARY)
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            print("  %d: %s" % (r.status, r.read().decode("ascii", "replace")))
+    except urllib.error.HTTPError as e:
+        print("  REFUSED %d: %s"
+              % (e.code, e.read().decode("ascii", "replace")), file=sys.stderr)
+        return 4
+
+    print("waiting for it to come back...")
+    s = wait_back(args.host)
+    if s is None:
+        print("otapush: it did not come back. The revert window is running; "
+              "it should restore the previous image by itself.", file=sys.stderr)
+        return 5
+    report(s)
+    print()
+    print("NOT CONFIRMED. Check it does what you wanted, then:")
+    print("  python tools/otapush.py %s <token> --confirm-only" % args.host)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
