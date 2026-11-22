@@ -178,9 +178,14 @@ So this instrument can presently report **tau2 = 46.4 s** to anybody, and
 
 ## Pending
 
-- **Measure the tempco** rather than assuming it. Needs a known junction
-  temperature, which this bench cannot currently produce - it is the ceiling on
-  every absolute thermal number here.
+- **Measure the tempco** rather than assuming it. This is a TASK, not a
+  limit: the bench has a precise thermal setup, so the two coefficients can be
+  measured properly rather than carried as textbook figures.
+  `tools/tempco.py` holds them as explicit placeholders with the procedure
+  written beside them, and both thermal tools print their provenance on every
+  run so no absolute number is ever reported without it. Replacing them is the
+  single change that turns every degC/W here from an internal figure into one
+  comparable with a datasheet or another operator.
 - **The fast path stays unresolved** at 150 ms per conversion. JESD51 testers
   sample microseconds after the step for exactly this reason.
 - **One device, one mounting.** theta_JA is a property of the pair. A heatsink

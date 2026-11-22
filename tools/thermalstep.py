@@ -45,6 +45,8 @@ import time
 
 import serial
 
+import tempco
+
 # EVERY LINE REACHES DISK BEFORE THE NEXT MEASUREMENT.
 #
 # A previous run of this tool was killed mid-sweep and lost ALL of it: the
@@ -162,7 +164,7 @@ def main():
     #
     # At fixed V_BE the measurement destroys itself: I_C rises about 7.7% per
     # degree, P = V_CE x I_C rises with it, and the loop gain
-    # V_CE x I_C x 0.077 x theta_JA passes 1 somewhere around 17 mA at 8 V on
+    # V_CE x I_C x tempco.IC_PER_C x theta_JA passes 1 somewhere around 17 mA at 8 V on
     # this part.  Measured: I_C doubled in 150 s and was still accelerating,
     # so there was never a steady state to take a time constant from.
     #
@@ -222,6 +224,11 @@ def main():
         send(sp, "E %d 1 %d" % (c, hold_ms))
         send(sp, "E %d 1 %d" % (b, hold_ms))
         dwell(1.0)
+
+        # Printed with every run: every degC below passes through a
+        # coefficient that has not been measured, and a number is only as
+        # trustworthy as the caveat traveling with it.
+        print("   tempco: " + tempco.note())
 
         if args.ib is not None:
             print("=== heating: I_B %.4f mA (forced by compliance), "
@@ -295,7 +302,7 @@ def main():
                 vbe = rb[2] if rb else float("nan")
                 if first is None:
                     first = vbe
-                dT = (first - vbe) / 0.0020 if first == first else 0.0
+                dT = (first - vbe) / abs(tempco.VBE_PER_C) if first == first else 0.0
                 heat.append((t, vbe))
                 lastP = abs(r[2] * ic)      # V_CE x I_C, the heating power
                 print("%9.2f %12.5f %12.5f %12.5f %10.2f"
@@ -304,12 +311,12 @@ def main():
                 if first is None:
                     first = ic
                 # 7.7%/degC at fixed V_BE; relative to the first reading.
-                dT = (ic / first - 1.0) / 0.077 if first else 0.0
+                dT = (ic / first - 1.0) / tempco.IC_PER_C if first else 0.0
                 heat.append((t, ic))
                 print("%9.2f %12.5f %12.5f %10.2f" % (t, ic * 1e3, r[2], dT))
 
         if heat and args.ib is not None:
-            dT_tot = (heat[0][1] - heat[-1][1]) / 0.0020
+            dT_tot = (heat[0][1] - heat[-1][1]) / abs(tempco.VBE_PER_C)
             print()
             print("  V_BE %.5f -> %.5f V, a fall of %.2f mV = %.2f degC"
                   % (heat[0][1], heat[-1][1],
@@ -324,7 +331,7 @@ def main():
                 a = heat[n * k // 4]
                 z = heat[min(n - 1, n * (k + 1) // 4)]
                 print("    %6.1f-%6.1f s: %+6.2f degC"
-                      % (a[0], z[0], (a[1] - z[1]) / 0.0020))
+                      % (a[0], z[0], (a[1] - z[1]) / abs(tempco.VBE_PER_C)))
             # Steady-state theta_JA, if it did settle.  P is from the last
             # reading, which is the one the final temperature belongs to.
             if lastP:
@@ -335,7 +342,7 @@ def main():
             print("  first %.5f mA -> last %.5f mA, a rise of %.2f%% = %.2f degC"
                   % (heat[0][1] * 1e3, heat[-1][1] * 1e3,
                      (heat[-1][1] / heat[0][1] - 1) * 100,
-                     (heat[-1][1] / heat[0][1] - 1) / 0.077))
+                     (heat[-1][1] / heat[0][1] - 1) / tempco.IC_PER_C))
 
         print()
         print("=== recovery: soak %.0f s, then rest and probe ===" % args.soak_s)
@@ -370,7 +377,7 @@ def main():
                 print("%9.2f   no reading" % rest)
                 continue
             ic = r[3]
-            dT_hot = (hot / cold - 1.0) / 0.077 if cold else 0.0
+            dT_hot = (hot / cold - 1.0) / tempco.IC_PER_C if cold else 0.0
             frac = ((hot - ic) / (hot - cold) * 100.0) \
                 if cold and hot != cold else float("nan")
             print("%9.2f %12.5f %12.5f %10.2f %9.1f%%"

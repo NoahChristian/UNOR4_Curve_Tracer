@@ -6,7 +6,7 @@
 WHAT IS WRONG WITH A FIXED BIAS, which is what every measurement here has used
 so far.  At fixed V_BE the collector current rises about 7.7% per degree, so
 P = V_CE x I_C rises as the device warms, which warms it further.  The loop
-gain is V_CE x I_C x 0.077 x theta_JA.  Measured on this BD139 it passes 1
+gain is V_CE x I_C x tempco.IC_PER_C x theta_JA.  Measured on this BD139 it passes 1
 near 17 mA at 8 V, and a run at that bias doubled its current in 150 s without
 settling.  Below the threshold it does settle, but the power still drifts - in
 the 4 V run it went 16.9 to 19.4 mW - so the step response is not a response
@@ -55,8 +55,9 @@ try:
 except Exception:
     pass
 
+import tempco
+
 VT = 0.0259          # thermal voltage, volts
-TSP_V_PER_C = -0.0020  # V_BE tempco at constant current
 
 
 def readlines_for(sp, seconds):
@@ -189,6 +190,10 @@ def main():
         # Done first and fast, because the V_BE recorded here is the COLD
         # reference the whole temperature scale is measured against.  Every
         # degree reported later is (vbe_cold - vbe) / 2 mV.
+        # Printed with every run, not buried in a module nobody opens: every
+        # degC below passes through a coefficient that has not been measured,
+        # and a number is only as trustworthy as the caveat traveling with it.
+        print("   tempco: " + tempco.note())
         print("acquiring %.3f mA ..." % args.ic)
         vbe_cold = None
         # Lower gain needs more steps to acquire - 0.35 converges in about
@@ -304,7 +309,7 @@ def main():
                                        vce + args.gain * (p_target - p_now) / ic))
                     send(sp, "S %d %.6f %.6f %.6f"
                          % (c, vce, args.ilim_c, args.ilim_c))
-                dT = (ic / ic_cold - 1.0) / 0.077 if ic_cold else 0.0
+                dT = (ic / ic_cold - 1.0) / tempco.IC_PER_C if ic_cold else 0.0
                 print("%9.2f %10.5f %10.5f %10.5f %10.4f %9.3f %9.3f"
                       % (time.time() - t0, vce, vbe_m, ic * 1e3, vce_m,
                          p_now * 1e3, dT))
@@ -316,7 +321,7 @@ def main():
                 vbe = max(0.40, min(0.80, vbe))
                 send(sp, "S %d %.6f %.6f %.6f"
                      % (b, vbe, args.ilim_b, args.ilim_b))
-            dT = (vbe_cold - vbe_m) / abs(TSP_V_PER_C)
+            dT = (vbe_cold - vbe_m) / abs(tempco.VBE_PER_C)
             # outer loop: trim the power to hold that rise
             if args.isothermal:
                 err_c = dT - args.rise_c
@@ -354,7 +359,7 @@ def main():
                 if not r:
                     continue
                 ic = r[3]
-                dT = (ic / ic_cold - 1.0) / 0.077 if ic_cold else 0.0
+                dT = (ic / ic_cold - 1.0) / tempco.IC_PER_C if ic_cold else 0.0
                 print("%9.2f %10s %10.5f %10.5f %10.4f %9.3f %9.3f"
                       % (time.time() - tr, "off", rb[2] if rb else 0.0,
                          ic * 1e3, r[2], r[2] * ic * 1e3, dT))
