@@ -5,18 +5,23 @@ SPDX-License-Identifier: MIT
 Source:     web/control.html
 Regenerate: python tools/mkhtml.py
 
-This page contains template tags, so its body differs per request
-and it carries NO ETag. Serve it with Cache-Control: no-store.
+STORED AS TEXT, NOT GZIPPED, because this page carries
+template directives and the engine substitutes into
+them at serve time.  A compressed body would have to be
+inflated first, which costs more RAM than the flash it
+saves.
 
-Design-time preview bodies have been stripped; the .html source is the
-thing to edit, and its text previews in a browser as it stands.
+The <!--#vp name-->sample<!--#/--> forms in the source are
+collapsed to <!--#v name--> here.  The sample is what lets
+the source file open in a browser and preview with
+real-looking values; the board has the real ones.
  **************************************************************************/
 #pragma once
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "49d4fdd1"
-#define PAGE_CONTROL_BYTES 6967
+#define PAGE_CONTROL_BUILD "ccab46d3"
+#define PAGE_CONTROL_BYTES 10056
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -98,12 +103,67 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
   <p class="readout" id="readout">&nbsp;</p>
   <p class="note" id="chartnote">&nbsp;</p>
+
+  <!-- WHAT THIS CHART IS, AND WHAT IT CANNOT MEAN.  Filled by showClass()
+       from the loaded run's own mclass, never from the form - so it describes
+       the run on screen rather than the one about to be started. -->
+  <p class="note" id="class-note">no run selected</p>
 </section>
 
 <section class="panel">
-  <div class="panelhead"><h2>Sweep</h2></div>
+  <div class="panelhead"><h2>Measurement</h2></div>
 
+  <!-- ONE ENGINE, FOUR MEASUREMENTS.  Selecting a class shows only the
+       fields that class uses, because a form offering a thermal baseline on a
+       noise run invites a value that is silently ignored - and a parameter
+       the caller set but the instrument never read is the shape of a wrong
+       result nobody can trace. -->
   <div class="grid">
+    <label>Class
+      <select id="f-mclass">
+        <option value="0" selected>curve family - I_C vs V_CE</option>
+        <option value="1">thermal - step and relaxation</option>
+        <option value="2">noise floor - the instrument itself</option>
+        <option value="3">cross-channel linearity</option>
+      </select></label>
+  </div>
+
+  <!-- Thermal -->
+  <div class="grid cls cls-1" hidden>
+    <label>V<sub>BE</sub> (V, held) <input id="f-th-vbe" value="0.650"></label>
+    <label>V<sub>CE</sub> on (V) <input id="f-th-vce" value="4.0"></label>
+    <label>V<sub>CE</sub> off (V) <input id="f-th-vcelow" value="0.4">
+      <small>the approximated zero: above V<sub>CE(sat)</sub> or the
+      current stops reporting temperature</small></label>
+    <label>Baseline (s) <input id="f-th-base" value="150"></label>
+    <label>Stimulus on (s) <input id="f-th-step" value="300"></label>
+    <label>Relaxation (s) <input id="f-th-relax" value="300"></label>
+    <label>Hold power
+      <select id="f-th-hold">
+        <option value="1" selected>yes - trim V_CE (a step)</option>
+        <option value="0">no - fixed bias (a ramp)</option>
+      </select></label>
+  </div>
+
+  <!-- Noise -->
+  <div class="grid cls cls-2" hidden>
+    <label>Samples <input id="f-nz-n" value="256">
+      <small>the record length sets the low end of the band at
+      1/(n &times; 0.33 s)</small></label>
+    <label>Setpoint (V) <input id="f-nz-v" value="0"></label>
+  </div>
+
+  <!-- Cross-channel linearity -->
+  <div class="grid cls cls-3" hidden>
+    <label>V min (V) <input id="f-sl-min" value="-10"></label>
+    <label>V max (V) <input id="f-sl-max" value="10"></label>
+    <label>Points <input id="f-sl-n" value="41"></label>
+    <label>Current limit (A) <input id="f-sl-ilim" value="0.001">
+      <small>the outputs are tied together; this bounds how hard two
+      amplifiers can fight</small></label>
+  </div>
+
+  <div class="grid cls cls-0">
     <label>V<sub>BE</sub> list (V)
       <input id="f-vbe" value="0.600,0.620,0.640,0.655"></label>
     <label>V<sub>CE</sub> min (V) <input id="f-vcemin" value="0"></label>
@@ -111,7 +171,6 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
     <label>V<sub>CE</sub> points <input id="f-nvce" value="17"></label>
     <label>I<sub>C</sub> limit (A) <input id="f-ilimc" value="0.020"></label>
     <label>I<sub>B</sub> limit (A) <input id="f-ilimb" value="0.002"></label>
-    <label>Settle (ms) <input id="f-settle" value="250"></label>
     <label>V<sub>CE</sub> sweep
       <select id="f-sweep">
         <option value="0" selected>linear</option>
@@ -137,8 +196,19 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
         every point so each starts from the same temperature. Costs this long
         per point.</span></label>
     <label>P<sub>max</sub> (W) <input id="f-pmax" value="0.300"></label>
+  </div>
+
+  <!-- SHARED BY EVERY CLASS, so outside the per-class groups.  These were
+       inside the curve group until the other three classes existed, which
+       would have hidden the token field - and therefore the ability to start
+       a run at all - on three of the four views. -->
+  <div class="grid">
     <label>Base slot <input id="f-slotb" value="1"></label>
     <label>Collector slot <input id="f-slotc" value="0"></label>
+    <label>Settle (ms) <input id="f-settle" value="250">
+      <span class="hint">a BOUND, not a measured settling time: nothing
+        faster than the 150 ms conversion window can be resolved, so a flat
+        step response here is not evidence of fast settling.</span></label>
     <label>Order
       <select id="f-order">
         <option value="0">sequential</option>
@@ -189,7 +259,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.f0e593.js"></script>
+<script src="/a/app.9018b2.js"></script>
 </body>
 </html>
 )HTMLTPL";

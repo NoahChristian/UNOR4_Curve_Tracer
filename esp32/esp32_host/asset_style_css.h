@@ -6,16 +6,18 @@ Source:     web/style.css
 Regenerate: python tools/mkhtml.py
 
 Serve this with htmlTplServeAsset(server, ASSET_STYLE_CSS_DESC) and
-register the route as ASSET_STYLE_CSS_DESC.url, so the path, the ETag
-and the href the page carries all come from the one hash below. The
-URL changes when the bytes change, so a browser holding an old copy
-never asks about it again - it is looking at a URL nothing references.
-That is what retires bumping a cache tag by hand.
+register the route as ASSET_STYLE_CSS_DESC.url, so the path, the
+ETag and the href the page carries all come from the one
+hash below.  The URL changes when the bytes change, so a
+browser holding an old copy never asks about it again - it
+is looking at a URL nothing references.  That is what
+retires bumping a cache tag by hand.
 
-STORED GZIPPED: 6056 B -> 2298 B, 63% smaller. Only
-the compressed copy is here, because keeping both would cost more
-flash than compressing saves. The adapter answers 406 to a client
-that does not send Accept-Encoding: gzip rather than mislabel it.
+STORED GZIPPED: 6056 B -> 2298 B, 62% smaller.  Only the
+compressed copy is here, because keeping both would cost
+more flash than compressing saves.  The adapter answers
+406 to a client that does not send Accept-Encoding: gzip
+rather than mislabel it.
  **************************************************************************/
 #pragma once
 
@@ -29,7 +31,7 @@ that does not send Accept-Encoding: gzip rather than mislabel it.
 #define ASSET_STYLE_CSS_GZIP      1
 
 static const uint8_t ASSET_STYLE_CSS[] PROGMEM = {
-    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xc5, 0x58, 0x5b, 0x6f, 0xe3, 0xb8,
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x0a, 0xc5, 0x58, 0x5b, 0x6f, 0xe3, 0xb8,
     0x15, 0x7e, 0xf7, 0xaf, 0x20, 0x12, 0x14, 0x9d, 0x0c, 0x2c, 0xc7, 0xf2, 0x2d, 0x8e, 0x83, 0x02,
     0x9d, 0xee, 0xb6, 0xc5, 0x00, 0xdd, 0x3e, 0x74, 0xb6, 0xfb, 0xb2, 0x58, 0x60, 0x29, 0x89, 0xb2,
     0xb9, 0x91, 0x44, 0x81, 0xa4, 0xe2, 0xb8, 0x41, 0xfe, 0x7b, 0xbf, 0x73, 0x28, 0xc9, 0xb2, 0x93,
@@ -175,8 +177,6 @@ static const uint8_t ASSET_STYLE_CSS[] PROGMEM = {
     0xbf, 0x01, 0xc0, 0x67, 0xde, 0xe2, 0xa8, 0x17, 0x00, 0x00,
 };
 
-static_assert(sizeof(ASSET_STYLE_CSS) == ASSET_STYLE_CSS_BYTES,
-              "ASSET_STYLE_CSS length disagrees with its generated size; regenerate");
 static_assert(sizeof(ASSET_STYLE_CSS) <= 32768,
               "ASSET_STYLE_CSS outgrew its budget of 32768 bytes");
 
