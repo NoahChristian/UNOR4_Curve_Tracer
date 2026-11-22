@@ -1,0 +1,45 @@
+=== slot 0 ===
+   cmd_V       v_meas        vcode        icode amps_typ_uA
+------------------------------------------------------------
+ -12.000    -12.00027     -7085900        38003      -0.161
+  -9.000     -8.99963     -5695655        30258      -0.143
+  -6.000     -6.00033     -4306030        22504      -0.044
+  -3.000     -3.00021     -2916029        14771      -0.096
+   0.000      0.00042     -1525788         7017      -0.019
+   3.000      3.00088      -135624         -728       0.002
+   6.000      6.00096      1254359        -8461      -0.049
+   9.000      9.00037      2644033       -16207      -0.004
+  12.000     12.00026      4033932       -23939      -0.059
+
+  i_meas_rout   = 0.005571   (typical 0.008131, -31.5%)
+  i_meas_offset = -1475.8 codes   (typical -2420)
+  fit residual  = 5.9 codes rms, 8.6 worst  (9 points)
+                = 38.6 nA rms, 55.9 nA worst
+  slope precision: rout +/- 0.000001
+  using the typicals instead would slope the reading by 186.2 uA across this sweep
+
+=== slot 1 ===
+   cmd_V       v_meas        vcode        icode amps_typ_uA
+------------------------------------------------------------
+ -12.000    -12.00042     -7085189        41226       0.131
+  -9.000     -9.00036     -5695214        32746       0.102
+  -6.000     -6.00123     -4305666        24257       0.149
+  -3.000     -3.00057     -2915413        15771       0.148
+   0.000     -0.00057     -1525463         7286       0.153
+   3.000      3.00029      -135120        -1188       0.070
+   6.000      6.00020      1254790        -9692       0.201
+   9.000      8.99965      2644480       -18166       0.145
+  12.000     11.99950      4034359       -26641       0.087
+
+  i_meas_rout   = 0.006104   (typical 0.008131, -24.9%)
+  i_meas_offset = -2022.1 codes   (typical -2420)
+  fit residual  = 5.7 codes rms, 10.7 worst  (9 points)
+                = 37.5 nA rms, 70.1 nA worst
+  slope precision: rout +/- 0.000001
+  using the typicals instead would slope the reading by 147.4 uA across this sweep
+
+outputs safe (X sent)
+
+paste into tools/writecal.py MEASURED[...]:
+  0: "i_meas_rout": 0.005571, "i_meas_offset": -1476,
+  1: "i_meas_rout": 0.006104, "i_meas_offset": -2022,
