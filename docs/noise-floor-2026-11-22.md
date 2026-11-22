@@ -21,14 +21,28 @@ what the conversion filter passes.
 
 Detrended block SD, 0.0016–3 Hz. Runs 47–49 have the BD139 connected and
 start sampling immediately; run 50 has **nothing connected to either
-channel** and soaks for 300 s at the setpoint before the first sample.
+channel** and soaks before the first sample.
 
 | run | n | DUT | soak | `vce` | `ic` | raw/detrended |
 |---|---|---|---|---|---|---|
 | 47 | 1024 | BD139 | none | 20.6 uV | 50.6 nA | 9x |
 | 48 | 256 | BD139 | none | 18.2 uV | 48.2 nA | 6x |
 | 49 | 256 | BD139 | none | 17.3 uV | 48.7 nA | 4x |
-| 50 | 1024 | **none** | **300 s** | **21.9 uV** | **49.8 nA** | **1.35x** |
+| 50 | 1024 | **none** | **600 s** | **21.9 uV** | **49.8 nA** | **1.35x** |
+
+**600 s, from a `settle_ms` of 300 s, because the sequencer charges it
+twice** — and that is deliberate rather than a doubling bug. `SQ_ENABLE`
+starts one settle so the first point has the same thermal history as every
+other one; `SQ_SET` then applies the setpoint and starts another. Run 50's
+first sample lands at t = 600.6 s, which is what confirmed it.
+
+The split happens to be exactly right for this measurement: the two
+transients identified below have different causes, and this gives each its
+own settling interval - 300 s after the output is enabled, then 300 s after
+the setpoint step. It was not designed for that, and it is recorded here so
+the next person does not read `settle_ms` as the soak and get half of one.
+`seqEstimateMs()` counts only one of the two, so a long-settle plan finishes
+later than the estimate says.
 
 **`vce` ≈ 21 uV RMS, `ic` ≈ 50 nA RMS.**
 
@@ -132,9 +146,9 @@ worse than a missing column, because it reads as evidence. Now written from
 
 ## How to take one
 
-A 300 s settle before the record, which the sequencer already supports:
-`settle_ms` is bounded below (one conversion) and not above, and for a noise
-run it is paid once rather than per sample.
+`settle_ms=300000`, which the sequencer already supports: it is bounded below
+(one conversion) and not above, and for a noise run it is paid at the start
+rather than per sample. As above, that yields a 600 s soak, not 300.
 
 **That only works because of something that had to be checked first.** The
 slave holds a 10 s lease on every enabled output and safes them all when it
