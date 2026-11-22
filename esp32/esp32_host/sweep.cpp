@@ -58,9 +58,25 @@
 #define GATE_V_MAX          12.5f
 
 #define GATE_SETTLE_MIN_MS   150UL   // below one conversion no window is clean
-#define GATE_COOL_MAX_MS   10000UL   // paid per point, so a careless value is a very long run
-// 60 s/W: at the 0.26 W a BD139 draws here that is 15.6 s, past the 10 s cap,
-// so the useful range is covered and a typo of a further decimal is not.
+
+// THE TEMPERATURE SETTLING CEILING, and it was raised from 10 s to 200 s once
+// the thermal relaxation had actually been measured rather than guessed at.
+// The DUT relaxes with tau1 ~ 11.5 s (22% of the amplitude) and tau2 ~ 46 s
+// (78%), so 10 s was 0.2 tau2: a rest that short does not return the junction
+// to ambient, it just moves where on the decay the next point starts from.
+// 200 s is ~4.3 tau2, which is the first value at which "cooled" is a
+// statement about the device rather than about the clock.
+//
+// It is deliberately NOT unbounded.  cool_ms is paid on EVERY point, so this
+// ceiling on a 4096-point plan is still a 9-day run - the gate bounds the
+// per-point rest and the point_count gate bounds the product, and neither
+// alone is enough.  See docs/thermal-stimulus-response-2026-11-22.md for the
+// fits these numbers come from.
+#define GATE_COOL_MAX_MS  200000UL
+
+// 60 s/W: at the 0.26 W a BD139 draws here that is 15.6 s - comfortably inside
+// the flat ceiling above, so for ordinary power the per-watt term is the one
+// that binds, and a typo of a further decimal is not.
 #define GATE_COOL_PER_W_MAX 60000UL
 #define GATE_POINTS_MAX      4096
 
@@ -392,7 +408,7 @@ uint8_t seqGate(const CtPlan *p) {
 
   // Bounded, not refused for being zero: zero is off and is the default.  The
   // ceiling exists because cool_ms is paid on EVERY point, so a careless
-  // 60000 on a 1024-point plan is a 17-hour run that looks like a typo only
+  // 200000 on a 1024-point plan is a 57-hour run that looks like a typo only
   // after it has been accepted.
   if (p->cool_ms > GATE_COOL_MAX_MS) {
     snprintf(gWhy, sizeof(gWhy),
