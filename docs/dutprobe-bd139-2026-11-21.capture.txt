@@ -1,0 +1,30 @@
+=== 1. what is on each channel (0.5 V, 1 mA) ===
+    the other channel is HELD AT 0 V, not left disabled
+  slot 0: v= 0.50485  i=  0.015627 mA   open or very high impedance
+  slot 1: v= 0.51388  i=  0.022185 mA   high impedance, about 23 kohm
+
+=== 2. orientation and operating point (V_CE = 2.00 V) ===
+    forward beta is 40..300, reverse beta 1..20 - no overlap
+
+ vbe_cmd        vbe        ic_mA        ib_uA      beta note
+------------------------------------------------------------------------
+   0.500    0.51387      0.02734       14.692       1.9 
+   0.520    0.53377      0.05555       14.803       3.8 
+   0.540    0.55376      0.11848       15.161       7.8 
+   0.560    0.57350      0.25457       16.081      15.8 
+   0.580    0.59326      0.55362       18.281      30.3 
+   0.600    0.61392      1.25034       23.154      54.0 
+   0.620    0.63403      2.76703       33.970      81.5 
+   0.640    0.65393      6.05072       56.581     106.9 
+   0.660    0.67379     13.12468      104.675     125.4 
+   0.680    0.69367     19.82369      680.527      29.1 COLLECTOR IN COMPLIANCE (0.06 V)
+   0.700    0.70667     19.82285     1821.521      10.9 COLLECTOR IN COMPLIANCE (0.03 V)
+
+outputs safe (X sent)
+
+highest beta seen out of compliance: 125.4 at vbe_cmd=0.660 (measured 0.67379), ic=13.125 mA
+commanded to measured V_BE offset: +13.79 mV  (this channel's source + ADC offset)
+consistent with a correctly connected device.
+
+suggested V_BE list for a family (conducting, not clamped):
+  vbe=0.580,0.600,0.620,0.640
