@@ -71,6 +71,13 @@ CASES = [
     ("settle under a conversion",  {"settle_ms": 149},                    "settle_floor"),
     ("settle at one conversion",   {"settle_ms": 150},                    None),
 
+    ("warp even",                  {"vce_warp": 1.0},                     None),
+    ("warp crowds low",            {"vce_warp": 2.0},                     None),
+    ("warp at the ceiling",        {"vce_warp": 4.0},                     None),
+    ("warp past the ceiling",      {"vce_warp": 4.01},                    "v_range"),
+    ("warp below the floor",       {"vce_warp": 0.24},                    "v_range"),
+    ("warp zero collapses axis",   {"vce_warp": 0.0},                     "v_range"),
+
     ("cooldown off",               {"cool_ms": 0},                        None),
     ("cooldown at the ceiling",    {"cool_ms": 10000},                    None),
     ("cooldown past the ceiling",  {"cool_ms": 10001},                    "settle_floor"),

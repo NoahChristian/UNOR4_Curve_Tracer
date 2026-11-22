@@ -592,6 +592,7 @@ function planParams() {
     ilim_b: $('f-ilimb').value.trim(),
     settle_ms: $('f-settle').value.trim(),
     cool_ms: $('f-cool').value.trim(),
+    vce_warp: $('f-warp').value.trim(),
     p_max_w: $('f-pmax').value.trim(),
     slot_base: $('f-slotb').value.trim(),
     slot_coll: $('f-slotc').value.trim(),

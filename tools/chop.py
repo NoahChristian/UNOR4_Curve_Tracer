@@ -35,9 +35,25 @@ def chop(path):
         pts = sorted(curves[c], key=lambda p: p[0])[1:]   # drop saturation
         if len(pts) < 3:
             continue
+        v = [p[0] for p in pts]
         ic = [p[1] for p in pts]
-        dev = [abs(ic[i] - 0.5 * (ic[i - 1] + ic[i + 1]))
-               for i in range(1, len(ic) - 1)]
+
+        # INTERPOLATED AT THE ACTUAL SPACING, not a midpoint average.  The
+        # midpoint form assumes the three points are evenly spaced, which was
+        # true while the V_CE axis was always linear and stopped being true
+        # when vce_warp arrived: with points crowded toward zero, a plain
+        # second difference reads the SPACING as chop and reports a smooth
+        # curve as ragged.  This form reduces to the midpoint when the spacing
+        # is even, so earlier numbers remain comparable.
+        dev = []
+        for i in range(1, len(ic) - 1):
+            span = v[i + 1] - v[i - 1]
+            if span <= 0:
+                continue
+            f = (v[i] - v[i - 1]) / span
+            dev.append(abs(ic[i] - (ic[i - 1] + (ic[i + 1] - ic[i - 1]) * f)))
+        if not dev:
+            continue
         mean_ic = sum(ic) / len(ic)
         out.append((c, pts[0][2], mean_ic, sum(dev) / len(dev)))
     return out

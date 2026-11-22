@@ -43,6 +43,8 @@
 
 #define GATE_SETTLE_MIN_MS   150UL   // below one conversion no window is clean
 #define GATE_COOL_MAX_MS   10000UL   // paid per point, so a careless value is a very long run
+#define GATE_WARP_MIN         0.25f   // crowds toward vce_max
+#define GATE_WARP_MAX         4.00f   // crowds toward vce_min, where the knee is
 #define GATE_POINTS_MAX      4096
 
 typedef enum {
@@ -92,6 +94,7 @@ void seqPlanDefaults(CtPlan *p) {
   p->order       = ORD_INTERLEAVED;
   p->settle_ms   = 250UL;
   p->cool_ms     = 0UL;        // off unless asked for; it costs run time
+  p->vce_warp    = 1.0f;       // even spacing; 1.0 is exactly the old behavior
   p->p_max_w     = 0.300f;
 }
 
@@ -211,6 +214,21 @@ uint8_t seqGate(const CtPlan *p) {
     return G_POWER;
   }
 
+  // Bounded both ways, and NaN refused explicitly.  A warp of 0 makes every
+  // point land on vce_max, and a very large one collapses them all onto
+  // vce_min - both are degenerate axes that would run to completion and
+  // produce a plausible-looking file full of repeated setpoints.  The range
+  // covers useful crowding in either direction without reaching either
+  // collapse.
+  if (isnan(p->vce_warp) ||
+      p->vce_warp < GATE_WARP_MIN || p->vce_warp > GATE_WARP_MAX) {
+    snprintf(gWhy, sizeof(gWhy),
+             "vce_warp=%.3f outside %.2f..%.2f; 1.0 is even spacing",
+             (double)p->vce_warp, (double)GATE_WARP_MIN,
+             (double)GATE_WARP_MAX);
+    return G_V_RANGE;
+  }
+
   // Bounded, not refused for being zero: zero is off and is the default.  The
   // ceiling exists because cool_ms is paid on EVERY point, so a careless
   // 60000 on a 1024-point plan is a 17-hour run that looks like a typo only
@@ -270,8 +288,28 @@ static float vceAt(const CtPlan *p, uint16_t visit, uint32_t *idxOut) {
       ctVisitIndex((CtOrderPolicy)p->order, p->n_vce, visit, 0);
   if (idxOut) *idxOut = idx;
   if (p->n_vce < 2) return p->vce_min;
-  return p->vce_min +
-         (p->vce_max - p->vce_min) * (float)idx / (float)(p->n_vce - 1);
+
+  // Fractional position along the axis, then warped by an exponent.
+  //
+  //     v = vce_min + (vce_max - vce_min) * t^warp,   t = idx / (n - 1)
+  //
+  // warp > 1 crowds points toward vce_min, which is where a transistor keeps
+  // everything interesting: V_CE(sat) sits near 0.1 to 0.2 V while linear
+  // 17-point spacing over 0 to 11 V puts the FIRST STEP at 0.69 V, so the
+  // entire knee falls inside one interval.  At warp = 2 the first steps are
+  // about 43 mV and the last about 1.3 V, which is the right way round.
+  //
+  // AN EXPONENT RATHER THAN LOG SPACING, for two reasons.  Log cannot include
+  // zero, and V_CE = 0 is a point worth having - it is the saturation corner.
+  // And warp = 1 reproduces the previous linear spacing EXACTLY, so it is the
+  // default and no stored run or existing plan changes meaning.
+  //
+  // The endpoints are exact either way: t = 0 gives vce_min and t = 1 gives
+  // vce_max for any warp, so the axis never quietly stops short of what was
+  // asked for.
+  const float t = (float)idx / (float)(p->n_vce - 1);
+  const float w = (p->vce_warp > 0.0f) ? powf(t, p->vce_warp) : t;
+  return p->vce_min + (p->vce_max - p->vce_min) * w;
 }
 
 bool seqStart(const CtPlan *p, uint32_t *runIdOut) {

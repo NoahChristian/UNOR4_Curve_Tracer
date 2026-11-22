@@ -65,6 +65,12 @@ typedef struct {
   float    vce_min, vce_max;
   uint8_t  n_vce;
 
+  // Point spacing along the V_CE axis: v = vce_min + span * t^vce_warp.
+  // 1.0 is even spacing and is the default; above 1 crowds points toward
+  // vce_min, where the knee is.  See vceAt() for why an exponent rather than
+  // log spacing.
+  float    vce_warp;
+
   float    ilim_coll_a;
   float    ilim_base_a;
 
