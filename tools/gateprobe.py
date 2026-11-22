@@ -58,11 +58,17 @@ CASES = [
     ("vce range not rising",       {"vce_min": 2.0, "vce_max": 1.0},      "v_range"),
     ("vbe past the limit",         {"vbe": "12.6"},                       "v_range"),
 
+    # 40 mA, the measured sink-path ceiling less margin.  Was 20 mA, a project
+    # decision rather than a hardware one.
     ("ilim below the floor",       {"ilim_c": 0.0009},                    "compliance_range"),
     ("ilim at the floor",          {"ilim_c": 0.001},                     None),
-    ("ilim at the ceiling",        {"ilim_c": 0.020},                     None),
-    ("ilim past the ceiling",      {"ilim_c": 0.0201},                    "compliance_range"),
-    ("base ilim past ceiling",     {"ilim_b": 0.0201},                    "compliance_range"),
+    ("ilim at the ceiling",        {"ilim_c": 0.040, "vce_max": 8.0,
+                                    "p_max_w": 0.35},                     None),
+    ("ilim past the ceiling",      {"ilim_c": 0.0401},                    "compliance_range"),
+    ("base ilim past ceiling",     {"ilim_b": 0.0401},                    "compliance_range"),
+    # The power gate must still bite at the new ceiling, or raising compliance
+    # would have quietly removed the only DUT protection there is.
+    ("power gate still bites",     {"ilim_c": 0.040, "vce_max": 12.5},    "dut_power"),
 
     ("power budget exceeded",      {"vce_max": 8.0, "ilim_c": 0.02,
                                     "p_max_w": 0.1},                      "dut_power"),

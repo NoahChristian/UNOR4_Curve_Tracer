@@ -15,8 +15,24 @@
 // limit DAC is uncalibrated territory and the limit is not trustworthy; above
 // 40 mA the output stage cannot hold it.  The project ceiling is 20 mA, well
 // inside both.
+// RAISED FROM 20 mA, which was a project decision rather than a hardware one,
+// to the measured silicon limit less margin.
+//
+// The limit DAC's own code range ends at 41.32 mA on the source path and
+// 40.65 mA on the SINK path - different constants, and `S` sets both in one
+// line, so the sink is what binds.  40 mA sits inside it with a little room.
+//
+// What forced the change: a 7-curve BD139 family at V_BE up to 0.720 V had its
+// top two curves pinned at the 20 mA limit with V_CE collapsed below 70 mV,
+// which is a vertical line at the origin rather than an output characteristic.
+// The device wanted about 30 mA at 0.690 V.
+//
+// DUT POWER IS NOT LOOSENED BY THIS.  p_max_w is a separate gate with no
+// default that passes, so a plan reaching 40 mA at 12.5 V must declare the
+// 0.5 W it implies. The compliance gate's job is only to refuse what the
+// hardware cannot do.
 #define GATE_ILIM_MIN_A     0.001f
-#define GATE_ILIM_MAX_A     0.020f
+#define GATE_ILIM_MAX_A     0.040f
 
 // The source range.  WAS +-11 V, WHICH WAS A GUESS; this is the measured
 // figure.  See docs/envelope-2026-11-21.md.
