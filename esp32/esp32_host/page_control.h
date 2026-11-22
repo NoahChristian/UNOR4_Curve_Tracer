@@ -15,7 +15,7 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "99e78f3e"
+#define PAGE_CONTROL_BUILD "592016c8"
 #define PAGE_CONTROL_BYTES 14910
 #define PAGE_CONTROL_DYNAMIC 1
 
@@ -45,7 +45,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CurveTracer</title>
-<link rel="stylesheet" href="/a/style.36f060.css">
+<link rel="stylesheet" href="/a/style.952985.css">
 </head>
 <body>
 

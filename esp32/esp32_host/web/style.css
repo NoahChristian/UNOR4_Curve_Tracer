@@ -172,13 +172,30 @@ fieldset.fs:not([hidden]) ~ fieldset.fs:not([hidden]) {
   padding-top: 10px;
 }
 
+/* A FIELD LABEL IS BLOCK, NOT A COLUMN FLEXBOX, and the difference is
+ * subscripts.  A flex container makes a separate item out of every child -
+ * including each run of bare text - so "V<sub>CE</sub> min (V)" became three
+ * stacked rows reading "V", "CE", "min (V)".  Sixteen labels here carry a
+ * subscript, because the quantities this instrument measures are spelled
+ * V_CE, I_C and P_max and spelling them any other way in the UI would stop
+ * them matching the CSV columns and the docs.
+ *
+ * Block display lets the caption flow as ordinary inline text, subscript and
+ * all, and the control below it is promoted to its own line explicitly. */
 label {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  display: block;
   font-size: 12px;
   color: var(--ink-dim);
 }
+label > input,
+label > select,
+label > .hint,
+label > small,
+label > .tokrow {
+  display: block;
+  margin-top: 3px;
+}
+label > input, label > select { width: 100%; }
 
 input, select {
   background: var(--panel-2);
@@ -203,13 +220,17 @@ input:focus, select:focus { outline: 1px solid var(--accent); }
   margin-top: 2px;
 }
 
-/* A label INSIDE a label, so it must undo the column direction it inherits. */
+/* A label INSIDE a label.  The outer one is block now, so this has to assert
+   flex rather than merely redirect it. */
 .tokrow label.inline {
+  display: flex;
   flex-direction: row;
   align-items: center;
   gap: 4px;
   margin: 0;
 }
+/* ...and its checkbox must not take the full-width treatment above. */
+.tokrow label.inline > input { display: inline-block; width: auto; margin: 0; }
 .tokrow input[type="checkbox"] { padding: 0; margin: 0; }
 
 /* A button that reads as a link: this one is a small, reversible escape
