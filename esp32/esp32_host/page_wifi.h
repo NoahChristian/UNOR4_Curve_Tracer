@@ -5,30 +5,37 @@ SPDX-License-Identifier: MIT
 Source:     web/wifi.html
 Regenerate: python tools/mkhtml.py
 
-STORED GZIPPED: 6083 B -> 2639 B.  No template directives,
-so nothing has to read this at serve time and it can go
-out as bytes.
+This page contains no template tags, so it is byte-identical on
+every request and can take the send_P + 304 fast path. The ETag
+below is a content hash: it changes when the page changes, which is
+the whole point of generating it rather than bumping it by hand.
 
-The <!--#vp name-->sample<!--#/--> forms in the source are
-collapsed to <!--#v name--> here.  The sample is what lets
-the source file open in a browser and preview with
-real-looking values; the board has the real ones.
+Serve it with htmlTplServeStatic(server, PAGE_WIFI_DESC).
+
+STORED GZIPPED: 6083 B -> 2639 B, 57% smaller. Only
+the compressed copy is here, because keeping both would cost
+more flash than compressing saves - so a client that does not
+send Accept-Encoding: gzip is answered 406 rather than handed a
+body it cannot read. Every browser sends that header, so see
+htmlTplGzipChoice() for what an ABSENT one means instead.
+
+Design-time preview bodies have been stripped; the .html source is the
+thing to edit, and its text previews in a browser as it stands.
  **************************************************************************/
 #pragma once
 
 #include <HtmlTplPort.h>
 #include <HtmlTplAsset.h>
 
-#define PAGE_WIFI_BUILD "27292d80"
+#define PAGE_WIFI_BUILD "3501308f"
 #define PAGE_WIFI_BYTES 2639
 #define PAGE_WIFI_RAW_BYTES 6083
 #define PAGE_WIFI_ETAG "27292d"
 #define PAGE_WIFI_TYPE "text/html; charset=utf-8"
 #define PAGE_WIFI_GZIP 1
-#define PAGE_WIFI_DYNAMIC 0
 
 static const uint8_t PAGE_WIFI[] PROGMEM = {
-    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x0a, 0xa5, 0x58, 0xeb, 0x72, 0x1b, 0xb7,
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xa5, 0x58, 0xeb, 0x72, 0x1b, 0xb7,
     0x15, 0xfe, 0xcf, 0xa7, 0x38, 0x66, 0x52, 0x2f, 0x35, 0xe1, 0x45, 0xd4, 0xad, 0x0e, 0x29, 0x2a,
     0x71, 0x1c, 0x37, 0xd5, 0x4c, 0x62, 0x6b, 0x22, 0x79, 0x3a, 0xfd, 0x95, 0x01, 0x77, 0xb1, 0x5a,
     0x44, 0xcb, 0xc5, 0x0e, 0x80, 0x25, 0xc5, 0x26, 0x9e, 0xe9, 0xd3, 0xf4, 0xc1, 0xfa, 0x24, 0xfd,

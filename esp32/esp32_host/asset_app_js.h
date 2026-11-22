@@ -6,18 +6,16 @@ Source:     web/app.js
 Regenerate: python tools/mkhtml.py
 
 Serve this with htmlTplServeAsset(server, ASSET_APP_JS_DESC) and
-register the route as ASSET_APP_JS_DESC.url, so the path, the
-ETag and the href the page carries all come from the one
-hash below.  The URL changes when the bytes change, so a
-browser holding an old copy never asks about it again - it
-is looking at a URL nothing references.  That is what
-retires bumping a cache tag by hand.
+register the route as ASSET_APP_JS_DESC.url, so the path, the ETag
+and the href the page carries all come from the one hash below. The
+URL changes when the bytes change, so a browser holding an old copy
+never asks about it again - it is looking at a URL nothing references.
+That is what retires bumping a cache tag by hand.
 
-STORED GZIPPED: 37580 B -> 13160 B, 65% smaller.  Only the
-compressed copy is here, because keeping both would cost
-more flash than compressing saves.  The adapter answers
-406 to a client that does not send Accept-Encoding: gzip
-rather than mislabel it.
+STORED GZIPPED: 37580 B -> 13160 B, 65% smaller. Only
+the compressed copy is here, because keeping both would cost more
+flash than compressing saves. The adapter answers 406 to a client
+that does not send Accept-Encoding: gzip rather than mislabel it.
  **************************************************************************/
 #pragma once
 
@@ -31,7 +29,7 @@ rather than mislabel it.
 #define ASSET_APP_JS_GZIP      1
 
 static const uint8_t ASSET_APP_JS[] PROGMEM = {
-    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x0a, 0xbd, 0x7d, 0x6b, 0x77, 0xdb, 0xd6,
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xbd, 0x7d, 0x6b, 0x77, 0xdb, 0xd6,
     0xd1, 0xee, 0x77, 0xfd, 0x8a, 0x9d, 0x1e, 0xbf, 0x25, 0x99, 0x90, 0x94, 0x64, 0x27, 0x69, 0x2a,
     0xd5, 0xe9, 0x92, 0x65, 0x39, 0xd2, 0xa9, 0x23, 0x7b, 0x49, 0xb2, 0x1d, 0xd7, 0xcb, 0x4b, 0x06,
     0x49, 0x48, 0x44, 0x45, 0x12, 0x2c, 0x00, 0x4a, 0x62, 0x5c, 0xfd, 0xf7, 0xf3, 0x3c, 0x33, 0xb3,
@@ -856,6 +854,8 @@ static const uint8_t ASSET_APP_JS[] PROGMEM = {
     0x77, 0x0f, 0xb4, 0xe6, 0xcc, 0x92, 0x00, 0x00,
 };
 
+static_assert(sizeof(ASSET_APP_JS) == ASSET_APP_JS_BYTES,
+              "ASSET_APP_JS length disagrees with its generated size; regenerate");
 static_assert(sizeof(ASSET_APP_JS) <= 32768,
               "ASSET_APP_JS outgrew its budget of 32768 bytes");
 

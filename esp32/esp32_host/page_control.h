@@ -5,22 +5,17 @@ SPDX-License-Identifier: MIT
 Source:     web/control.html
 Regenerate: python tools/mkhtml.py
 
-STORED AS TEXT, NOT GZIPPED, because this page carries
-template directives and the engine substitutes into
-them at serve time.  A compressed body would have to be
-inflated first, which costs more RAM than the flash it
-saves.
+This page contains template tags, so its body differs per request
+and it carries NO ETag. Serve it with Cache-Control: no-store.
 
-The <!--#vp name-->sample<!--#/--> forms in the source are
-collapsed to <!--#v name--> here.  The sample is what lets
-the source file open in a browser and preview with
-real-looking values; the board has the real ones.
+Design-time preview bodies have been stripped; the .html source is the
+thing to edit, and its text previews in a browser as it stands.
  **************************************************************************/
 #pragma once
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "ccab46d3"
+#define PAGE_CONTROL_BUILD "755a91c2"
 #define PAGE_CONTROL_BYTES 10056
 #define PAGE_CONTROL_DYNAMIC 1
 

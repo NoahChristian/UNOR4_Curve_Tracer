@@ -124,6 +124,31 @@ When a `-D` flag is eventually needed, put every one of them in a **single**
 `compiler.cpp.extra_flags` string: a second `--build-property` with the same key
 silently replaces the first.
 
+### The web asset generator does not live in this repository
+
+`esp32/esp32_host/web/*` is compiled to the `page_*.h` and `asset_*.h` headers
+by `mkhtml.py`, which ships with the **HtmlTpl library** this firmware already
+depends on for `<HtmlTplPort.h>`. `tools/flashhost.py` resolves its path from
+`arduino-cli config get directories.user` and runs it before every compile,
+because arduino-cli has no pre-build hook. To run it by hand, from
+`esp32/esp32_host`:
+
+```
+python <libraries>/<htmltpl>/tools/mkhtml.py --src web --out . \
+    --registry ct_vars.h [--check]
+```
+
+**Each generated header's banner reads `Regenerate: python tools/mkhtml.py`,
+and that path is the library's, not this repository's.** Read as a path into
+this tree it is an invitation to go write the tool — which is a 76 kB program,
+so what gets written instead is a plausible 400-line imitation of it. That
+happened here, and the imitation's output differed from the real tool's in
+exactly one byte per compressed stream: Python's `zlib` stamps the gzip OS
+field `0x0a` (NTFS) where the real tool writes `0xff` (unknown). The ETag could
+not catch it, because the ETag hashes the **source**, not the compressed bytes;
+`--check` catches it, which is the reason to run `--check` rather than to
+compare sizes and conclude.
+
 ## Self-test, no hardware
 
 `ra4m1/ra4m1_selftest` exercises the pure logic of `shared/` on the real chip
