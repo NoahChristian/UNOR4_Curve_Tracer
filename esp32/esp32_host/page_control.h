@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "021e28e2"
-#define PAGE_CONTROL_BYTES 5932
+#define PAGE_CONTROL_BUILD "28649053"
+#define PAGE_CONTROL_BYTES 6100
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -45,7 +45,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CurveTracer</title>
-<link rel="stylesheet" href="/a/style.16bf50.css">
+<link rel="stylesheet" href="/a/style.bf3792.css">
 </head>
 <body>
 
@@ -84,6 +84,9 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
       <label><input type="checkbox" id="opt-points"> points</label>
       <label><input type="checkbox" id="opt-clamped" checked> show clamped</label>
       <label><input type="checkbox" id="opt-autoscale" checked> autoscale</label>
+      <button id="btn-unzoom" type="button" class="link" disabled>Reset
+        zoom</button>
+      <span class="hint">drag a box to zoom, double-click to reset</span>
       <select id="sel-run"><option value="">(live)</option></select>
       <button id="btn-csv">CSV</button>
     </div>
@@ -170,7 +173,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.dd931a.js"></script>
+<script src="/a/app.bb80ef.js"></script>
 </body>
 </html>
 )HTMLTPL";

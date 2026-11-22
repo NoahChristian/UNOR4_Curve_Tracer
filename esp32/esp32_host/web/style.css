@@ -189,6 +189,11 @@ button.link {
   cursor: pointer;
 }
 button.link:hover { color: var(--ink); }
+button.link:disabled {
+  color: var(--ink-dim);
+  text-decoration: none;
+  cursor: default;
+}
 
 .hint { font-size: 11px; color: var(--ink-dim); }
 .hint-bad { color: var(--bad); }

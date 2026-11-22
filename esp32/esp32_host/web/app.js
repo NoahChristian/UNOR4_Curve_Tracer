@@ -28,6 +28,16 @@ const state = {
   timer: null,
   following: true,   // follow the live run, rather than a chosen stored one
   hover: null,
+
+  // Zoom, as an AXIS RANGE OVERRIDE rather than an SVG transform.
+  //
+  // Transforming the SVG would scale its text and line widths with it, so
+  // labels end up the wrong size and the graticule the wrong weight - the same
+  // reason the resize handler re-lays out instead of stretching.  Overriding
+  // the range instead reuses niceTicks(), so a zoomed axis gets tick values a
+  // person would have chosen rather than the previous ones subdivided.
+  zoom: null,        // {xlo, xhi, ylo, yhi} in display units (V and mA)
+  drag: null,        // {x0, y0, x1, y1} in screen units, while dragging
 };
 
 /* ------------------------------------------------------------- plumbing --- */
@@ -224,7 +234,10 @@ function draw() {
 
   // Axis ranges.  Y is in mA for display; the data is amps throughout.
   let xlo = 0, xhi = 1, ylo = 0, yhi = 1;
-  if ($('opt-autoscale').checked) {
+  const zoomed = !!state.zoom;
+  if (zoomed) {
+    ({ xlo, xhi, ylo, yhi } = state.zoom);
+  } else if ($('opt-autoscale').checked) {
     xlo = Math.min(...shown.map((p) => p.vce));
     xhi = Math.max(...shown.map((p) => p.vce));
     ylo = Math.min(...shown.map((p) => p.ic * 1e3));
@@ -238,13 +251,22 @@ function draw() {
   // Include zero on both axes when the data straddles it or comes near it.
   // A current axis that does not show zero hides the sign of a small current,
   // and the sign is the whole content of an off-state measurement.
-  if (ylo > 0 && ylo < yhi * 0.35) ylo = 0;
-  if (yhi < 0) yhi = 0;
-  if (xlo > 0 && xlo < xhi * 0.35) xlo = 0;
+  //
+  // SKIPPED WHEN ZOOMED, along with the padding: both rules exist to keep an
+  // automatically chosen axis honest, and someone who has just drawn a box
+  // around a region has chosen the axis themselves.  Snapping back to include
+  // zero would undo the zoom they asked for.
+  if (!zoomed) {
+    if (ylo > 0 && ylo < yhi * 0.35) ylo = 0;
+    if (yhi < 0) yhi = 0;
+    if (xlo > 0 && xlo < xhi * 0.35) xlo = 0;
+  }
   if (yhi - ylo < 1e-9) { yhi = ylo + 1e-9; }
   if (xhi - xlo < 1e-9) { xhi = xlo + 1e-9; }
-  const padY = (yhi - ylo) * 0.06;
-  ylo -= padY; yhi += padY;
+  if (!zoomed) {
+    const padY = (yhi - ylo) * 0.06;
+    ylo -= padY; yhi += padY;
+  }
 
   const X = (v) => m.l + ((v - xlo) / (xhi - xlo)) * pw;
   const Y = (v) => m.t + ph - ((v - ylo) / (yhi - ylo)) * ph;
@@ -398,11 +420,69 @@ function draw() {
   // Hit area for the readout, last so it is on top of everything.
   const hit = el('rect', {
     x: m.l, y: m.t, width: pw, height: ph, fill: 'transparent',
+    // Says the plot is draggable without a label having to.
+    style: 'cursor: crosshair',
   });
+  // Screen to data, the inverse of X() and Y().  Needed because a zoom is
+  // specified by two corners the person picked on screen.
+  const invX = (sx) => xlo + ((sx - m.l) / pw) * (xhi - xlo);
+  const invY = (sy) => ylo + ((m.t + ph - sy) / ph) * (yhi - ylo);
+  const toSvg = (ev) => {
+    const r = svg.getBoundingClientRect();
+    return [((ev.clientX - r.left) / r.width) * W,
+            ((ev.clientY - r.top) / r.height) * H];
+  };
+
+  // The selection rectangle lives in the SVG from the start, hidden, and is
+  // moved by setting its attributes.
+  //
+  // IT IS NOT REDRAWN THROUGH draw(), and that is a fix rather than an
+  // optimization.  Calling draw() on every mousemove REPLACES the whole SVG,
+  // so the next mousemove arrives at a DETACHED element whose
+  // getBoundingClientRect() is 0x0 - and the conversion divides by r.width,
+  // turning both drag corners into Infinity.  The zoom then computed an
+  // infinite range and the chart came back blank with a -Infinity tick label.
+  // Touching only this one rect keeps the SVG, and the geometry, alive for
+  // the whole gesture.
+  const sel = el('rect', {
+    x: 0, y: 0, width: 0, height: 0, visibility: 'hidden',
+    fill: cssVar('--accent'), 'fill-opacity': 0.12,
+    stroke: cssVar('--accent'), 'stroke-width': 1, 'stroke-dasharray': '3 2',
+    'pointer-events': 'none',
+  });
+
+  const showSel = () => {
+    const d = state.drag;
+    if (!d) { sel.setAttribute('visibility', 'hidden'); return; }
+    sel.setAttribute('x', Math.min(d.x0, d.x1));
+    sel.setAttribute('y', Math.min(d.y0, d.y1));
+    sel.setAttribute('width', Math.abs(d.x1 - d.x0));
+    sel.setAttribute('height', Math.abs(d.y1 - d.y0));
+    sel.setAttribute('visibility', 'visible');
+  };
+
+  hit.addEventListener('mousedown', (ev) => {
+    const [sx, sy] = toSvg(ev);
+    if (!isFinite(sx) || !isFinite(sy)) return;
+    state.drag = { x0: sx, y0: sy, x1: sx, y1: sy };
+    showSel();
+    ev.preventDefault();          // or the browser starts a text selection
+  });
+
+  // mouseup on the WINDOW, not on the hit rect: a drag that ends outside the
+  // plot area would otherwise never finish, leaving the selection rectangle
+  // stuck on screen and the next click interpreted as the end of the old drag.
   hit.addEventListener('mousemove', (ev) => {
     const r = svg.getBoundingClientRect();
+    if (!r.width || !r.height) return;    // detached; nothing meaningful to do
     const sx = ((ev.clientX - r.left) / r.width) * W;
     const sy = ((ev.clientY - r.top) / r.height) * H;
+    if (state.drag) {
+      state.drag.x1 = sx;
+      state.drag.y1 = sy;
+      showSel();                  // move the box; do NOT rebuild the SVG
+      return;                     // no crosshair while framing a zoom
+    }
     let best = null, bestD = Infinity;
     for (const p of shown) {
       const dx = X(p.vce) - sx, dy = Y(p.ic * 1e3) - sy;
@@ -414,11 +494,27 @@ function draw() {
     draw();
   });
   hit.addEventListener('mouseleave', () => {
+    if (state.drag) return;       // keep framing; the window handler finishes it
     state.hover = null;
     showReadout(null);
     draw();
   });
+
+  // Double-click anywhere on the plot resets, so there is always a way out
+  // that needs no aiming.
+  hit.addEventListener('dblclick', () => {
+    state.zoom = null;
+    state.drag = null;
+    $('btn-unzoom').disabled = true;
+    draw();
+  });
   svg.appendChild(hit);
+  svg.appendChild(sel);           // over the traces and the hit area
+
+  // Remember the inverses for the window-level mouseup, which cannot close
+  // over the SVG that was current when the drag began.
+  state.invX = invX;
+  state.invY = invY;
 
   host.appendChild(svg);
 
@@ -683,6 +779,40 @@ function wire() {
   window.addEventListener('resize', () => {
     clearTimeout(rt);
     rt = setTimeout(draw, 120);
+  });
+
+  // Finish a zoom drag HERE rather than on the plot, so a drag released off
+  // the chart still completes.  Released on the chart it would work either
+  // way; released outside, a handler on the rect never fires and the
+  // selection would stay on screen with the next click ending the old drag.
+  window.addEventListener('mouseup', () => {
+    const d = state.drag;
+    if (!d) return;
+    state.drag = null;
+    const w = Math.abs(d.x1 - d.x0), h = Math.abs(d.y1 - d.y0);
+    // A CLICK IS NOT A ZOOM.  Under about 6 px in either direction this was
+    // a click or a twitch, and zooming to a near-empty box would strand the
+    // view somewhere with no data and no obvious way back.
+    if (w < 6 || h < 6) { draw(); return; }
+    // A non-finite corner means the geometry was unreadable mid-gesture;
+    // zooming to it would blank the chart with no obvious way back.
+    if (![d.x0, d.x1, d.y0, d.y1].every(isFinite)) { draw(); return; }
+    const xa = state.invX(Math.min(d.x0, d.x1));
+    const xb = state.invX(Math.max(d.x0, d.x1));
+    // Screen y runs downward, so the lower edge of the box is the HIGHER
+    // value: invY of the larger y gives ylo.
+    const ya = state.invY(Math.max(d.y0, d.y1));
+    const yb = state.invY(Math.min(d.y0, d.y1));
+    state.zoom = { xlo: xa, xhi: xb, ylo: ya, yhi: yb };
+    $('btn-unzoom').disabled = false;
+    draw();
+  });
+
+  $('btn-unzoom').addEventListener('click', () => {
+    state.zoom = null;
+    state.drag = null;
+    $('btn-unzoom').disabled = true;
+    draw();
   });
 }
 
