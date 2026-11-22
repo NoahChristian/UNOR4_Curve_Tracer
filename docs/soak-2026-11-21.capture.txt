@@ -1,0 +1,11 @@
+capture - five consecutive 68-point knee families after the stack fix, build 20261121f
+
+run 1   id=11  done=68  verdict=clean    reset=software  stack_min=11928  
+run 2   id=12  done=68  verdict=clean    reset=software  stack_min=11928  
+run 3   id=13  done=68  verdict=clean    reset=software  stack_min=11896  
+run 4   id=14  done=68  verdict=clean    reset=software  stack_min=11564  
+run 5   id=15  done=68  verdict=clean    reset=software  stack_min=11548  
+
+5 run(s), 0 reboot(s)
+
+[exited with code 0]
