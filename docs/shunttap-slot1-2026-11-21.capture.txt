@@ -1,0 +1,45 @@
+load 1000.0 ohm, up to 12.0 V -> 12.00 mA, 0.144 W in the resistor
+
+   cmd_V     v_meas   i_meas_mA       R_app   slave_err   flags
+----------------------------------------------------------------
+   1.000    1.01460    1.024124     990.704    6.38e-11      16
+   2.000    2.01556    2.019161     998.219   -1.96e-11      16
+   3.000    3.01797    3.015463    1000.831   -1.95e-11      16
+   4.000    4.01856    4.010071    1002.116    2.54e-10      16
+   5.000    5.01984    5.005296    1002.906    4.05e-12      16
+   6.000    6.02109    6.000379    1003.451   -8.75e-11      16
+   7.000    7.02347    6.996754    1003.818    2.95e-11      16
+   8.000    8.02440    7.991654    1004.098   -2.89e-11      16
+   9.000    9.02518    8.986525    1004.302   -5.92e-11      16
+  10.000   10.02688    9.982126    1004.483    7.36e-11      16
+  11.000   11.02765   10.976997    1004.614    2.62e-10      16
+  12.000   12.02930   11.972481    1004.746    3.21e-10      16
+
+outputs safe (X sent)
+
+Fit of v_meas against i_meas - the SLOPE is the apparent resistance,
+and the intercept absorbs any static current offset.
+
+  assumed rout     R_app ohm     R_app - R intercept_mV       rms_uV
+----------------------------------------------------------------------
+      0.000000       981.731       -18.269      64.2689         61.0
+      0.005567       998.259        -1.741       9.9003         62.0  <- off-state fit
+      0.008131      1006.060         6.060     -15.7612         62.5  <- typical, in use
+      0.010000      1011.824        11.824     -34.7205         62.9
+      0.015000      1027.573        27.573     -86.5264         63.9
+
+A tap on the amplifier side of the shunt would add about +10 ohm.
+Read the column R_app - R, but read it with the confound in mind:
+the spread DOWN this table is the uncertainty rout alone injects.
+
+=== confound broken by the independently measured v offset ===
+  channel v offset, open circuit : +13.188 mV
+  rout that reproduces it        : 0.005236
+  resulting apparent resistance  : 997.260 ohm
+  r_series implied               : -2.740 ohm
+  fit residual / slope precision : 62.0 uV / 0.0052 ohm
+
+  a pre-shunt tap predicts       : +10.0 ohm
+  systematic terms of this size:
+    this channel's v gain error  : +1.00 ohm per 0.1% of gain
+    an unknown i scale error     : -1.00 ohm per 0.1%

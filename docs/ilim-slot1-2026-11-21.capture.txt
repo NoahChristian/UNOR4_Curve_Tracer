@@ -1,0 +1,26 @@
+load 1000.0 ohm forced at 12.0 V -> the load wants 12.00 mA
+limits above about 12.00 mA cannot be tested with this load
+
+   set_mA    meas_mA      err_uA      v_meas     sag_V in compliance
+----------------------------------------------------------------------
+    1.000     0.8325      -167.5     0.82162    11.178 yes
+    2.000     1.8006      -199.4     1.79577    10.204 yes
+    3.000     2.7695      -230.5     2.77051     9.229 yes
+    4.000     3.7382      -261.8     3.74510     8.255 yes
+    5.000     4.7077      -292.3     4.72047     7.280 yes
+    6.000     5.6775      -322.5     5.69616     6.304 yes
+    7.000     6.6476      -352.4     6.67226     5.328 yes
+    8.000     7.6181      -381.9     7.64874     4.351 yes
+    9.000     8.5881      -411.9     8.62455     3.375 yes
+   10.000     9.5583      -441.7     9.60063     2.399 yes
+   11.000    10.5281      -471.9    10.57638     1.424 yes
+
+outputs safe (X sent)
+
+Fit of measured against commanded limit, 11 point(s) in compliance:
+  scale error : -3.032 %
+  offset      : -139.29 uA
+  residual    : 1.06 uA rms
+
+  tested range: 1.00 .. 11.00 mA
+  UNTESTED    : above 11.00 mA, to the 20 mA project ceiling
