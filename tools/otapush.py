@@ -146,14 +146,33 @@ def main():
         return 2
     blob = open(path, "rb").read()
 
-    before = get(args.host, "/api/status")
-    if before["sweep"]["running"]:
+    # THE PRECHECK MUST NOT BLOCK THE PUSH WHEN IT FAILS.
+    #
+    # The one time firmware most needs replacing is when the running image is
+    # misbehaving - and a broken image is exactly the kind that cannot answer
+    # /api/status.  This tool once refused to push for that reason, on a board
+    # whose only fault was that one endpoint, which is the tool taking the
+    # patient's word for whether it needs treatment.
+    #
+    # So an unreadable status is a WARNING and the push proceeds; only a status
+    # that answers AND reports a running sweep is a refusal, because then the
+    # board itself will refuse and it is right to.
+    before = None
+    try:
+        before = get(args.host, "/api/status")
+    except Exception as exc:
+        print("  warning: /api/status did not answer (%s); pushing anyway, "
+              "since a board that cannot answer is one that may need this"
+              % type(exc).__name__)
+
+    if before and before["sweep"]["running"]:
         print("otapush: a sweep is running (run %d). The board will refuse, "
               "and it is right to. Abort it first."
               % before["sweep"]["run_id"], file=sys.stderr)
         return 3
     print("pushing %s (%d bytes) to %s" % (args.bin, len(blob), args.host))
-    print("  currently on slot %s" % before["ota"]["running"])
+    if before:
+        print("  currently on slot %s" % before["ota"]["running"])
 
     body = multipart("firmware", path, blob)
     url = "http://%s/api/ota?%s" % (args.host,

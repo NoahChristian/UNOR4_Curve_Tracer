@@ -96,6 +96,10 @@ CASES = [
     ("cooldown off",               {"cool_ms": 0},                        None),
     ("cooldown at the ceiling",    {"cool_ms": 10000},                    None),
     ("cooldown past the ceiling",  {"cool_ms": 10001},                    "settle_floor"),
+    ("cool per watt off",          {"cool_per_w_ms": 0},                  None),
+    ("cool per watt in range",     {"cool_per_w_ms": 20000},              None),
+    ("cool per watt at ceiling",   {"cool_per_w_ms": 60000},              None),
+    ("cool per watt past ceiling", {"cool_per_w_ms": 60001},              "settle_floor"),
 
     # Documents behavior rather than asserting a refusal: the list is capped by
     # truncation on the way in, so this PASSES with eight curves.  If that ever

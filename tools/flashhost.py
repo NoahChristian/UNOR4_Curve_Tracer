@@ -186,7 +186,13 @@ def main():
     # ---- 4. compile -------------------------------------------------------
     cmd = ["arduino-cli", "compile", "--fqbn", fqbn, "--library", "shared",
            "--build-property",
-           'compiler.cpp.extra_flags=-DCT_BUILD_ID="%s"' % args.build_id,
+           # -Wformat=2 is not decoration.  A sed once added an argument to an
+           # snprintf without adding its conversion, so %%s consumed an
+           # unsigned long and dereferenced it as a pointer; it compiled in
+           # silence and killed one HTTP endpoint on the board.  Verified to
+           # catch that exact case before being added here.
+           'compiler.cpp.extra_flags=-DCT_BUILD_ID="%s" -Wformat=2 '
+           '-Wno-format-nonliteral' % args.build_id,
            "--output-dir", BUILD_DIR, SKETCH]
     if args.dry_run:
         print("  (dry run) " + " ".join(cmd))
