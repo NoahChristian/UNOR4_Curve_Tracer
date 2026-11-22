@@ -48,6 +48,8 @@ THREE THINGS THIS FILE REFUSES TO DO, each learned the hard way on this bench:
     cycle is in progress".  A NACK means BUSY.
  **************************************************************************/
 
+#include <WDT.h>
+
 #include <smucal.h>
 #include <smuio.h>
 
@@ -97,7 +99,8 @@ static bool     gUsbOver = false;
 
 static uint32_t gLastHostMs = 0;
 static bool     gEverHeard  = false;
-static bool     gSafeByWd   = false;
+static bool     gSafeByLease   = false;
+static uint32_t gLoopMaxUs     = 0;
 
 static uint32_t gGroupSeq = 0;
 static uint32_t gLastPing = 0;
@@ -123,7 +126,33 @@ typedef struct {
 } SlotState;
 static SlotState gSt[8];
 
-// THE LEASE, AND WHY PETTING A WATCHDOG IS THE WRONG PRIMITIVE.
+// A LEASE IS NOT A WATCHDOG, AND THIS FILE USED TO CALL IT ONE.
+//
+// They answer different questions and fail differently, so the names are worth
+// keeping straight:
+//
+//   WATCHDOG - the supervisor fixes a timeout; the supervised party must keep
+//     proving it is alive; SILENCE MEANS FAILURE.  It protects against a
+//     process dying or hanging, and it fails closed on any hiccup, including
+//     a healthy process that is merely busy.  Liveness flows upward.
+//
+//   LEASE - the HOLDER states a duration; the grantor enforces expiry;
+//     SILENCE IS NORMAL until the term ends.  It protects against a resource
+//     being held indefinitely, and it fails closed only at a deadline the
+//     holder chose.  Intent flows downward.
+//
+// What follows is a lease.  The earlier design was a watchdog and was wrong
+// for this job twice over: it obliged a silent ten-minute soak - the correct
+// use - to emit traffic it did not need, and a process stuck in a loop fed it
+// just as well as a working one.
+//
+// WHAT A LEASE CANNOT DO, and what a real watchdog would still be for: if
+// THIS loop stops running, nothing here expires anything.  The lease is
+// enforced by the same code that would have failed.  The RA4M1 has a hardware
+// watchdog peripheral that would catch exactly that, and it is NOT yet used -
+// the one place in this design where the name would be earned.
+//
+// THE LEASE ITSELF, AND WHY PETTING IS THE WRONG PRIMITIVE.
 //
 // The previous design inferred "somebody is watching" from "this stream said
 // something recently", which obliged every tool to emit traffic it did not
@@ -230,7 +259,7 @@ static void emitPing(void) {
   // distinct from the first on purpose - a slave that went safe on its own and
   // one that was never asked for anything look identical otherwise, and the
   // host needs to know which it is looking at.
-  gOut->print(gSafeByWd ? 2 : (gSt[0].en || gSt[1].en ? 1 : 0));
+  gOut->print(gSafeByLease ? 2 : (gSt[0].en || gSt[1].en ? 1 : 0));
   gOut->print(' ');
   gOut->println(gSlotMask);
 }
@@ -673,7 +702,7 @@ static void handleLine(char *s) {
     if (!tokFloat(&cur, &hi))   { note("S: bad isrc");  return; }
     if (!tokFloat(&cur, &lo))   { note("S: bad isnk");  return; }
     if (slot < 0 || slot > 7)   { note("S: slot range"); return; }
-    gSafeByWd = false;
+    gSafeByLease = false;
     doSetpoint((uint8_t)slot, v, hi, lo);
     return;
   }
@@ -693,10 +722,34 @@ static void handleLine(char *s) {
       note("E refused: hold_ms outside 0..3600000");
       return;
     }
-    gSafeByWd = false;
+    gSafeByLease = false;
     doEnable((uint8_t)slot, on != 0,
              gotHold ? (uint32_t)hold : IO_LEASE_DEFAULT_MS);
     return;
+  }
+
+  // WDTEST 48879 - hang this loop on purpose, to watch the watchdog reset it.
+  //
+  // KEPT PERMANENTLY, not removed after one use.  A watchdog that has never
+  // been seen to fire has not been tested, and the only way to see this one
+  // fire is to stop the loop - which nothing else in the protocol can do.
+  // Without this verb the control would be unfalsifiable forever after.
+  //
+  // The magic number is there so it cannot be reached by a typo or a garbled
+  // line.  Beyond that it needs no guard, and this is the pleasing part: the
+  // verb is only dangerous if the watchdog is broken, and if the watchdog is
+  // broken that is exactly what everyone needs to find out.  Working, it
+  // costs one reset and lands in smuSafeAll().
+  if (!strcmp(verb, "WDTEST")) {
+    long magic = 0;
+    if (!tokLong(&cur, &magic) || magic != 48879L) {
+      note("WDTEST: wrong magic; refusing to hang deliberately");
+      return;
+    }
+    Serial.println(F("# WDTEST: hanging on purpose; the watchdog should "
+                     "reset this board within its timeout"));
+    Serial.flush();
+    for (;;) { /* no refresh here: that is the point */ }
   }
 
   if (!strcmp(verb, "R")) {
@@ -707,7 +760,7 @@ static void handleLine(char *s) {
   }
 
   if (!strcmp(verb, "X")) {
-    gSafeByWd = false;
+    gSafeByLease = false;
     doSafeAll(nullptr);
     return;
   }
@@ -740,7 +793,9 @@ static void handleLine(char *s) {
       gOut->print(F(" lease_ms="));      gOut->print(gSt[s].lease);
       gOut->print(F(" remaining_ms="));  gOut->println((int32_t)(gSt[s].expires - millis()));
     }
-    gOut->print(F("# safe_by_watchdog=")); gOut->println(gSafeByWd ? 1 : 0);
+    gOut->print(F("# safe_by_lease=")); gOut->println(gSafeByLease ? 1 : 0);
+    gOut->print(F("# loop_max_us=")); gOut->print(gLoopMaxUs);
+    gOut->print(F(" wdt_ms=")); gOut->println(WDT.getTimeout());
     for (uint8_t s = 0; s < 8; s++) {
       if (!(gSlotMask & (1u << s))) continue;
       gOut->print(F("# slot ")); gOut->print(s);
@@ -855,9 +910,56 @@ void setup(void) {
   gOut = &LINK;
   note("ra4m1 slave up");
   emitInventory();
+
+  // THE HARDWARE WATCHDOG, AND THIS ONE HAS EARNED THE NAME.
+  //
+  // The lease above bounds how long an output may be HELD; it cannot help if
+  // this loop stops running, because the lease is enforced by the same code
+  // that failed.  That is not hypothetical here.  On 2026-11-21 a slave
+  // interrupted mid-transfer left SDA held low, and this core's Wire has no
+  // timeout, so one wedged transaction blocked loop() for ever - outputs
+  // frozen wherever they were, link dead, and the board refusing new firmware.
+  // It took a power cycle, by hand.
+  //
+  // A reset now fixes exactly that, because the path back is already here:
+  // the reset vector runs setup(), setup() runs smuBusRecover() to clock a
+  // stuck slave off the bus, and then smuSafeAll() BEFORE discovery.  So the
+  // DUT is unbiased within the timeout instead of within however long it
+  // takes somebody to notice.
+  //
+  // STARTED LAST, deliberately.  Discovery probes eight slots and is the
+  // slowest thing here; arming the counter before it would mean the timeout
+  // had to cover setup as well as the loop, which would make it useless for
+  // the loop.  Nothing is enabled during setup, so a hang there leaves
+  // nothing biased.
+  //
+  // 5 s is provisional and chosen to be unmistakably safe rather than tight:
+  // the longest legitimate pass is a group read - one discard pass, a 160 ms
+  // conversion and a collect pass, measured at 195 ms for four converters -
+  // so 5 s is more than an order of magnitude of headroom.  The figure wants
+  // narrowing once loop_max_us below has been watched across a real sweep,
+  // because this timeout is also how long a DUT stays biased after a hang.
+  if (WDT.begin(5000)) {
+    Serial.println(F("# hardware watchdog armed, 5000 ms"));
+  } else {
+    // SAID OUT LOUD RATHER THAN IGNORED.  A watchdog that silently failed to
+    // start is worse than none: the hazard is unchanged and the belief that
+    // it is covered is new.
+    Serial.println(F("# WARNING: hardware watchdog did NOT start"));
+  }
 }
 
 void loop(void) {
+  // ONCE PER PASS, AT THE TOP, AND NOWHERE ELSE.
+  //
+  // Refreshing anywhere inside the work - in the NAK-poll that waits on a
+  // converter, say - would keep the counter happy through exactly the hang it
+  // exists to catch, and the watchdog would then be decoration that costs a
+  // reset vector.  One refresh per completed pass is the whole contract: the
+  // loop proves it went round, not that it is somewhere inside itself.
+  WDT.refresh();
+  const uint32_t loopT0 = micros();
+
   pumpLink();
 
   const uint32_t now = millis();
@@ -886,7 +988,7 @@ void loop(void) {
   // silence means.  An output is on because somebody said "for this long", and
   // it goes off when that runs out - whether they died, hung, or simply asked
   // for less time than they needed.
-  if (!gSafeByWd) {
+  if (!gSafeByLease) {
     uint8_t quiet = 0xFF;
     for (uint8_t s = 0; s < 8; s++) {
       if (!gSt[s].en || !gSt[s].lease) continue;
@@ -898,16 +1000,23 @@ void loop(void) {
       }
     }
     if (quiet != 0xFF) {
-      gSafeByWd = true;
+      gSafeByLease = true;
       smuSafeAll();
       for (uint8_t s = 0; s < 8; s++) gSt[s].en = false;
       gOut = &LINK;
       note(quiet == IO_STREAM_USB
              ? "console lease expired: outputs disabled and limits zeroed"
              : "host lease expired: outputs disabled and limits zeroed");
-      Serial.print(F("# watchdog: "));
+      Serial.print(F("# lease: "));
       Serial.print(quiet == IO_STREAM_USB ? F("console") : F("host"));
-      Serial.println(F(" lease expired, outputs safe"));
+      Serial.println(F(" expired, outputs safe"));
     }
   }
+
+  // Longest completed pass since boot.  This is the number that decides how
+  // far the watchdog timeout above can be narrowed, and narrowing it shortens
+  // how long a DUT stays biased after a hang - so it is worth watching across
+  // a real sweep rather than leaving at a figure chosen for comfort.
+  const uint32_t loopUs = micros() - loopT0;
+  if (loopUs > gLoopMaxUs) gLoopMaxUs = loopUs;
 }
