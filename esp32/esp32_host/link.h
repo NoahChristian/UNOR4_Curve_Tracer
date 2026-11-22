@@ -97,6 +97,15 @@ bool     linkUp(void);
 uint32_t linkLastRxMs(void);
 uint32_t linkGroupSeq(void);           // advanced only by `rr`
 
+// Stop and restart this side's traffic for a slave firmware update, during
+// which the application that answers these verbs is not running.  Quiescing
+// does not touch the UART - the bootloader is on a different wire - it stops
+// the pump pinging a chip that is mid-erase and reading the silence as a
+// fault.  linkQuiet() is what a route checks before refusing work.
+void     linkQuiesce(void);
+void     linkResume(void);
+bool     linkQuiet(void);
+
 // Discovery, once at startup and on every detected slave reboot.  The slave
 // reads its address translator at power-on only, so a board added mid-run is
 // invisible to it and must not renumber the others.

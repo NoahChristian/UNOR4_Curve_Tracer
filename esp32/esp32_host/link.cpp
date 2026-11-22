@@ -258,7 +258,48 @@ void linkBegin(void) {
   gNote[0] = '\0';
 }
 
+// QUIESCED, for the one operation during which the slave is not a slave: a
+// firmware update, where it sits in its ROM bootloader and the application
+// that answers these verbs is not running.
+//
+// This stops the PUMP, not the UART.  The bootloader is on a different wire
+// entirely - Serial0 on GPIO 44/43 - so the link's own Serial1 is not the
+// contended resource.  What has to stop is this file TALKING: a `P?` sent
+// into a chip that is mid-erase gets no reply, the staleness logic reads
+// that as a dead slave, and anything watching linkUp() would start
+// reporting a fault that is really a scheduled absence.
+//
+// It also means a sweep cannot be commanded into a chip that is being
+// erased.  seqOwns() already refuses an overlapping run, but that guards the
+// sequencer against itself; this guards it against the updater.
+static bool gQuiet = false;
+
+void linkQuiesce(void) {
+  gQuiet = true;
+  gGroupOpen = false;     // abandon any half-arrived group rather than wait
+  gGroupTmo  = false;     // ...and do not report it as a timeout afterwards
+}
+
+void linkResume(void) {
+  // The ping deadline is moved to NOW rather than left where it was, so the
+  // first thing out after an update is not an immediate `P?` fired into a
+  // chip that is still coming up.
+  gLastPing = millis();
+  gQuiet    = false;
+}
+
+bool linkQuiet(void) { return gQuiet; }
+
 void linkPump(void) {
+  // Drain quietly: bytes that arrived before the slave went down still
+  // deserve to be dropped rather than parsed later as if they were fresh.
+  if (gQuiet) {
+    while (SERIAL_AT.available()) (void)SERIAL_AT.read();
+    gLineN   = 0;
+    gOverrun = false;
+    return;
+  }
+
   while (SERIAL_AT.available()) {
     int ch = SERIAL_AT.read();
     if (ch < 0) break;

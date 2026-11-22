@@ -42,6 +42,7 @@ told to roll back would never be told.
 #include "link.h"
 #include "otaweb.h"
 #include "runstore.h"
+#include "slaveota.h"
 #include "sweep.h"
 #include "webstate.h"
 #include "wifiprov.h"
@@ -282,6 +283,7 @@ void setup(void) {
 
   ctwebRoutes(server);
   otaRoutes(server);
+  sotaRoutes(server);
   wifipRoutes(server);
 
   server.onNotFound([]() {
