@@ -99,7 +99,15 @@
         <option value="2">ends inward</option>
         <option value="4">random</option>
       </select></label>
-    <label>API token <input id="f-token" type="password" autocomplete="off"></label>
+    <label>API token
+      <input id="f-token" type="password" autocomplete="off">
+      <span class="tokrow">
+        <label class="inline"><input id="f-token-remember" type="checkbox">
+          remember on this browser</label>
+        <button id="btn-token-forget" type="button" class="link">Forget</button>
+        <span id="token-state" class="hint"></span>
+      </span>
+    </label>
   </div>
 
   <p class="actions">

@@ -155,6 +155,44 @@ input, select {
 }
 input:focus, select:focus { outline: 1px solid var(--accent); }
 
+/* The token field's second row: remember / forget / state.
+ *
+ * `label` above is a column flexbox, so this row has to be its own flex
+ * container or the checkbox, the button and the state text each become a
+ * full-width row of their own. */
+.tokrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+/* A label INSIDE a label, so it must undo the column direction it inherits. */
+.tokrow label.inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+.tokrow input[type="checkbox"] { padding: 0; margin: 0; }
+
+/* A button that reads as a link: this one is a small, reversible escape
+   hatch, and giving it button weight would put it on a par with "Abort". */
+button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--accent);
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+button.link:hover { color: var(--ink); }
+
+.hint { font-size: 11px; color: var(--ink-dim); }
+.hint-bad { color: var(--bad); }
+
 .actions { margin: 12px 0 0; display: flex; gap: 8px; flex-wrap: wrap; }
 
 button {

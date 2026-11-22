@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "e03ac9f4"
-#define PAGE_CONTROL_BYTES 5123
+#define PAGE_CONTROL_BUILD "9c05fef1"
+#define PAGE_CONTROL_BYTES 5428
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -45,7 +45,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CurveTracer</title>
-<link rel="stylesheet" href="/a/style.78ee29.css">
+<link rel="stylesheet" href="/a/style.16bf50.css">
 </head>
 <body>
 
@@ -120,7 +120,15 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
         <option value="2">ends inward</option>
         <option value="4">random</option>
       </select></label>
-    <label>API token <input id="f-token" type="password" autocomplete="off"></label>
+    <label>API token
+      <input id="f-token" type="password" autocomplete="off">
+      <span class="tokrow">
+        <label class="inline"><input id="f-token-remember" type="checkbox">
+          remember on this browser</label>
+        <button id="btn-token-forget" type="button" class="link">Forget</button>
+        <span id="token-state" class="hint"></span>
+      </span>
+    </label>
   </div>
 
   <p class="actions">
@@ -154,7 +162,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.810eb9.js"></script>
+<script src="/a/app.7aed48.js"></script>
 </body>
 </html>
 )HTMLTPL";

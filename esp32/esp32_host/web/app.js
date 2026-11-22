@@ -70,6 +70,86 @@ async function post(path, params) {
 
 function token() { return $('f-token').value.trim(); }
 
+/* ---------------------------------------------------------------- token --- */
+
+/* Remembering the API token, opt-in, with a way back out.
+ *
+ * WHY THIS IS OFF BY DEFAULT.  localStorage is per-origin and this board is
+ * its own origin, so nothing else on the network can read it - but it is
+ * plain text on disk, it survives the browser closing, and the instrument is
+ * the sort of thing that gets opened from a shared bench workstation.  So the
+ * box is unticked until somebody ticks it, and the state is shown rather than
+ * implied: a token that silently persisted is one nobody remembers leaving.
+ *
+ * EVERY ACCESS IS WRAPPED.  localStorage throws rather than returning null in
+ * a private window and wherever site data is blocked, and an exception here
+ * would take the whole page's wiring down with it - the token field is read
+ * by every gated action on the page. */
+const TOKEN_KEY = 'ct.token';
+
+function tokenStoreGet() {
+  try { return window.localStorage.getItem(TOKEN_KEY); }
+  catch (_) { return null; }
+}
+
+function tokenStoreSet(v) {
+  try { window.localStorage.setItem(TOKEN_KEY, v); return true; }
+  catch (_) { return false; }
+}
+
+function tokenStoreClear() {
+  try { window.localStorage.removeItem(TOKEN_KEY); } catch (_) { /* gone */ }
+}
+
+function tokenStateShow(msg, cls) {
+  const el = $('token-state');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.className = 'hint' + (cls ? ' ' + cls : '');
+}
+
+/* Called whenever the field or the checkbox changes.  Writing on every
+ * keystroke is deliberate: the alternative is saving when a request succeeds,
+ * which means a mistyped token is never saved and a correct one is only saved
+ * after a round trip the person may not make. */
+function tokenPersist() {
+  if (!$('f-token-remember').checked) {
+    tokenStoreClear();
+    tokenStateShow('not remembered');
+    return;
+  }
+  const v = token();
+  if (!v) {
+    tokenStoreClear();
+    tokenStateShow('nothing to remember');
+    return;
+  }
+  tokenStateShow(tokenStoreSet(v)
+    ? 'remembered on this browser'
+    : 'this browser refused to store it', 'hint-bad');
+}
+
+function tokenForget() {
+  tokenStoreClear();
+  $('f-token').value = '';
+  $('f-token-remember').checked = false;
+  tokenStateShow('forgotten');
+}
+
+function tokenInit() {
+  const saved = tokenStoreGet();
+  if (saved) {
+    $('f-token').value = saved;
+    $('f-token-remember').checked = true;
+    tokenStateShow('remembered on this browser');
+  } else {
+    tokenStateShow('not remembered');
+  }
+  $('f-token').addEventListener('input', tokenPersist);
+  $('f-token-remember').addEventListener('change', tokenPersist);
+  $('btn-token-forget').addEventListener('click', tokenForget);
+}
+
 /* --------------------------------------------------------------- scales --- */
 
 /* Tick positions a person would have chosen: 1, 2 or 5 times a power of ten.
@@ -605,6 +685,7 @@ function wire() {
 }
 
 wire();
+tokenInit();
 draw();
 refreshRunList();
 poll();
