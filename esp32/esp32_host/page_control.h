@@ -15,7 +15,7 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "592016c8"
+#define PAGE_CONTROL_BUILD "6bb42799"
 #define PAGE_CONTROL_BYTES 14910
 #define PAGE_CONTROL_DYNAMIC 1
 
@@ -360,7 +360,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.9018b2.js"></script>
+<script src="/a/app.072d75.js"></script>
 </body>
 </html>
 )HTMLTPL";

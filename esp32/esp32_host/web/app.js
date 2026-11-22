@@ -189,6 +189,49 @@ function fmtTick(v, step) {
   return v.toFixed(dp);
 }
 
+/* ------------------------------------------------------------- SI scale --- */
+/*
+ * THE AXIS UNIT IS CHOSEN FROM THE DATA, NOT WRITTEN INTO THE CLASS.
+ *
+ * Each class used to carry a multiplier - `p.ic * 1e3` labeled mA - which
+ * is a guess about magnitude baked in at authoring time.  It is wrong by
+ * five orders of magnitude on this instrument: the same I_C axis has to show
+ * 20 mA on a curve family and a 46 nA noise floor, and in milliamps the
+ * second one is a column of 0.000 with the measurement invisible inside the
+ * rounding.  That is not a cosmetic problem - 6.5 nA is the resolution this
+ * whole instrument exists to deliver, and a display that cannot show it
+ * silently denies the headline claim.
+ *
+ * So a class now declares WHAT a quantity is (name and SI unit) and the
+ * renderer decides HOW to show it, from the range actually on screen. Same
+ * split as everywhere else here: the class is data, the engine is one
+ * engine.  It follows a zoom for free, because the scale is recomputed from
+ * whatever range is being drawn.
+ */
+const SI_EXP   = [-12, -9, -6, -3, 0, 3];
+const SI_NAME  = ['p', 'n', 'u', 'm', '', 'k'];
+
+function siScale(maxAbs) {
+  if (!isFinite(maxAbs) || maxAbs <= 0) return { mul: 1, prefix: '' };
+  let i = 0;
+  for (let k = 0; k < SI_EXP.length; k++) {
+    if (maxAbs >= Math.pow(10, SI_EXP[k])) i = k;
+  }
+  return { mul: Math.pow(10, -SI_EXP[i]), prefix: SI_NAME[i] };
+}
+
+/* One value, scaled on its own - for the readout and the channel table,
+ * where there is no axis range to share. */
+function fmtSI(v, unit, dp) {
+  if (v === null || v === undefined || !isFinite(v)) return '-';
+  const s = siScale(Math.abs(v));
+  return `${(v * s.mul).toFixed(dp === undefined ? 3 : dp)} ${s.prefix}${unit}`;
+}
+
+function axisLabel(name, unit, prefix, note) {
+  return `${name}  (${prefix}${unit})${note || ''}`;
+}
+
 /* ---------------------------------------------------------------- chart --- */
 
 function el(name, attrs, text) {
@@ -212,15 +255,17 @@ function el(name, attrs, text) {
  * tick logic to drift apart, and the drift would show up as one view being
  * subtly wrong rather than as a failure.
  *
- * X AND Y ARE FUNCTIONS OF A ROW, IN DISPLAY UNITS.  Volts and milliamps and
- * seconds, converted here, because the wire format is strictly SI and the
- * conversion belongs at the edge where it is shown.
+ * X AND Y ARE FUNCTIONS OF A ROW, IN STRICT SI - volts, amps, seconds, the
+ * same units the wire carries.  The display prefix is NOT chosen here: see
+ * siScale() above for why a per-class multiplier was wrong.  A class says
+ * `yunit: 'A'`; whether that reads mA or nA is the renderer's call, made
+ * from the data on screen.
  */
 const CLASSES = {
   0: {
     key: 'curve', name: 'Curve family',
-    x: (p) => p.vce,            xlab: 'V_CE  (V)',
-    y: (p) => p.ic * 1e3,       ylab: 'I_C  (mA)',
+    x: (p) => p.vce,  xname: 'V_CE', xunit: 'V',
+    y: (p) => p.ic,   yname: 'I_C',  yunit: 'A',
     group: (p) => p.c,
     glabel: (c, plan) => (plan && plan.vbe && plan.vbe[c] != null)
       ? `V_BE ${plan.vbe[c].toFixed(3)} V` : `curve ${c}`,
@@ -231,8 +276,9 @@ const CLASSES = {
 
   1: {
     key: 'thermal', name: 'Thermal step and relaxation',
-    x: (p) => p.t / 1e3,        xlab: 'time  (s)',
-    y: (p) => p.ic * 1e3,       ylab: 'I_C  (mA)   - the thermometer',
+    x: (p) => p.t / 1e3,  xname: 'time', xunit: 's',
+    y: (p) => p.ic,       yname: 'I_C',  yunit: 'A',
+    ynote: '   - the thermometer',
     group: (p) => p.c,
     glabel: (c) => ['baseline', 'stimulus on', 'relaxation'][c] || `phase ${c}`,
     blurb: 'The device is its own thermometer: at fixed V_BE the collector '
@@ -245,8 +291,8 @@ const CLASSES = {
 
   2: {
     key: 'noise', name: 'Instrument noise floor',
-    x: (p) => p.t / 1e3,        xlab: 'time  (s)',
-    y: (p) => p.vce * 1e6,      ylab: 'V  (uV, offset removed)',
+    x: (p) => p.t / 1e3,  xname: 'time', xunit: 's',
+    y: (p) => p.vce,      yname: 'V',    yunit: 'V',
     group: () => 0,
     glabel: () => 'time record',
     blurb: 'Zero axes: one setpoint, N samples. This measures the '
@@ -259,9 +305,8 @@ const CLASSES = {
 
   3: {
     key: 'selflin', name: 'Cross-channel linearity',
-    x: (p) => p.vce,            xlab: 'commanded  (V)',
-    y: (p) => (p.vbe - p.vce) * 1e6,
-    ylab: 'channel A - channel B  (uV)',
+    x: (p) => p.vce,            xname: 'commanded', xunit: 'V',
+    y: (p) => (p.vbe - p.vce),  yname: 'channel A - channel B', yunit: 'V',
     group: () => 0,
     glabel: () => 'disagreement',
     blurb: 'Both channels are driven to the same voltage and both measure the '
@@ -337,7 +382,7 @@ function draw() {
     xlo = parseFloat($('f-vcemin').value) || 0;
     xhi = parseFloat($('f-vcemax').value) || 8;
     ylo = 0;
-    yhi = (parseFloat($('f-ilimc').value) || 0.02) * 1e3;
+    yhi = (parseFloat($('f-ilimc').value) || 0.02);   // SI: amps, not mA
   }
   // Include zero on both axes when the data straddles it or comes near it.
   // A current axis that does not show zero hides the sign of a small current,
@@ -366,29 +411,37 @@ function draw() {
   const axisCol = cssVar('--grid-axis');
   const dimCol  = cssVar('--ink-dim');
 
+  // THE DISPLAY PREFIX COMES FROM THE RANGE BEING DRAWN, so a zoom into a
+  // nanoamp corner relabels the axis instead of showing eight rows of 0.000.
+  // Ticks are computed in DISPLAY units so niceTicks() lands on round
+  // numbers a reader recognizes, then mapped back through X()/Y(), which
+  // stay in SI along with the zoom state and every accessor.
+  const xs = siScale(Math.max(Math.abs(xlo), Math.abs(xhi)));
+  const ys = siScale(Math.max(Math.abs(ylo), Math.abs(yhi)));
+
   // Graticule.
-  const xt = niceTicks(xlo, xhi, 8);
-  const yt = niceTicks(ylo, yhi, 6);
+  const xt = niceTicks(xlo * xs.mul, xhi * xs.mul, 8);
+  const yt = niceTicks(ylo * ys.mul, yhi * ys.mul, 6);
   const xstep = xt.length > 1 ? xt[1] - xt[0] : 1;
   const ystep = yt.length > 1 ? yt[1] - yt[0] : 1;
 
   for (const v of xt) {
     svg.appendChild(el('line', {
-      x1: X(v), y1: m.t, x2: X(v), y2: m.t + ph,
+      x1: X(v / xs.mul), y1: m.t, x2: X(v / xs.mul), y2: m.t + ph,
       stroke: gridCol, 'stroke-width': 1,
     }));
     svg.appendChild(el('text', {
-      x: X(v), y: m.t + ph + 16, fill: dimCol,
+      x: X(v / xs.mul), y: m.t + ph + 16, fill: dimCol,
       'text-anchor': 'middle', 'font-size': 11,
     }, fmtTick(v, xstep)));
   }
   for (const v of yt) {
     svg.appendChild(el('line', {
-      x1: m.l, y1: Y(v), x2: m.l + pw, y2: Y(v),
+      x1: m.l, y1: Y(v / ys.mul), x2: m.l + pw, y2: Y(v / ys.mul),
       stroke: gridCol, 'stroke-width': 1,
     }));
     svg.appendChild(el('text', {
-      x: m.l - 8, y: Y(v) + 4, fill: dimCol,
+      x: m.l - 8, y: Y(v / ys.mul) + 4, fill: dimCol,
       'text-anchor': 'end', 'font-size': 11,
     }, fmtTick(v, ystep)));
   }
@@ -418,12 +471,12 @@ function draw() {
   svg.appendChild(el('text', {
     x: m.l + pw / 2, y: H - 6, fill: dimCol,
     'text-anchor': 'middle', 'font-size': 11,
-  }, CL.xlab));
+  }, axisLabel(CL.xname, CL.xunit, xs.prefix, CL.xnote)));
   svg.appendChild(el('text', {
     x: 14, y: m.t + ph / 2, fill: dimCol,
     'text-anchor': 'middle', 'font-size': 11,
     transform: `rotate(-90 14 ${m.t + ph / 2})`,
-  }, CL.ylab));
+  }, axisLabel(CL.yname, CL.yunit, ys.prefix, CL.ynote)));
 
   // Traces.  A curve is split into runs of same-clamp points so a clamped
   // stretch can be drawn differently from a clean one WITHOUT breaking the
@@ -487,7 +540,11 @@ function draw() {
         x: Math.min(X(CL.x(last)) + 5, m.l + pw - 2),
         y: Y(CL.y(last)) - 4,
         fill: col, 'font-size': 10, 'text-anchor': 'end',
-      }, 'Vbe ' + last.vbe_cmd.toFixed(3)));
+      // THE CLASS NAMES ITS OWN TRACE.  This said "Vbe <n>" for every class,
+      // which is the family's label worn by three measurements that do not
+      // have a per-curve base voltage - and on a noise run it asserted a bias
+      // the firmware had never applied.
+      }, CL.glabel(cidx, state.plan)));
     }
   });
 
@@ -633,11 +690,11 @@ function showReadout(p) {
   const beta = (p.ib !== 0) ? (p.ic / p.ib) : NaN;
   r.textContent =
     `seq ${p.seq}  ${CL.glabel(p.c, state.plan)}` +
-    `   ${CL.xlab.split(' ')[0]} ${CL.x(p).toFixed(5)}` +
-    `   ${CL.ylab.split(' ')[0]} ${CL.y(p).toFixed(5)}` +
-    `  |  Vbe ${p.vbe.toFixed(5)} V   Ib ${(p.ib * 1e6).toFixed(3)} uA` +
-    `   Vce ${p.vce.toFixed(5)} V   Ic ${(p.ic * 1e3).toFixed(5)} mA` +
-    `   P ${(p.vce * p.ic * 1e3).toFixed(3)} mW` +
+    `   ${CL.xname} ${fmtSI(CL.x(p), CL.xunit, 4)}` +
+    `   ${CL.yname} ${fmtSI(CL.y(p), CL.yunit, 4)}` +
+    `  |  Vbe ${fmtSI(p.vbe, 'V', 4)}   Ib ${fmtSI(p.ib, 'A', 3)}` +
+    `   Vce ${fmtSI(p.vce, 'V', 4)}   Ic ${fmtSI(p.ic, 'A', 3)}` +
+    `   P ${fmtSI(p.vce * p.ic, 'W', 3)}` +
     (isFinite(beta) && state.plan && !state.plan.mclass
        ? `   Ic/Ib ${beta.toFixed(1)}` : '') +
     `   skew ${p.skew} ms   t ${(p.t / 1000).toFixed(1)} s` +
@@ -791,8 +848,8 @@ async function refreshSlots(status) {
       const cells = [
         String(s.slot),
         s.cal_ok ? 'ok' : 'FAIL 0x' + (s.selfcheck || 0).toString(16),
-        s.valid ? s.v.toFixed(5) : '-',
-        s.valid ? (s.i * 1e6).toFixed(3) + ' uA' : '-',
+        s.valid ? fmtSI(s.v, 'V', 4) : '-',
+        s.valid ? fmtSI(s.i, 'A', 3) : '-',
         s.valid ? String(s.vcode) : '-',
         s.valid ? String(s.icode) : '-',
         s.owned ? 'sweep' : 'free',
