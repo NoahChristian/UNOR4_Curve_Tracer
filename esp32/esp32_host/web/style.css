@@ -137,6 +137,41 @@ main {
   gap: 8px 12px;
 }
 
+/* A PARAMETER GROUP.  fieldset/legend rather than a div with a heading,
+ * because the grouping is the point: a screen reader announces the legend
+ * with every field inside it, so "Breakpoint" is heard as belonging to the
+ * grid shape rather than floating among eleven other boxes.  A styled div
+ * only looks grouped.
+ *
+ * The browser default is a 3D ridge with its own margins, so most of this is
+ * undoing that and then re-asserting one flat rule. */
+fieldset.fs {
+  border: 0;
+  margin: 4px 0 0;
+  padding: 0;
+  min-width: 0;            /* a grid inside a fieldset will not shrink without this */
+}
+fieldset.fs > legend {
+  padding: 0 8px 0 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+/* THE SEPARATOR GOES ON THE SECOND AND LATER VISIBLE GROUPS, keyed off
+ * :not([hidden]) rather than :first-of-type.  Three of the four class groups
+ * are hidden at any moment, so :first-of-type would keep decorating the curve
+ * group that is not on screen and leave a stray rule at the top of whichever
+ * group actually is.  `~` only matches a FOLLOWING sibling, so the first
+ * visible fieldset is the one thing this cannot select. */
+fieldset.fs:not([hidden]) ~ fieldset.fs:not([hidden]) {
+  border-top: 1px solid var(--rule);
+  margin-top: 14px;
+  padding-top: 10px;
+}
+
 label {
   display: flex;
   flex-direction: column;

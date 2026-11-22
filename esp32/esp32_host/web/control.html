@@ -91,7 +91,25 @@
        fields that class uses, because a form offering a thermal baseline on a
        noise run invites a value that is silently ignored - and a parameter
        the caller set but the instrument never read is the shape of a wrong
-       result nobody can trace. -->
+       result nobody can trace.
+       - - -
+       GROUPED BY WHAT A PARAMETER IS ABOUT, not by which struct field it
+       lands in, and the grouping is the same four questions in every class:
+       what is applied to the DUT, how the axis is sampled or how long it
+       runs, what protects the DUT, and what controls its temperature.  Flat,
+       the curve class was twelve unrelated boxes in one grid - a stimulus, a
+       grid shape, a power ceiling and a thermal rest all looking alike and
+       all equally easy to set by accident.  A fieldset with a legend is the
+       element that actually carries the grouping to a screen reader, rather
+       than a styled div that only looks grouped.  (Written without the angle
+       brackets on purpose - the file header explains why a directive opener
+       may not appear in a comment here, and a bare tag name in prose is the
+       same hazard one step down: it is counted by anything that counts
+       tags.)
+       - - -
+       showClassForm() hides every .cls that does not also carry .cls-<n>, so
+       a class can own as many fieldsets as it has ideas in it and the
+       toggling needs no JS change. -->
   <div class="grid">
     <label>Class
       <select id="f-mclass">
@@ -102,105 +120,193 @@
       </select></label>
   </div>
 
-  <!-- Thermal -->
-  <div class="grid cls cls-1" hidden>
-    <label>V<sub>BE</sub> (V, held) <input id="f-th-vbe" value="0.650"></label>
-    <label>V<sub>CE</sub> on (V) <input id="f-th-vce" value="4.0"></label>
-    <label>V<sub>CE</sub> off (V) <input id="f-th-vcelow" value="0.4">
-      <small>the approximated zero: above V<sub>CE(sat)</sub> or the
-      current stops reporting temperature</small></label>
-    <label>Baseline (s) <input id="f-th-base" value="150"></label>
-    <label>Stimulus on (s) <input id="f-th-step" value="300"></label>
-    <label>Relaxation (s) <input id="f-th-relax" value="300"></label>
-    <label>Hold power
-      <select id="f-th-hold">
-        <option value="1" selected>yes - trim V_CE (a step)</option>
-        <option value="0">no - fixed bias (a ramp)</option>
-      </select></label>
-  </div>
+  <!-- ============================ curve family ======================== -->
+  <fieldset class="fs cls cls-0">
+    <legend>Bias - what is applied to the DUT</legend>
+    <div class="grid">
+      <label>V<sub>BE</sub> list (V)
+        <input id="f-vbe" value="0.600,0.620,0.640,0.655">
+        <span class="hint">one curve per value, outer axis</span></label>
+      <label>V<sub>CE</sub> min (V) <input id="f-vcemin" value="0"></label>
+      <label>V<sub>CE</sub> max (V) <input id="f-vcemax" value="8"></label>
+      <label>V<sub>CE</sub> points <input id="f-nvce" value="17"></label>
+    </div>
+  </fieldset>
 
-  <!-- Noise -->
-  <div class="grid cls cls-2" hidden>
-    <label>Samples <input id="f-nz-n" value="256">
-      <small>the record length sets the low end of the band at
-      1/(n &times; 0.33 s)</small></label>
-    <label>Setpoint (V) <input id="f-nz-v" value="0"></label>
-  </div>
+  <fieldset class="fs cls cls-0">
+    <legend>Grid shape - where the points go</legend>
+    <div class="grid">
+      <label>V<sub>CE</sub> sweep
+        <select id="f-sweep">
+          <option value="0" selected>linear</option>
+          <option value="1">logarithmic</option>
+          <option value="2">piecewise lin / lin</option>
+          <option value="3">piecewise lin / log</option>
+          <option value="4">piecewise log / lin</option>
+          <option value="5">piecewise log / log</option>
+        </select>
+        <span class="hint">knee granularity: a piecewise sweep spends most of
+          its points below the breakpoint, where the curve bends, and the rest
+          across the flat part. Logarithmic needs V<sub>CE</sub> min above
+          0.</span></label>
+      <label>Breakpoint (V) <input id="f-break" value="0.5"></label>
+      <label>Points below break <input id="f-nlow" value="0">
+        <span class="hint">0 = half of them</span></label>
+    </div>
+  </fieldset>
 
-  <!-- Cross-channel linearity -->
-  <div class="grid cls cls-3" hidden>
-    <label>V min (V) <input id="f-sl-min" value="-10"></label>
-    <label>V max (V) <input id="f-sl-max" value="10"></label>
-    <label>Points <input id="f-sl-n" value="41"></label>
-    <label>Current limit (A) <input id="f-sl-ilim" value="0.001">
-      <small>the outputs are tied together; this bounds how hard two
-      amplifiers can fight</small></label>
-  </div>
+  <fieldset class="fs cls cls-0">
+    <legend>Limits - what protects the DUT</legend>
+    <div class="grid">
+      <label>I<sub>C</sub> limit (A) <input id="f-ilimc" value="0.020"></label>
+      <label>I<sub>B</sub> limit (A) <input id="f-ilimb" value="0.002"></label>
+      <label>P<sub>max</sub> (W) <input id="f-pmax" value="0.300">
+        <span class="hint">checked at ARM against max|V| &times; limit, so a
+          plan that could cook the part is refused before any output is
+          enabled</span></label>
+    </div>
+  </fieldset>
 
-  <div class="grid cls cls-0">
-    <label>V<sub>BE</sub> list (V)
-      <input id="f-vbe" value="0.600,0.620,0.640,0.655"></label>
-    <label>V<sub>CE</sub> min (V) <input id="f-vcemin" value="0"></label>
-    <label>V<sub>CE</sub> max (V) <input id="f-vcemax" value="8"></label>
-    <label>V<sub>CE</sub> points <input id="f-nvce" value="17"></label>
-    <label>I<sub>C</sub> limit (A) <input id="f-ilimc" value="0.020"></label>
-    <label>I<sub>B</sub> limit (A) <input id="f-ilimb" value="0.002"></label>
-    <label>V<sub>CE</sub> sweep
-      <select id="f-sweep">
-        <option value="0" selected>linear</option>
-        <option value="1">logarithmic</option>
-        <option value="2">piecewise lin / lin</option>
-        <option value="3">piecewise lin / log</option>
-        <option value="4">piecewise log / lin</option>
-        <option value="5">piecewise log / log</option>
-      </select>
-      <span class="hint">knee granularity: a piecewise sweep spends most of
-        its points below the breakpoint, where the curve bends, and the rest
-        across the flat part. Logarithmic needs V<sub>CE</sub> min above
-        0.</span></label>
-    <label>Breakpoint (V) <input id="f-break" value="0.5"></label>
-    <label>Points below break <input id="f-nlow" value="0">
-      <span class="hint">0 = half of them</span></label>
-    <label>Cool per watt (ms/W) <input id="f-coolw" value="0">
-      <span class="hint">added to the rest, scaled by the power the DUT just
-        dissipated. A flat rest cleans up the low curves and leaves the high
-        ones ragged, because the case heats with average power.</span></label>
-    <label>Cool at 0 V (ms) <input id="f-cool" value="0">
-      <span class="hint">0 = off. Rests both channels at a real 0 V before
-        every point so each starts from the same temperature. Costs this long
-        per point.</span></label>
-    <label>P<sub>max</sub> (W) <input id="f-pmax" value="0.300"></label>
-  </div>
+  <fieldset class="fs cls cls-0">
+    <legend>Thermal rests - what controls DUT temperature</legend>
+    <div class="grid">
+      <label>Cool at 0 V (ms) <input id="f-cool" value="0">
+        <span class="hint">0 = off. Rests both channels at a real 0 V before
+          every point so each starts from the same temperature. Costs this
+          long per point, and the ceiling is 200000 - about 4.3 of the 46 s
+          relaxation constant measured on a BD139, which is the first rest
+          long enough to be a statement about the device rather than the
+          clock.</span></label>
+      <label>Cool per watt (ms/W) <input id="f-coolw" value="0">
+        <span class="hint">added to the rest, scaled by the power the DUT just
+          dissipated. A flat rest cleans up the low curves and leaves the high
+          ones ragged, because the case heats with average power.</span></label>
+    </div>
+  </fieldset>
 
-  <!-- SHARED BY EVERY CLASS, so outside the per-class groups.  These were
-       inside the curve group until the other three classes existed, which
-       would have hidden the token field - and therefore the ability to start
-       a run at all - on three of the four views. -->
-  <div class="grid">
-    <label>Base slot <input id="f-slotb" value="1"></label>
-    <label>Collector slot <input id="f-slotc" value="0"></label>
-    <label>Settle (ms) <input id="f-settle" value="250">
-      <span class="hint">a BOUND, not a measured settling time: nothing
-        faster than the 150 ms conversion window can be resolved, so a flat
-        step response here is not evidence of fast settling.</span></label>
-    <label>Order
-      <select id="f-order">
-        <option value="0">sequential</option>
-        <option value="3" selected>interleaved (bit-reversal)</option>
-        <option value="1">reverse</option>
-        <option value="2">ends inward</option>
-        <option value="4">random</option>
-      </select></label>
-    <label>API token
-      <input id="f-token" type="password" autocomplete="off">
-      <span class="tokrow">
-        <label class="inline"><input id="f-token-remember" type="checkbox">
-          remember on this browser</label>
-        <button id="btn-token-forget" type="button" class="link">Forget</button>
-        <span id="token-state" class="hint"></span>
-      </span>
-    </label>
-  </div>
+  <!-- ====================== thermal step and relaxation ================ -->
+  <fieldset class="fs cls cls-1" hidden>
+    <legend>Stimulus - the step, and the zero it steps from</legend>
+    <div class="grid">
+      <label>V<sub>BE</sub> (V, held) <input id="f-th-vbe" value="0.650">
+        <span class="hint">held, so I<sub>C</sub> is left free as the
+          thermometer</span></label>
+      <label>V<sub>CE</sub> on (V) <input id="f-th-vce" value="4.0"></label>
+      <label>V<sub>CE</sub> off (V) <input id="f-th-vcelow" value="0.4">
+        <span class="hint">the approximated zero: above V<sub>CE(sat)</sub> or
+          the current stops reporting temperature and starts reporting the
+          stimulus. theta comes from a DIFFERENCE, so this need not be zero -
+          only known and steady.</span></label>
+      <label>Hold power
+        <select id="f-th-hold">
+          <option value="1" selected>yes - trim V_CE (a step)</option>
+          <option value="0">no - fixed bias (a ramp)</option>
+        </select>
+        <span class="hint">a fixed bias is a power RAMP, because I<sub>C</sub>
+          climbs as the junction heats</span></label>
+    </div>
+  </fieldset>
+
+  <fieldset class="fs cls cls-1" hidden>
+    <legend>Phase durations - one system, three phases</legend>
+    <div class="grid">
+      <label>Baseline (s) <input id="f-th-base" value="150"></label>
+      <label>Stimulus on (s) <input id="f-th-step" value="300"></label>
+      <label>Relaxation (s) <input id="f-th-relax" value="300">
+        <span class="hint">each phase is gated at 5 s minimum; 300 s is ~6.5
+          of the 46 s constant</span></label>
+    </div>
+  </fieldset>
+
+  <!-- ============================= noise floor ========================= -->
+  <fieldset class="fs cls cls-2" hidden>
+    <legend>Record - the band is set by the record, not chosen</legend>
+    <div class="grid">
+      <label>Setpoint (V) <input id="f-nz-v" value="0">
+        <span class="hint">one setpoint, never advanced</span></label>
+      <label>Samples <input id="f-nz-n" value="256">
+        <span class="hint">the record length sets the low end of the band at
+          1/(n &times; 0.33 s); the high end is ~3 Hz, fixed by the 150 ms
+          sinc filter, so the conventional 0.1-10 Hz figure is
+          unreachable</span></label>
+    </div>
+  </fieldset>
+
+  <!-- ======================= cross-channel linearity =================== -->
+  <fieldset class="fs cls cls-3" hidden>
+    <legend>Commanded ramp - both channels, same setpoint</legend>
+    <div class="grid">
+      <label>V min (V) <input id="f-sl-min" value="-10"></label>
+      <label>V max (V) <input id="f-sl-max" value="10"></label>
+      <label>Points <input id="f-sl-n" value="41">
+        <span class="hint">the result is A - B disagreement, which is the SUM
+          of two unknown nonlinearities - never one channel's
+          INL</span></label>
+    </div>
+  </fieldset>
+
+  <fieldset class="fs cls cls-3" hidden>
+    <legend>Limits - the outputs are tied together</legend>
+    <div class="grid">
+      <label>Current limit (A) <input id="f-sl-ilim" value="0.001">
+        <span class="hint">bounds how hard two amplifiers can fight; gated at
+          0.005 A. This class needs the DUT disconnected and the two outputs
+          wired together - it is a bench change, not just a
+          plan.</span></label>
+    </div>
+  </fieldset>
+
+  <!-- ======================= shared by every class =====================
+       OUTSIDE the per-class groups.  These were inside the curve group until
+       the other three classes existed, which would have hidden the token
+       field - and therefore the ability to start a run at all - on three of
+       the four views. -->
+  <fieldset class="fs">
+    <legend>Channels</legend>
+    <div class="grid">
+      <label>Base slot <input id="f-slotb" value="1"></label>
+      <label>Collector slot <input id="f-slotc" value="0">
+        <span class="hint">a slot is the DIP identity read at power-on, not an
+          array index: a board added since boot is invisible</span></label>
+    </div>
+  </fieldset>
+
+  <fieldset class="fs">
+    <legend>Timing and point order</legend>
+    <div class="grid">
+      <label>Settle (ms) <input id="f-settle" value="250">
+        <span class="hint">a BOUND, not a measured settling time: nothing
+          faster than the 150 ms conversion window can be resolved, so a flat
+          step response here is not evidence of fast settling.</span></label>
+      <label>Order
+        <select id="f-order">
+          <option value="0">sequential</option>
+          <option value="3" selected>interleaved (bit-reversal)</option>
+          <option value="1">reverse</option>
+          <option value="2">ends inward</option>
+          <option value="4">random</option>
+        </select>
+        <span class="hint">interleaved turns drift into a high-frequency
+          residual instead of an axis-correlated slope, and a truncated run is
+          still a valid coarse sweep of the whole axis</span></label>
+    </div>
+  </fieldset>
+
+  <fieldset class="fs">
+    <legend>Access</legend>
+    <div class="grid">
+      <label>API token
+        <input id="f-token" type="password" autocomplete="off">
+        <span class="tokrow">
+          <label class="inline"><input id="f-token-remember" type="checkbox">
+            remember on this browser</label>
+          <button id="btn-token-forget" type="button"
+                  class="link">Forget</button>
+          <span id="token-state" class="hint"></span>
+        </span>
+      </label>
+    </div>
+  </fieldset>
 
   <p class="actions">
     <button id="btn-dry">Dry run</button>
