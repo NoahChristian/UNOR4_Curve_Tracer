@@ -159,6 +159,40 @@ static void healthBegin(void) {
   }
 }
 
+// The previous boot's ending, as one line, for anything that needs it as a
+// string rather than as printed output.
+//
+// THIS HEADER IS SINGLE-TRANSLATION-UNIT BY CONSTRUCTION: the RTC_NOINIT
+// globals above are definitions, not declarations, so a second .cpp that
+// includes it fails to link with "multiple definition".  That is why a
+// caller which wants these values gets them through a function and a buffer
+// rather than by including this file.
+static void healthPreviousSummary(char *buf, size_t cap) {
+  if (!buf || !cap) return;
+  if (!gHealthPrevValid) {
+    snprintf(buf, cap, "none recorded");
+    return;
+  }
+  // "last seen in", NOT "died in".  This record says where the previous
+  // image WAS, and nothing here knows why it stopped: an OTA reboot and a
+  // panic leave identical marks, because the mark is written continuously
+  // and the ending is not written at all.  The whoami report pairs this with
+  // `reset`, which does distinguish them - software against panic - so the
+  // two fields together are informative and neither has to guess.
+  //
+  // It said "died in" until a report served it to a host, claiming a death
+  // for an image that had finished its run and been deliberately replaced.
+  // (healthBegin()'s console line above still says "died"; it is the same
+  // overstatement, left alone here only because this change is about the
+  // served field.)
+  snprintf(buf, cap,
+           "last seen in %s, sweep phase %u at point %u of run %lu, up %lu s",
+           healthStageName(gHealthPrevStage),
+           (unsigned)gHealthPrevPhase, (unsigned)gHealthPrevPoint,
+           (unsigned long)gHealthPrevRunId,
+           (unsigned long)(gHealthPrevUpMs / 1000UL));
+}
+
 // Call from the sweep pump, every pass.  Cheap on purpose: six stores to RTC
 // memory, no formatting and no flash.
 static void healthMark(uint8_t phase, uint16_t point, uint32_t runId) {

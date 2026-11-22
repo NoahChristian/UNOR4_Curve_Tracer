@@ -149,6 +149,67 @@ not catch it, because the ETag hashes the **source**, not the compressed bytes;
 `--check` catches it, which is the reason to run `--check` rather than to
 compare sizes and conclude.
 
+## Identity — `GET /api/whoami`
+
+The board answers *what am I holding* without being probed for it:
+
+```
+schema     1.0005
+speaks     1
+appid      curvetracer fw whoami2
+project    CurveTracer
+board      arduino/esp32/esp32s3
+built      Nov 22 2026 13:19:54
+uptime     0d 00:00:05
+attest     none
+hostname   curvetracer
+image      app0 (unconfirmed, reverts on its own)
+reset      software
+previous   last seen in http, sweep phase 0 at point 0 of run 0, up 0 s
+special    2 note.operator
+...
+```
+
+Conforms to **whoami schema 1.0005** or any later revision of major 1.
+`?major=<n>` negotiates; a major this board cannot emit returns the two
+preamble lines and stops, which is a successful read rather than an error.
+
+**Ungated, deliberately.** Identity is a *claim* — anything that can answer on
+this port can make it — so there is nothing in the report to protect, and
+requiring a token to find out what a board is defeats the point of asking.
+Nothing in it may ever carry a secret; `attest` is `none` and that is honest.
+
+**The core is vendored, not depended on.** `whoami_core.{c,h}` are
+byte-identical copies of the reference emitter and are not edited here;
+`whoami.cpp` supplies only this board's values. A build that needed a
+neighboring checkout would break for anyone who has only this repository, and
+would silently change what this firmware compiles whenever the neighbor was
+edited. The copy is kept honest by comparison rather than by intention:
+
+```
+python tools/whoami_vendor_check.py      # 0 identical, 1 drifted, 2 NOT CHECKED
+```
+
+Exit **2 is not a pass** — it means no reference checkout was found and
+nothing was compared. A runner that reports that as green is the false-clean
+failure this bench keeps paying for.
+
+**Every value is assembled once, at boot.** A report is a format operation
+over bytes already in RAM: no flash read, no partition walk, no hashing on the
+request path. That rule is not local taste — the format was implemented three
+times by hand elsewhere before a shared core existed, and all three
+independently put I/O on the request path, one of them a 31 KB flash CRC on
+every call to an ungated endpoint. The bug was not in any of the three; it was
+in there being three.
+
+Validate a capture against the specification's own checker, which is the only
+check that is about the device rather than about the source:
+
+```
+curl -s http://curvetracer.local/api/whoami > report.txt
+python <whoami-spec>/tools/whoami_check.py report report.txt
+```
+
 ## Self-test, no hardware
 
 `ra4m1/ra4m1_selftest` exercises the pure logic of `shared/` on the real chip

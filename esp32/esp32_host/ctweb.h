@@ -26,6 +26,7 @@ lasting minutes.
 #include <WebServer.h>
 
 #include "hwtoken.h"
+#include "whoami.h"
 #include "link.h"
 #include "otaweb.h"
 #include "runstore.h"
@@ -302,6 +303,37 @@ static void ctStreamRun(uint32_t id, bool asJson, uint16_t fromSeq) {
 
 static void ctwebRoutes(WebServer &server) {
   gCtSrv = &server;
+
+  // IDENTITY, UNGATED AND AS TEXT.  Ungated because identity is a claim that
+  // anything answering on this port could make, so there is nothing in it to
+  // protect and requiring a token to learn what a board is defeats the point
+  // of asking.  text/plain because the report IS the format - wrapping the
+  // lines in JSON would make this endpoint a second, divergent spelling of a
+  // thing that already has a specification and a conformance checker.
+  //
+  // ?major=<n> negotiates.  A major this board cannot emit gets the preamble
+  // alone and stops, which is a successful read: it is how a reader that has
+  // fallen behind learns WHICH major it met and what else it could have
+  // asked for, instead of failing to parse. Try ?major=9999.
+  server.on("/api/whoami", HTTP_GET, []() {
+    static char body[1024];
+    static size_t used;
+    used = 0;
+    const int major = (int)ctArgI("major", WHOAMI_CORE_MAJOR);
+    whoamiReport([](void *ctx, const char *line) {
+      (void)ctx;
+      const size_t n = strlen(line);
+      // Truncate rather than overrun, and never emit a partial line: a
+      // half-written line is a parse error at the far end, where a short
+      // report is just a short report.
+      if (used + n + 1 >= sizeof(body)) return;
+      memcpy(body + used, line, n);
+      used += n;
+      body[used++] = '\n';
+    }, NULL, major);
+    body[used] = '\0';
+    gCtSrv->send(200, "text/plain; charset=utf-8", body);
+  });
 
   server.on("/api/status", HTTP_GET, []() {
     char b[1408];   // +health block

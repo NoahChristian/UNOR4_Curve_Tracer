@@ -163,6 +163,20 @@ void setup(void) {
 
   // BEFORE WiFi.  See the header.
   otaBegin();
+
+  // AFTER healthBegin() and otaBegin(), because it takes the previous boot's
+  // record and the running partition from both and then never reads either
+  // again.  That ordering is the whole reason a report costs no I/O.
+  //
+  // The health values are passed IN rather than included: health.h defines
+  // its RTC_NOINIT globals, so only this translation unit may include it.
+  {
+    char prev[96];
+    healthPreviousSummary(prev, sizeof(prev));
+    whoamiBegin(healthResetName(), prev);
+  }
+  USBSerial.print("[host] ");
+  USBSerial.println(whoamiAppid());
   if (otaPendingConfirm()) {
     USBSerial.print("[host] image UNCONFIRMED, reverting in ");
     USBSerial.print(otaConfirmRemainingMs() / 1000UL);

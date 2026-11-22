@@ -19,15 +19,38 @@ what the conversion filter passes.
 
 ## The floor
 
-Detrended block SD, three independent records, 0.0016–3 Hz:
+Detrended block SD, 0.0016–3 Hz. Runs 47–49 have the BD139 connected and
+start sampling immediately; run 50 has **nothing connected to either
+channel** and soaks for 300 s at the setpoint before the first sample.
 
-| run | n | `vce` | `ic` |
-|---|---|---|---|
-| 47 | 1024 | 20.6 uV | 50.6 nA |
-| 48 | 256 | 18.2 uV | 48.2 nA |
-| 49 | 256 | 17.3 uV | 48.7 nA |
+| run | n | DUT | soak | `vce` | `ic` | raw/detrended |
+|---|---|---|---|---|---|---|
+| 47 | 1024 | BD139 | none | 20.6 uV | 50.6 nA | 9x |
+| 48 | 256 | BD139 | none | 18.2 uV | 48.2 nA | 6x |
+| 49 | 256 | BD139 | none | 17.3 uV | 48.7 nA | 4x |
+| 50 | 1024 | **none** | **300 s** | **21.9 uV** | **49.8 nA** | **1.35x** |
 
-**`vce` ≈ 18 uV RMS, `ic` ≈ 49 nA RMS.**
+**`vce` ≈ 21 uV RMS, `ic` ≈ 50 nA RMS.**
+
+### Disconnecting the DUT changed nothing; the soak changed everything
+
+This was run to remove the BD139's contribution and there was no
+contribution to remove — run 50's figures sit inside the spread of the three
+runs taken with it attached. At zero bias the device is invisible to both
+converters, which is worth knowing rather than assuming in either direction.
+
+What the soak did is visible in the last column. Run 47's raw SD is 9x its
+detrended one; run 50's is 1.35x. Every earlier record was dominated by the
+settling tail below, and detrending was recovering the floor from underneath
+it. Run 50 does not need the rescue: its block SDs across 556 s are
+20.4 21.4 20.8 22.4 25.4 21.9 22.3 19.4 — flat, which is what a floor looks
+like and what a transient never does. The exponential fit degenerates (runs
+to the end of the tau scan) because there is no longer an exponential in it.
+
+**Both channels agree, which is the first independent check on any of this.**
+They are separate LTC2485s against separate references and had never been
+compared: `vce` 21.9 uV against `vbe` 21.5 uV, `ic` 49.8 nA against `ib`
+55.5 nA.
 
 Current lands just above the 25–45 nA predicted from the datasheet figure.
 Voltage is ~3x the 4.4–6.6 uV predicted — and that prediction was explicitly
@@ -107,11 +130,23 @@ the channel sat at 0. A row describing a measurement that did not happen is
 worse than a missing column, because it reads as evidence. Now written from
 `gVbeNow`, what was actually commanded.
 
+## How to take one
+
+A 300 s settle before the record, which the sequencer already supports:
+`settle_ms` is bounded below (one conversion) and not above, and for a noise
+run it is paid once rather than per sample.
+
+**That only works because of something that had to be checked first.** The
+slave holds a 10 s lease on every enabled output and safes them all when it
+expires. A 300 s silent settle would trip it, disable the outputs, and
+produce a beautifully quiet record of a dead channel — a false clean of the
+worst kind, since quieter is exactly what the measurement is looking for. It
+is safe because the lease is renewed by ANY command from the owning stream,
+before the verb is dispatched, and the host pings every 2 s against that
+10 s lease. Five times margin, and it is checked rather than assumed.
+
 ## Pending
 
-- A floor with **nothing connected** to either channel. Every figure here was
-  taken with a BD139 on the collector channel, and its leakage is inside the
-  current number.
 - Separating the step-dependent tail from the enable transient, which needs a
   sweep of step sizes rather than the two points taken here.
 - Whether the 135 s constant is the longest one. Run 47 reaches within 6 uV
