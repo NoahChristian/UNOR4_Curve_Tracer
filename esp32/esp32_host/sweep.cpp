@@ -505,7 +505,18 @@ uint32_t seqEstimateMs(const CtPlan *p) {
     // settle each.
     return (p->base_s + p->step_s + p->relax_s) * 1000UL + 3UL * p->settle_ms;
   }
-  const uint32_t pts = (uint32_t)p->n_vbe * (uint32_t)p->n_vce;
+  // THE FOURTH SITE that open-coded the family's point count.  A 1024-sample
+  // noise run was estimated at 39 s and took 619: the number a caller sees
+  // before committing to a run was 16x short, on the class whose only
+  // parameter IS how long the record is.
+  //
+  // The per-point formula below is kept for every class rather than special-
+  // cased.  For noise it charges the settle to all N samples when only the
+  // first pays it, so 1024 samples estimate at ~750 s against a measured 619.
+  // That is an over-estimate, which is the direction this function already
+  // argues for below, and it beats a second formula that can disagree with
+  // the sequencer about what a run costs.
+  const uint32_t pts = seqPlanPoints(p);
   // Per point: the setpoint write, the settle, then a group read costing a
   // discard pass, one conversion and a collect pass.  ~310 ms for the read on
   // measured hardware, which is I2C-bound and does not grow with channel
