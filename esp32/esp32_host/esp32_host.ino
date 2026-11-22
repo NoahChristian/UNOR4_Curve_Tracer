@@ -37,6 +37,7 @@ told to roll back would never be told.
 #include <WebServer.h>
 #include <WiFi.h>
 
+#include "health.h"
 #include "hwtoken.h"
 #include "link.h"
 #include "otaweb.h"
@@ -130,6 +131,21 @@ static void mdnsOnce(void) {
   }
 }
 
+// RAISE THE LOOP TASK'S STACK, and keep it raised even though the two
+// oversized buffers that overflowed it are now static.
+//
+// Taking those off the stack fixes the case that was measured; it does not
+// make 8 KB the right size. The deepest path here is an HTTP handler calling
+// into LittleFS calling into the flash driver, and the headroom that remained
+// after an ordinary /api/status was 648 BYTES - which is not a margin, it is
+// the absence of one. A second deep path added later would reopen exactly
+// this fault, and it would again present as an unexplained reboot rather than
+// as anything pointing at stack.
+//
+// Must sit at file scope, outside setup(): the macro defines the task's stack
+// size before the task is created, so it cannot be called from inside it.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
 void setup(void) {
   gBootMs = millis();
 
@@ -139,6 +155,11 @@ void setup(void) {
   USBSerial.begin(115200);
   USBSerial.println();
   USBSerial.println("[host] CurveTracer host " CT_BUILD_ID);
+
+  // Before anything that could start a sweep, and before the first write to
+  // the RTC-backed fields: healthBegin() has to copy the PREVIOUS boot's
+  // values out before this boot starts overwriting them.
+  healthBegin();
 
   // BEFORE WiFi.  See the header.
   otaBegin();
@@ -260,12 +281,22 @@ void setup(void) {
 /* ----------------------------------------------------------------- loop --- */
 
 void loop(void) {
-  server.handleClient();
-  otaService();
-  wifipService();
-  mdnsOnce();
-  linkPump();
-  seqPump();
+  healthLoopIn();
+  // One marker per call, so a panic names the call rather than the pass.
+  healthStage(HEALTH_STAGE_HTTP); server.handleClient();
+  healthStage(HEALTH_STAGE_OTA);  otaService();
+  healthStage(HEALTH_STAGE_WIFI); wifipService();
+  healthStage(HEALTH_STAGE_MDNS); mdnsOnce();
+  healthStage(HEALTH_STAGE_LINK); linkPump();
+  healthStage(HEALTH_STAGE_SEQ);  seqPump();
+  healthStage(HEALTH_STAGE_TAIL);
+
+  // Record where the sweep is, every pass, into memory that survives a reset.
+  // Called from HERE rather than from inside seqPump() on purpose: health.h
+  // defines the RTC-backed variables, so including it in a second translation
+  // unit would be a duplicate definition - and it does not need to be, because
+  // phase, point and run id are already public accessors.
+  if (seqRunning()) healthMark((uint8_t)seqPhase(), seqPointsDone(), seqRunId());
 
   // The slave is reflashed far more often than this half, so re-ask for the
   // inventory and the cal records when it reboots rather than on a schedule.
@@ -305,5 +336,10 @@ void loop(void) {
   // interval it cares about is a 160 ms conversion, so 1 kHz is three orders
   // of magnitude more than it needs.  Paying it unconditionally is cheaper
   // than discovering during a slave upload that it was needed.
+  //
+  // Timed BEFORE the delay, not after: the 1 ms is deliberate and including it
+  // would put a 1000 us floor under every pass, hiding exactly the range where
+  // a pass starting to run long first becomes visible.
+  healthLoopOut();
   delay(1);
 }

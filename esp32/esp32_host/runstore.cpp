@@ -204,16 +204,21 @@ bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {
   char *at = strstr(buf, needle);
   if (!at) return false;
 
-  char tail[1024];
+  // Static for the same reason as the stream buffer in ctweb.h: three
+  // kilobytes of automatic storage here sat in a frame beside a four-kilobyte
+  // one and overflowed the loop task's 8 KB stack.  `buf` above was already
+  // static, which is what makes the rest standing out as stack so easy to
+  // miss. Only ever reached from the loop task.
+  static char tail[1024];
   snprintf(tail, sizeof(tail), "%s", at + strlen(needle));
 
-  char head[1024];
+  static char head[1024];
   const size_t headLen = (size_t)(at - buf);
   if (headLen >= sizeof(head)) return false;
   memcpy(head, buf, headLen);
   head[headLen] = '\0';
 
-  char out[1200];
+  static char out[1200];
   int n = snprintf(out, sizeof(out), "%s\"verdict\":\"%s\",\"why\":\"%s\"%s",
                    head, seqVerdictName(verdict), why ? why : "", tail);
   if (n <= 0 || n >= (int)sizeof(out)) return false;

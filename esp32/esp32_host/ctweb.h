@@ -144,6 +144,22 @@ static void ctStatusBody(char *b, size_t cap, int *nOut) {
     p->slot_base, p->slot_coll, p->n_vbe,
     (double)p->vce_min, (double)p->vce_max, p->n_vce,
     CTWEB_POLL_MS);
+
+  // Health goes on /api/status rather than an endpoint of its own because the
+  // reset reason is only useful to whoever is already watching a sweep, and a
+  // diagnostic that has to be asked for separately is one nobody asks for.
+  // Appended by rewriting the closing brace, so the block above stays a single
+  // snprintf whose truncation check still covers it.
+  if (*nOut > 0 && *nOut < (int)cap - 1) {
+    (*nOut)--;                                  // drop the closing '}'
+    *nOut += snprintf(b + *nOut, cap - *nOut, ",\"health\":");
+    if (*nOut > 0 && *nOut < (int)cap) {
+      *nOut += healthJson(b + *nOut, cap - *nOut);
+      if (*nOut > 0 && *nOut < (int)cap) {
+        *nOut += snprintf(b + *nOut, cap - *nOut, "}");
+      }
+    }
+  }
 }
 
 /* --------------------------------------------------- streamed run data --- */
@@ -175,8 +191,21 @@ static void ctStreamRun(uint32_t id, bool asJson, uint16_t fromSeq) {
     gCtSrv->sendContent(h);
   }
 
-  char line[192];
-  char out[4096];
+  // STATIC, NOT ON THE STACK, and this is a fix rather than a style choice.
+  // 4 KB of automatic storage in this frame, on top of the ~3 KB that
+  // runstoreClose() puts in a frame beside it, drove the Arduino loop task's
+  // 8 KB stack down to 104 BYTES of headroom and tripped the canary - which
+  // surfaces as esp_reset_reason() == PANIC with no backtrace reachable,
+  // because the USB CDC belongs to this chip and goes down with it.  Measured
+  // by `stack_min` in health.h; see docs/host-reboot-2026-11-21.md.
+  //
+  // Static is safe here SPECIFICALLY because WebServer is synchronous and
+  // every handler runs on the loop task: there is no second caller, so there
+  // is nothing to race with and no reentrancy to protect against.  That is a
+  // property of this server, not a general license - an async server would
+  // make this a shared-buffer bug instead of a fix.
+  static char line[192];
+  static char out[4096];
   size_t outN = 0;
   bool first = true;
   bool header = true;
@@ -247,7 +276,7 @@ static void ctwebRoutes(WebServer &server) {
   gCtSrv = &server;
 
   server.on("/api/status", HTTP_GET, []() {
-    char b[1024];
+    char b[1408];   // +health block
     int n = 0;
     ctStatusBody(b, sizeof(b), &n);
     ctSendJson(200, b, n, sizeof(b));
@@ -352,7 +381,7 @@ static void ctwebRoutes(WebServer &server) {
   });
 
   server.on("/api/sweep", HTTP_GET, []() {
-    char b[1024];
+    char b[1408];   // +health block
     int n = 0;
     ctStatusBody(b, sizeof(b), &n);
     ctSendJson(200, b, n, sizeof(b));
