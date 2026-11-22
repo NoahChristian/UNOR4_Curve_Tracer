@@ -100,7 +100,10 @@ def main():
     ap.add_argument("--heat-s", type=float, default=180.0,
                     help="how long to watch the rise; needs to be several "
                          "times the slow constant or the tail is a guess")
-    ap.add_argument("--soak-s", type=float, default=120.0)
+    ap.add_argument("--soak-s", type=float, default=200.0,
+                    help="must be at least 4 thermal time constants or the "
+                         "device never resettles between probes; tau measured "
+                         "at about 47 s, so 200 s")
     ap.add_argument("--rests", default="0.25,0.5,1,2,4,8,16")
     args = ap.parse_args()
 
@@ -246,9 +249,17 @@ def main():
         # rise before anyone noticed V_CE had collapsed from 8 V to 1.6 V.
         #
         # 50 mV is the same threshold the sweep engine uses for its clamp flag.
+        # THE INSTANT THE BIAS IS APPLIED, recorded rather than assumed.
+        #
+        # Every sample is timed from here, so the gap before the first reading
+        # is a measured number instead of a guess - and that gap is exactly
+        # what an extrapolation back to t=0 has to know.  Previously it was
+        # inferred as "about 2 s", which made the correction an estimate
+        # resting on an estimate.
+        t_bias = time.time()
         bias(True)
-        time.sleep(0.8)
-        chk, _ = read()
+        chk, chk_b = read()
+        t_first = time.time() - t_bias
         if chk and abs(chk[2] - args.vce) > 0.050:
             print("REFUSED: the collector is in compliance - V_CE commanded "
                   "%.3f V, measured %.3f V, I_C %.3f mA against a %.1f mA "
@@ -257,10 +268,20 @@ def main():
                   % (args.vce, chk[2], chk[3] * 1e3, args.ilim_c * 1e3))
             return 4
 
-        t0 = time.time()
+        print("   first sample %.3f s after the bias was applied" % t_first)
+        t0 = t_bias
         first = None
         lastP = 0.0
         heat = []
+        # The compliance check is also the first data point - it cost a whole
+        # conversion and it is the EARLIEST sample obtainable, which makes it
+        # the most valuable one for extrapolating backwards.
+        if chk:
+            ic0 = chk[3]
+            first = chk_b[2] if (args.ib is not None and chk_b) else ic0
+            heat.append((t_first, first))
+            lastP = abs(chk[2] * ic0)
+            print("%9.2f %12.5f %12.5f %10.2f" % (t_first, ic0 * 1e3, chk[2], 0.0))
         while time.time() - t0 < args.heat_s:
             r, rb = read()
             if not r:
@@ -318,25 +339,42 @@ def main():
 
         print()
         print("=== recovery: soak %.0f s, then rest and probe ===" % args.soak_s)
-        print("%9s %12s %10s %10s" % ("rest_s", "ic_mA", "dT_degC", "recovered"))
-        print("-" * 46)
-        hot = heat[-1][1] if heat else None
+        print("%9s %12s %12s %10s %10s"
+              % ("rest_s", "hot_mA", "after_mA", "dT_hot", "recovered"))
+        print("-" * 60)
         cold = heat[0][1] if heat else None
         for rest in rests:
             bias(True)
             dwell(args.soak_s)
+
+            # THE HOT REFERENCE IS MEASURED PER PROBE, immediately before the
+            # rest, instead of being taken once from the end of the heating
+            # phase.
+            #
+            # That single change removes the error that wrecked the first
+            # attempt.  Normalizing against a fully settled reference while
+            # each probe actually started from a partly settled device made
+            # every recovery look larger than it was, and the time constant
+            # derived from it came out 19 s against the heating curve's 47 s.
+            # A reference taken from the same device, seconds before the rest,
+            # cannot disagree with itself that way - and it stays honest even
+            # if the soak is too short, because then BOTH ends are too cool.
+            hotr, _ = read()
+            hot = hotr[3] if hotr else None
+
             bias(False)
             dwell(rest) if rest > 5.0 else time.sleep(rest)
             bias(True)
             r, rb = read()
-            if not r:
+            if not r or not hot:
                 print("%9.2f   no reading" % rest)
                 continue
             ic = r[3]
-            dT = (ic / cold - 1.0) / 0.077 if cold else 0.0
-            # 0% = as hot as the soak left it, 100% = back to the cold start.
-            frac = ((hot - ic) / (hot - cold) * 100.0) if hot and cold and hot != cold else float("nan")
-            print("%9.2f %12.5f %10.2f %9.1f%%" % (rest, ic * 1e3, dT, frac))
+            dT_hot = (hot / cold - 1.0) / 0.077 if cold else 0.0
+            frac = ((hot - ic) / (hot - cold) * 100.0) \
+                if cold and hot != cold else float("nan")
+            print("%9.2f %12.5f %12.5f %10.2f %9.1f%%"
+                  % (rest, hot * 1e3, ic * 1e3, dT_hot, frac))
     finally:
         send(sp, "E %d 0" % b, 0.3)
         send(sp, "E %d 0" % c, 0.3)
