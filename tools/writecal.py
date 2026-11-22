@@ -72,11 +72,16 @@ MEASURED = {
         # Section 4b: the short is a 0 V reference, so these are separated.
         "adc_offset_v": 1.685e-3,
         "src_offset_v": 11.503e-3,
-        # i_meas_rout IS DELIBERATELY NOT WRITTEN, and the reason is the most
-        # expensive thing learned today.
+        # NOW FROM THE OFF-STATE FIT, as a PAIR - see tools/offstatefit.py and
+        # docs/offstatefit-2026-11-21.capture.txt.  25 points, residual 40 nA
+        # rms, which is the instrument's own noise floor.
+        "i_meas_rout": 0.006104,
+        "i_meas_offset": -2002,
         #
-        # It was written once, as 0.005236 from section 4, and it broke this
-        # channel's current reading: base current fell to 2.5 uA where it
+        # The history is worth keeping, because the failure is instructive.
+        # i_meas_rout was first written as 0.005236, derived from a 1 kohm load
+        # with i_meas_offset taken on trust at its typical -2420.  That broke
+        # this channel's current reading: base current fell to 2.5 uA where it
         # should have been about 30 uA, and beta came out 659 on a BD139.
         #
         # WHY.  amps = (icode + vcode*rout - i_meas_offset) * i_meas_lsb.  At
@@ -93,9 +98,6 @@ MEASURED = {
         # at every voltage, so fitting ic_code = a + b*vc_code over a voltage
         # sweep gives i_meas_rout = -b AND i_meas_offset = a, both exactly and
         # with no LSB sizes involved.  They come as a PAIR or not at all.
-        #
-        # That needs the DUT disconnected, so it waits.
-        "i_meas_rout": None,
         # Section 5: the limiter into a short, where V_out is near zero.
         "ilim_scale": 0.99351,
         "ilim_offset_a": -149.28e-6,
@@ -108,10 +110,16 @@ MEASURED = {
         "gain_err_frac": 0.001115,
         "adc_offset_v": None,
         "src_offset_v": 3.764e-3,
-        "i_meas_rout": None,
+        # Off-state fit, as a pair.  25 points, residual 49 nA rms.  This
+        # reproduces an earlier off-state fit on this board to four figures
+        # (0.005569 against 0.005567), which is the only cross-check either
+        # measurement has.
+        "i_meas_rout": 0.005569,
+        "i_meas_offset": -1483,
         "ilim_scale": None,
         "ilim_offset_a": None,
-        "note": "slot 0: offset NOT separated (no short applied); gain only",
+        "note": "slot 0: cross-coupling pair measured; offset NOT separated "
+                "(no short applied); limiter not swept",
     },
 }
 
@@ -119,7 +127,7 @@ MEASURED = {
 P_V_SRC_OFF, P_V_SRC_LSB = 1 << 0, 1 << 1
 P_I_PU_OFF, P_I_PU_LSB = 1 << 2, 1 << 3
 P_V_MEAS_OFF, P_V_MEAS_LSB = 1 << 6, 1 << 7
-P_I_MEAS_ROUT = 1 << 9
+P_I_MEAS_ROUT, P_I_MEAS_OFF = 1 << 9, 1 << 10
 P_GAIN_LUMPED = 1 << 14
 
 MAGIC, VERSION, METHOD_VER = 0x5343, 2, 1
@@ -161,12 +169,23 @@ def build(slot):
     notes.append("v_src_offset %+d codes (%.3f mV of source offset)"
                  % (-d, m["src_offset_v"] * 1e3))
 
-    # --- cross-coupling ----------------------------------------------------
-    if m["i_meas_rout"] is not None:
+    # --- cross-coupling, as a pair -----------------------------------------
+    # WRITTEN TOGETHER OR NOT AT ALL.  The two are degenerate at any single
+    # operating voltage, so writing one while leaving the other typical is how
+    # slot 1's current reading was broken once already.  Requiring both to be
+    # present makes that unrepeatable rather than merely discouraged.
+    if m.get("i_meas_rout") is not None and m.get("i_meas_offset") is not None:
         c["i_meas_rout"] = m["i_meas_rout"]
-        prov |= P_I_MEAS_ROUT
-        notes.append("i_meas_rout %.6f, was %.6f typical"
-                     % (m["i_meas_rout"], TYP["i_meas_rout"]))
+        c["i_meas_offset"] = m["i_meas_offset"]
+        prov |= P_I_MEAS_ROUT | P_I_MEAS_OFF
+        notes.append("i_meas_rout %.6f (was %.6f) and i_meas_offset %+d "
+                     "(was %+d), from one off-state fit"
+                     % (m["i_meas_rout"], TYP["i_meas_rout"],
+                        m["i_meas_offset"], TYP["i_meas_offset"]))
+    elif m.get("i_meas_rout") is not None or m.get("i_meas_offset") is not None:
+        notes.append("REFUSED to write the cross-coupling: rout and "
+                     "i_meas_offset must come from one fit, and only one of "
+                     "them was supplied")
 
     # --- the source current limit -----------------------------------------
     # Delivered = G*a + B.  Solving for the pair that makes delivered == a:
