@@ -13,6 +13,7 @@
 // Pass criterion: the last line reads "# RESULT pass" with 0 failures.
 
 #include <smucal.h>
+#include <smucalrec.h>
 #include <orderpolicy.h>
 
 static uint32_t g_cases = 0;
@@ -379,6 +380,102 @@ static void testLimitConstants(void) {
 // this encoding exists at all - plus the negative-case half, because an
 // encoder is only as good as its decoder's refusal to accept rubbish.
 // ---------------------------------------------------------------------------
+// The v2 calibration record: round trip, sign extension, tamper detection.
+//
+// RUN HERE RATHER THAN ON THE WORKSTATION because this bench has no native C
+// compiler - only the Xtensa cross-toolchain, which type-checks the header but
+// cannot execute it.  The record is byte-exact by design, so the properties
+// worth asserting are byte-level, and the target is the only place they can
+// actually be observed.
+static void testCalRecord(void) {
+  Serial.println(F("- v2 calibration record"));
+
+  uint8_t b[SMU_CALREC_SIZE];
+  SmuCalRec in, out;
+
+  smuCalRecTypical(&in);
+  ok(in.provenance == 0, "a blank record claims no measured field");
+  ok(smuCalRecTypicalCount(&in) == 13, "all 13 transform fields are typicals");
+
+  // NEGATIVE VALUES IN EVERY SIGNED FIELD.  Three of the five are the real
+  // ones this bench measured, and all of them are negative - so a sign
+  // extension slip would have produced plausible-looking garbage rather than
+  // an obvious failure.
+  in.cal.v_src_offset          = -12345;
+  in.cal.i_src_pulldown_offset = -262;
+  in.cal.i_src_pullup_offset   = 324;
+  in.cal.v_meas_offset         = -1525982;
+  in.cal.i_meas_offset         = -2420;
+  in.cal.i_meas_rout           = 0.005236f;
+  in.cal.v_src_lsb             = -6.852983e-4f;
+  in.provenance     = SMU_PROV_V_SRC_OFF | SMU_PROV_I_MEAS_ROUT |
+                      SMU_PROV_GAIN_LUMPED;
+  in.cal_date       = 1795000000UL;
+  in.cal_temp_c100  = -1234;
+  in.ref_uncert_ppm = 25;
+  in.unit_id        = 7;
+  in.method_ver     = 3;
+
+  smuCalRecToBlob(&in, b);
+  ok(smuCalRecFromBlob(b, &out) == 1, "a written record reads back");
+  ok(out.cal.v_src_offset == -12345, "negative v_src_offset survives");
+  ok(out.cal.i_src_pulldown_offset == -262, "negative pulldown offset survives");
+  ok(out.cal.i_src_pullup_offset == 324, "positive pullup offset survives");
+  ok(out.cal.v_meas_offset == -1525982, "negative i32 v_meas_offset survives");
+  ok(out.cal.i_meas_offset == -2420, "negative i32 i_meas_offset survives");
+  ok(out.cal.i_meas_rout == 0.005236f, "float rout is bit-exact");
+  ok(out.cal.v_src_lsb == -6.852983e-4f, "negative float lsb is bit-exact");
+  ok(out.cal_date == 1795000000UL, "cal_date survives");
+  ok(out.cal_temp_c100 == -1234, "negative temperature survives");
+  ok(out.ref_uncert_ppm == 25, "reference uncertainty survives");
+  ok(out.unit_id == 7, "unit_id survives");
+  ok(out.method_ver == 3, "method_ver survives");
+  ok(out.provenance == in.provenance, "provenance survives");
+  ok(out.from_v1 == 0, "a v2 record is not flagged as v1");
+  ok(smuCalRecTypicalCount(&out) == 11, "two measured, eleven typical");
+
+  // EVERY BYTE BEFORE THE CRC MUST AFFECT THE CRC.  A record whose trailing
+  // fields fell outside the checksummed span would validate after being
+  // tampered with, and the fields most likely to fall off the end are the
+  // traceability ones added last.
+  bool allCaught = true;
+  for (uint8_t i = 0; i < SMU_CR_CRC32; i++) {
+    uint8_t t[SMU_CALREC_SIZE];
+    memcpy(t, b, sizeof(t));
+    t[i] = (uint8_t)(t[i] ^ 0x01);
+    SmuCalRec junk;
+    if (smuCalRecFromBlob(t, &junk) != 0) allCaught = false;
+  }
+  ok(allCaught, "a flipped bit anywhere before the CRC is refused");
+
+  // A blank 24LC025 reads as all ones; an erased one as all zeros.  Neither
+  // may be mistaken for a record, and the all-zeros case is the dangerous one
+  // because a zeroed cal converts every reading to zero without complaint.
+  SmuCalRec junk;
+  memset(b, 0xFF, sizeof(b));
+  ok(smuCalRecFromBlob(b, &junk) == 0, "an all-ones blob is refused");
+  memset(b, 0x00, sizeof(b));
+  ok(smuCalRecFromBlob(b, &junk) == 0, "an all-zeros blob is refused");
+
+  // A refused read must not disturb what the caller already had, so typicals
+  // stay in place instead of being half-overwritten by a bad record.
+  smuCalRecTypical(&out);
+  out.unit_id = 99;
+  smuCalRecFromBlob(b, &out);
+  ok(out.unit_id == 99, "a refused read leaves the record untouched");
+
+  // AND THE WORDING IS A TEST.  An uncalibrated board produces perfectly
+  // usable readings with a known gain error; a note calling them unusable
+  // would stop work worth doing.  Missing traceability never condemns data.
+  char note[160];
+  smuCalRecTypical(&in);
+  smuCalRecProvenanceNote(&in, note, sizeof(note));
+  ok(strstr(note, "unusable") == NULL && strstr(note, "invalid") == NULL,
+     "a typical record is not described as unusable");
+  Serial.print(F("    note: "));
+  Serial.println(note);
+}
+
 static void testF32Hex(void) {
   Serial.println(F("- float-over-link hex encoding"));
 
@@ -447,6 +544,7 @@ static void runAll(void) {
   testEepromUnpack();
   testLimitConstants();
   testF32Hex();
+  testCalRecord();
 
   Serial.println();
   Serial.print(F("# "));
