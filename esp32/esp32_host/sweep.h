@@ -50,6 +50,34 @@ typedef enum {
   SQ_COOL
 } SeqPhase;
 
+// How the V_CE axis distributes its points.
+//
+// NAMED AFTER THE FIELD'S OWN VOCABULARY, not after what it is for.  SPICE has
+// said LIN, DEC and OCT since the 1970s and every SMU says "linear /
+// logarithmic / list", so a sweep that crowds its points gets described in
+// those terms rather than in a word coined here.  An earlier version of this
+// carried a single exponent called `vce_warp`; "warp" is established for
+// distorting an axis in DSP and imaging but not for placing sweep points, and
+// one exponent could not serve several curves at once anyway.
+//
+// THE PIECEWISE KINDS EXIST BECAUSE THE KNEE MOVES.  V_CE(sat) rises with
+// collector current - measured on a BD139 at 0.12 V on the 0.7 mA curve and
+// past 0.27 V at 32 mA - so the interesting span is not the same for every
+// curve in a family, and a single smooth warp over-resolves the bottom curves
+// while under-resolving the top ones.  A breakpoint with its own point budget
+// lets the dense region be placed where the knees actually are.
+typedef enum {
+  CT_SWEEP_LIN = 0,      // even spacing; the default and the previous behavior
+  CT_SWEEP_LOG,          // logarithmic; needs vce_min > 0
+  CT_SWEEP_LIN_LIN,      // dense linear below the break, coarse linear above
+  CT_SWEEP_LIN_LOG,      // dense linear below, logarithmic above
+  CT_SWEEP_LOG_LIN,      // logarithmic below, linear above
+  CT_SWEEP_LOG_LOG,      // logarithmic both sides of the break
+  CT_SWEEP__COUNT
+} CtSweepKind;
+
+#define CT_SWEEP_IS_PIECEWISE(k) ((k) >= CT_SWEEP_LIN_LIN)
+
 typedef enum {
   CT_VERDICT_RUNNING = 0, CT_VERDICT_CLEAN, CT_VERDICT_PARTIAL,
   CT_VERDICT_ABORTED, CT_VERDICT_FAULTED
@@ -65,11 +93,16 @@ typedef struct {
   float    vce_min, vce_max;
   uint8_t  n_vce;
 
-  // Point spacing along the V_CE axis: v = vce_min + span * t^vce_warp.
-  // 1.0 is even spacing and is the default; above 1 crowds points toward
-  // vce_min, where the knee is.  See vceAt() for why an exponent rather than
-  // log spacing.
-  float    vce_warp;
+  // How the V_CE axis distributes its points.  See CtSweepKind and vceAt().
+  //
+  // THE PURPOSE IS KNEE GRANULARITY - spending points where a curve bends and
+  // saving them where it is flat.  That is deliberately not what the parameter
+  // is NAMED, because the mechanism is a sweep type and the field has standard
+  // words for those; the intent belongs in the label on the page and in this
+  // comment, not in an invented term.
+  uint8_t  vce_sweep;        // CtSweepKind
+  float    vce_break;        // piecewise breakpoint, volts
+  uint8_t  vce_n_low;        // points at or below the breakpoint
 
   float    ilim_coll_a;
   float    ilim_base_a;

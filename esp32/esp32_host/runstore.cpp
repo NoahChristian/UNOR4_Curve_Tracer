@@ -107,7 +107,7 @@ uint32_t runstoreOpen(const CtPlan *p) {
     (double)p->vce_min, (double)p->vce_max, p->n_vce,
     (double)p->ilim_coll_a, (double)p->ilim_base_a,
     p->order, (unsigned long)p->settle_ms, (unsigned long)p->cool_ms,
-    (double)p->vce_warp,
+    p->vce_sweep, (double)p->vce_break, p->vce_n_low,
     (double)p->p_max_w);
 
   for (uint8_t i = 0; i < p->n_vbe && n > 0 && n < (int)sizeof(buf); i++) {

@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "28649053"
-#define PAGE_CONTROL_BYTES 6100
+#define PAGE_CONTROL_BUILD "d36db39a"
+#define PAGE_CONTROL_BYTES 6671
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -112,10 +112,22 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
     <label>I<sub>C</sub> limit (A) <input id="f-ilimc" value="0.020"></label>
     <label>I<sub>B</sub> limit (A) <input id="f-ilimb" value="0.002"></label>
     <label>Settle (ms) <input id="f-settle" value="250"></label>
-    <label>V<sub>CE</sub> spacing <input id="f-warp" value="1.0">
-      <span class="hint">1.0 is even. Above 1 crowds points toward 0 V where
-        the knee is: at 2.0 the first steps are tens of millivolts and the
-        last over a volt.</span></label>
+    <label>V<sub>CE</sub> sweep
+      <select id="f-sweep">
+        <option value="0" selected>linear</option>
+        <option value="1">logarithmic</option>
+        <option value="2">piecewise lin / lin</option>
+        <option value="3">piecewise lin / log</option>
+        <option value="4">piecewise log / lin</option>
+        <option value="5">piecewise log / log</option>
+      </select>
+      <span class="hint">knee granularity: a piecewise sweep spends most of
+        its points below the breakpoint, where the curve bends, and the rest
+        across the flat part. Logarithmic needs V<sub>CE</sub> min above
+        0.</span></label>
+    <label>Breakpoint (V) <input id="f-break" value="0.5"></label>
+    <label>Points below break <input id="f-nlow" value="0">
+      <span class="hint">0 = half of them</span></label>
     <label>Cool at 0 V (ms) <input id="f-cool" value="0">
       <span class="hint">0 = off. Rests both channels at a real 0 V before
         every point so each starts from the same temperature. Costs this long
@@ -173,7 +185,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.bb80ef.js"></script>
+<script src="/a/app.8e893b.js"></script>
 </body>
 </html>
 )HTMLTPL";

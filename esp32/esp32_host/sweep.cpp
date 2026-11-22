@@ -59,8 +59,6 @@
 
 #define GATE_SETTLE_MIN_MS   150UL   // below one conversion no window is clean
 #define GATE_COOL_MAX_MS   10000UL   // paid per point, so a careless value is a very long run
-#define GATE_WARP_MIN         0.25f   // crowds toward vce_max
-#define GATE_WARP_MAX         4.00f   // crowds toward vce_min, where the knee is
 #define GATE_POINTS_MAX      4096
 
 typedef enum {
@@ -110,7 +108,9 @@ void seqPlanDefaults(CtPlan *p) {
   p->order       = ORD_INTERLEAVED;
   p->settle_ms   = 250UL;
   p->cool_ms     = 0UL;        // off unless asked for; it costs run time
-  p->vce_warp    = 1.0f;       // even spacing; 1.0 is exactly the old behavior
+  p->vce_sweep   = CT_SWEEP_LIN;   // even spacing, exactly the old behavior
+  p->vce_break   = 0.5f;           // only consulted by the piecewise kinds
+  p->vce_n_low   = 0;              // 0 means "half the points", filled at arm
   p->p_max_w     = 0.300f;
 }
 
@@ -230,19 +230,42 @@ uint8_t seqGate(const CtPlan *p) {
     return G_POWER;
   }
 
-  // Bounded both ways, and NaN refused explicitly.  A warp of 0 makes every
-  // point land on vce_max, and a very large one collapses them all onto
-  // vce_min - both are degenerate axes that would run to completion and
-  // produce a plausible-looking file full of repeated setpoints.  The range
-  // covers useful crowding in either direction without reaching either
-  // collapse.
-  if (isnan(p->vce_warp) ||
-      p->vce_warp < GATE_WARP_MIN || p->vce_warp > GATE_WARP_MAX) {
-    snprintf(gWhy, sizeof(gWhy),
-             "vce_warp=%.3f outside %.2f..%.2f; 1.0 is even spacing",
-             (double)p->vce_warp, (double)GATE_WARP_MIN,
-             (double)GATE_WARP_MAX);
+  if (p->vce_sweep >= CT_SWEEP__COUNT) {
+    snprintf(gWhy, sizeof(gWhy), "vce_sweep=%u, limit is 0..%d",
+             p->vce_sweep, CT_SWEEP__COUNT - 1);
     return G_V_RANGE;
+  }
+
+  // A logarithmic segment cannot start at zero, and a curve family almost
+  // always wants vce_min = 0.  Refused rather than silently rescaled, because
+  // a sweep that quietly started somewhere else would report the range it was
+  // asked for and measure a different one.
+  if ((p->vce_sweep == CT_SWEEP_LOG || p->vce_sweep == CT_SWEEP_LOG_LIN ||
+       p->vce_sweep == CT_SWEEP_LOG_LOG) && p->vce_min <= 0.0f) {
+    snprintf(gWhy, sizeof(gWhy),
+             "a logarithmic low segment needs vce_min > 0, not %.4f",
+             (double)p->vce_min);
+    return G_V_RANGE;
+  }
+
+  if (CT_SWEEP_IS_PIECEWISE(p->vce_sweep)) {
+    // The breakpoint must be strictly inside the range, or one segment gets
+    // every point and the other none - an axis that runs to completion and
+    // produces a plausible file with half its span unmeasured.
+    if (isnan(p->vce_break) ||
+        p->vce_break <= p->vce_min || p->vce_break >= p->vce_max) {
+      snprintf(gWhy, sizeof(gWhy),
+               "vce_break=%.4f must lie strictly between %.4f and %.4f",
+               (double)p->vce_break, (double)p->vce_min, (double)p->vce_max);
+      return G_V_RANGE;
+    }
+    // Both segments need points, and the low one needs two to span its ends.
+    if (p->vce_n_low < 2 || p->vce_n_low > p->n_vce - 1) {
+      snprintf(gWhy, sizeof(gWhy),
+               "vce_n_low=%u, limit is 2..%u for n_vce=%u",
+               p->vce_n_low, (unsigned)(p->n_vce - 1), p->n_vce);
+      return G_V_RANGE;
+    }
   }
 
   // Bounded, not refused for being zero: zero is off and is the default.  The
@@ -299,33 +322,63 @@ uint32_t seqEstimateMs(const CtPlan *p) {
 
 /* --------------------------------------------------------------- start --- */
 
+static float vceForIndex(const CtPlan *p, uint16_t idx);
+
 static float vceAt(const CtPlan *p, uint16_t visit, uint32_t *idxOut) {
   const uint32_t idx =
       ctVisitIndex((CtOrderPolicy)p->order, p->n_vce, visit, 0);
   if (idxOut) *idxOut = idx;
   if (p->n_vce < 2) return p->vce_min;
 
-  // Fractional position along the axis, then warped by an exponent.
-  //
-  //     v = vce_min + (vce_max - vce_min) * t^warp,   t = idx / (n - 1)
-  //
-  // warp > 1 crowds points toward vce_min, which is where a transistor keeps
-  // everything interesting: V_CE(sat) sits near 0.1 to 0.2 V while linear
-  // 17-point spacing over 0 to 11 V puts the FIRST STEP at 0.69 V, so the
-  // entire knee falls inside one interval.  At warp = 2 the first steps are
-  // about 43 mV and the last about 1.3 V, which is the right way round.
-  //
-  // AN EXPONENT RATHER THAN LOG SPACING, for two reasons.  Log cannot include
-  // zero, and V_CE = 0 is a point worth having - it is the saturation corner.
-  // And warp = 1 reproduces the previous linear spacing EXACTLY, so it is the
-  // default and no stored run or existing plan changes meaning.
-  //
-  // The endpoints are exact either way: t = 0 gives vce_min and t = 1 gives
-  // vce_max for any warp, so the axis never quietly stops short of what was
-  // asked for.
-  const float t = (float)idx / (float)(p->n_vce - 1);
-  const float w = (p->vce_warp > 0.0f) ? powf(t, p->vce_warp) : t;
-  return p->vce_min + (p->vce_max - p->vce_min) * w;
+  return vceForIndex(p, (uint16_t)idx);
+}
+
+// One index to one V_CE, for whichever sweep kind the plan asked for.
+//
+// EVERY KIND HITS BOTH ENDPOINTS EXACTLY - index 0 gives vce_min and the last
+// index gives vce_max - so an axis never quietly stops short of what was asked
+// for, and a plan's stated range is always the range it measured.
+static float vceForIndex(const CtPlan *p, uint16_t idx) {
+  const uint16_t n = p->n_vce;
+  if (n < 2) return p->vce_min;
+
+  const float lo = p->vce_min, hi = p->vce_max;
+
+  if (!CT_SWEEP_IS_PIECEWISE(p->vce_sweep)) {
+    const float t = (float)idx / (float)(n - 1);
+    if (p->vce_sweep == CT_SWEEP_LOG && lo > 0.0f) {
+      return lo * powf(hi / lo, t);
+    }
+    return lo + (hi - lo) * t;      // CT_SWEEP_LIN, and log's safe fallback
+  }
+
+  // Piecewise.  The low segment holds n_low points and spans [lo, brk]
+  // inclusive at BOTH ends; the high segment holds the rest and spans
+  // (brk, hi], so the breakpoint appears exactly once rather than twice.
+  const float brk = p->vce_break;
+  const uint16_t nLow = p->vce_n_low;
+  const bool logLow = (p->vce_sweep == CT_SWEEP_LOG_LIN ||
+                       p->vce_sweep == CT_SWEEP_LOG_LOG);
+  const bool logHigh = (p->vce_sweep == CT_SWEEP_LIN_LOG ||
+                        p->vce_sweep == CT_SWEEP_LOG_LOG);
+
+  if (idx < nLow) {
+    if (nLow < 2) return lo;
+    const float t = (float)idx / (float)(nLow - 1);
+    // A logarithmic low segment cannot start at zero, and zero is exactly
+    // where a curve tracer wants its first point - the saturation corner.  So
+    // a log request from zero falls back to linear rather than refusing: the
+    // gate already warned, and losing V_CE = 0 would cost more than the
+    // spacing gains.
+    if (logLow && lo > 0.0f) return lo * powf(brk / lo, t);
+    return lo + (brk - lo) * t;
+  }
+
+  const uint16_t nHigh = (uint16_t)(n - nLow);
+  if (nHigh < 1) return brk;
+  const float t = (float)(idx - nLow + 1) / (float)nHigh;
+  if (logHigh && brk > 0.0f) return brk * powf(hi / brk, t);
+  return brk + (hi - brk) * t;
 }
 
 bool seqStart(const CtPlan *p, uint32_t *runIdOut) {

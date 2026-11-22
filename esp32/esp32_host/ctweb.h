@@ -103,7 +103,17 @@ static bool ctPlanFromArgs(CtPlan *p) {
   p->order       = (uint8_t)ctArgI("order", p->order);
   p->settle_ms   = (uint32_t)ctArgI("settle_ms", (long)p->settle_ms);
   p->cool_ms     = (uint32_t)ctArgI("cool_ms", (long)p->cool_ms);
-  p->vce_warp    = ctArgF("vce_warp", p->vce_warp);
+  p->vce_sweep   = (uint8_t)ctArgI("vce_sweep", p->vce_sweep);
+  p->vce_break   = ctArgF("vce_break", p->vce_break);
+  p->vce_n_low   = (uint8_t)ctArgI("vce_n_low", p->vce_n_low);
+
+  // An unstated split means half the points below the break.  Filled HERE,
+  // where the plan is built, rather than inside vceForIndex(): the gate checks
+  // this field and /api/sweep/plan reports it, so a value invented later would
+  // be one the caller was never shown and the dry run never checked.
+  if (CT_SWEEP_IS_PIECEWISE(p->vce_sweep) && p->vce_n_low == 0) {
+    p->vce_n_low = (uint8_t)(p->n_vce / 2);
+  }
   p->p_max_w     = ctArgF("p_max_w", p->p_max_w);
 
   if (gCtSrv->hasArg("vbe")) {
