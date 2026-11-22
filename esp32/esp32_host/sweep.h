@@ -283,6 +283,10 @@ uint32_t    seqElapsedMs(void);
 uint32_t    seqCoolMaxSeenMs(void);
 uint32_t    seqEstimateMs(const CtPlan *p);
 uint32_t    seqThermalPoints(const CtPlan *p);
+
+// Rows this plan will produce, per class.  Use this rather than
+// n_vbe * n_vce, which is only the curve family's arithmetic.
+uint32_t    seqPlanPoints(const CtPlan *p);
 CtVerdict   seqVerdict(void);
 const char *seqVerdictName(CtVerdict v);
 const char *seqWhy(void);

@@ -119,7 +119,17 @@ static float     gThPowerTarget = 0.0f;   // watts, 0 until the step begins
 
 static bool      gOwns       = false;
 
+// WHAT WAS COMMANDED, not what the plan holds.  Both are recorded on every
+// row, and for three of the four classes they are not the same thing: a
+// noise run parks the base at 0 V, a linearity run drives both channels to
+// the swept voltage, and a thermal run holds vbe[0] for the whole run
+// regardless of gCurve, which there counts phases rather than curves.
+// row.vbe_cmd used to be written straight from gPlan.vbe[gCurve], so a noise
+// record claimed a 0.600 V bias that was never applied - a row describing a
+// measurement that did not happen, which is worse than a missing column
+// because it reads as evidence.
 static float     gVceNow     = 0.0f;
+static float     gVbeNow     = 0.0f;
 
 /* --------------------------------------------------------------- gates --- */
 
@@ -460,6 +470,25 @@ uint8_t seqGate(const CtPlan *p) {
 
 // How many samples a thermal run will take, give or take.  One group read is
 // about 330 ms and the settle is paid once per phase, not per point.
+// HOW MANY ROWS THIS PLAN WILL PRODUCE, in one place.
+//
+// This expression existed three times - here in seqStart, and open-coded as
+// `n_vbe * n_vce` at both of ctweb.h's reporting sites - and only the first
+// copy knew about the classes.  So /api/sweep answered "points":68 for a
+// 64-sample noise run and "points":68 for a thermal run that records on a
+// clock, each being the family's arithmetic applied to a plan that is not a
+// family.  Wrong in the response that tells the caller what was accepted,
+// which is the one place a caller checks that the instrument understood.
+uint32_t seqPlanPoints(const CtPlan *p) {
+  if (!p) return 0;
+  switch (p->mclass) {
+    case CT_CLASS_THERMAL: return seqThermalPoints(p);
+    case CT_CLASS_NOISE:   return p->n_samples;
+    case CT_CLASS_SELFLIN: return p->n_vce;
+    default:               return (uint32_t)p->n_vbe * (uint32_t)p->n_vce;
+  }
+}
+
 uint32_t seqThermalPoints(const CtPlan *p) {
   if (!p) return 0;
   const uint32_t secs = p->base_s + p->step_s + p->relax_s;
@@ -577,20 +606,7 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   // rather than a fact - the real number depends on how long each group read
   // takes.  Estimated here only so progress can be reported as a fraction;
   // SQ_ADVANCE ends each phase on the clock, never on this count.
-  switch (gPlan.mclass) {
-    case CT_CLASS_THERMAL:
-      gTotal = (uint16_t)seqThermalPoints(&gPlan);
-      break;
-    case CT_CLASS_NOISE:
-      gTotal = gPlan.n_samples;
-      break;
-    case CT_CLASS_SELFLIN:
-      gTotal = gPlan.n_vce;
-      break;
-    default:
-      gTotal = (uint16_t)((uint32_t)gPlan.n_vbe * (uint32_t)gPlan.n_vce);
-      break;
-  }
+  gTotal = (uint16_t)seqPlanPoints(&gPlan);
   gStartMs = millis();
   gDueMs   = gStartMs;
   gOwns    = true;
@@ -756,7 +772,26 @@ void seqPump(void) {
       // new phase or a new read path, the abstraction would not be real.
       if (gPlan.mclass == CT_CLASS_NOISE) {
         gVceNow = gPlan.noise_v;
-        linkSetpoint(gPlan.slot_base, gPlan.vbe[0],
+        // THE BASE CHANNEL IS PARKED AT 0 V, NOT AT vbe[0].  A noise run has
+        // no DUT: what it measures is the instrument, and four other figures
+        // are allowed to quote it - the gain-measurement floor, the dut/floor
+        // ratio test, instrument_err_lsb, and the per-point SD outlier
+        // threshold.  A floor contaminated by a DUT is worse than no floor,
+        // because every one of those gets quietly wider and still looks like
+        // a measurement.
+        //
+        // This read vbe[0] until it was measured.  vbe[0] defaults to 0.600 V,
+        // which the noise form never offers and the caller therefore never
+        // set, so a run billed as the instrument's own floor sat forward-
+        // biasing whatever was on the bench.  With a BD139 connected that was
+        // 159 uA through the junction, and it showed: ic SD 4529 nA against a
+        // predicted 25-45 nA, and a first half four times noisier than the
+        // second as the junction came to temperature.  The form was right and
+        // the firmware read a field from a different class anyway - the exact
+        // hazard the form's own comment describes, with the polarity
+        // reversed.  See docs/noise-floor-2026-11-22.md.
+        gVbeNow = 0.0f;
+        linkSetpoint(gPlan.slot_base, gVbeNow,
                      gPlan.ilim_base_a, gPlan.ilim_base_a);
         linkSetpoint(gPlan.slot_coll, gPlan.noise_v,
                      gPlan.ilim_coll_a, gPlan.ilim_coll_a);
@@ -776,6 +811,7 @@ void seqPump(void) {
         // measured in axis order cannot be told apart from drift.
         const float v = vceAt(&gPlan, gVisit, NULL);
         gVceNow = v;
+        gVbeNow = v;        // both channels, same node, same commanded volts
         linkSetpoint(gPlan.slot_base, v,
                      gPlan.selflin_ilim_a, gPlan.selflin_ilim_a);
         linkSetpoint(gPlan.slot_coll, v,
@@ -789,6 +825,7 @@ void seqPump(void) {
         const float vce = (gCurve == CT_TH_STEP) ? gPlan.vce_max
                                                  : gPlan.vce_low;
         gVceNow = vce;
+        gVbeNow = gPlan.vbe[0];   // held all run; gCurve here is the phase
         linkSetpoint(gPlan.slot_base, gPlan.vbe[0],
                      gPlan.ilim_base_a, gPlan.ilim_base_a);
         linkSetpoint(gPlan.slot_coll, vce,
@@ -800,6 +837,7 @@ void seqPump(void) {
       }
       uint32_t idx = 0;
       gVceNow = vceAt(&gPlan, gVisit, &idx);
+      gVbeNow = gPlan.vbe[gCurve];
       linkSetpoint(gPlan.slot_base, gPlan.vbe[gCurve],
                    gPlan.ilim_base_a, gPlan.ilim_base_a);
       linkSetpoint(gPlan.slot_coll, gVceNow,
@@ -892,7 +930,7 @@ void seqPump(void) {
       row.visit     = gVisit;
       row.idx       = (uint16_t)idx;
       row.t_ms      = now - gStartMs;
-      row.vbe_cmd   = gPlan.vbe[gCurve];
+      row.vbe_cmd   = gVbeNow;
       row.vce_cmd   = gVceNow;
       row.vbe       = b->volts;
       row.ib        = b->amps;

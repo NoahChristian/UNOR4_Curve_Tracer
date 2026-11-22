@@ -367,7 +367,7 @@ static void ctwebRoutes(WebServer &server) {
       "{\"pass\":%s,\"gate\":\"%s\",\"why\":\"%s\","
       "\"points\":%u,\"est_s\":%lu}",
       g == 0 ? "true" : "false", seqGateName(g), seqGateWhy(),
-      (unsigned)(p.n_vbe * p.n_vce),
+      (unsigned)seqPlanPoints(&p),
       (unsigned long)(seqEstimateMs(&p) / 1000UL));
     // 200 even on a refusal: the dry run answered the question it was asked.
     ctSendJson(200, b, n, sizeof(b));
@@ -403,7 +403,7 @@ static void ctwebRoutes(WebServer &server) {
     char b[224];
     const int n = snprintf(b, sizeof(b),
       "{\"run_id\":%lu,\"points\":%u,\"est_s\":%lu,\"poll_ms\":%d}",
-      (unsigned long)id, (unsigned)(p.n_vbe * p.n_vce),
+      (unsigned long)id, (unsigned)seqPlanPoints(&p),
       (unsigned long)(seqEstimateMs(&p) / 1000UL), CTWEB_POLL_MS);
     ctSendJson(202, b, n, sizeof(b));       // accepted, result is elsewhere
   });
