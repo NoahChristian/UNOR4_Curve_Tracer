@@ -32,7 +32,7 @@ import os
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VENDORED = os.path.join(REPO, "esp32", "esp32_host")
+VENDORED = os.path.join(REPO, "shared")
 
 # Relative to the upstream root.  Only the emitter is vendored: this board
 # writes reports and does not read them, and vendoring a parser nothing calls

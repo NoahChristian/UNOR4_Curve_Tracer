@@ -174,14 +174,51 @@ Conforms to **whoami schema 1.0005** or any later revision of major 1.
 `?major=<n>` negotiates; a major this board cannot emit returns the two
 preamble lines and stops, which is a successful read rather than an error.
 
+### Both halves answer
+
+This instrument is two processors with two independently flashed images that
+must agree about one link protocol, so each has its own identity and its own
+`appid` token. The RA4M1 answers `W?` on the link or on its USB console, and
+the host relays it:
+
+```
+GET /api/whoami?dev=slave
+
+appid      curvetracer-io fw iowho1
+board      arduino/renesas_uno/unor4wifi (RA4M1)
+slots      2
+slotmask   0x03
+outputs    safe
+lease      10000 ms
+```
+
+Those last four are things **only that half knows** — it owns the I2C bus,
+the calibration records and every code/SI conversion. The host cannot answer
+them about the slave without asking.
+
+**It matters most now that the RA4M1 can be reflashed over the air** (see
+[`docs/slave-ota.md`](docs/slave-ota.md)): "which I/O firmware is actually on
+there" stopped being answerable by remembering what you last uploaded.
+
+The host **relays verbatim and does not re-render**. A relay that reformats a
+report is a second emitter whose conformance nobody checks. It is cached from
+discovery rather than fetched per request, because a request-time fetch means
+a synchronous wait inside an HTTP handler for a reply whose format has no
+terminator; discovery already runs at boot and on every detected slave
+reboot, which are exactly the moments the answer can change.
+
+`shared/whoami_core.{c,h}` is compiled into **both** images — the same rule
+`smucal.h` follows, for the same reason.
+
 **Ungated, deliberately.** Identity is a *claim* — anything that can answer on
 this port can make it — so there is nothing in the report to protect, and
 requiring a token to find out what a board is defeats the point of asking.
 Nothing in it may ever carry a secret; `attest` is `none` and that is honest.
 
-**The core is vendored, not depended on.** `whoami_core.{c,h}` are
+**The core is vendored, not depended on.** `shared/whoami_core.{c,h}` are
 byte-identical copies of the reference emitter and are not edited here;
-`whoami.cpp` supplies only this board's values. A build that needed a
+`esp32/esp32_host/whoami.cpp` and `ra4m1/ra4m1_io/iowhoami.h` supply only
+their own board's values. A build that needed a
 neighboring checkout would break for anyone who has only this repository, and
 would silently change what this firmware compiles whenever the neighbor was
 edited. The copy is kept honest by comparison rather than by intention:

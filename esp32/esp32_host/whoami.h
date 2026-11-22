@@ -33,7 +33,7 @@ is the honest answer; see SPEC.md on why a claim is not evidence.
 #pragma once
 
 #include <stddef.h>
-#include "whoami_core.h"
+#include <whoami_core.h>
 
 // Assemble the identity once.  Call from setup() AFTER healthBegin() and
 // after the OTA layer has resolved the running partition, because both are

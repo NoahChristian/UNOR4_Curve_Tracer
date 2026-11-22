@@ -193,6 +193,12 @@ static SlotState gSt[8];
 static uint32_t gLastRxMs[2] = { 0, 0 };
 static bool     gEverRx[2]   = { false, false };
 
+// AFTER the globals above, not with the other includes at the top: this
+// header reads gSlotCount, gSlotMask, gSafeByLease and gSt to report what
+// this half is actually doing, and an .ino is one translation unit so the
+// declarations have to precede it.
+#include "iowhoami.h"
+
 /* ----------------------------------------------------------------- note --- */
 
 static void note(const char *s) {
@@ -574,6 +580,20 @@ static void handleLine(char *s) {
   if (!verb) return;
 
   if (!strcmp(verb, "P?")) { emitPing(); return; }
+
+  // IDENTITY.  `W?` alone answers in this image's major; `W? <n>` negotiates,
+  // and a major this image cannot emit gets the preamble and stops - which is
+  // a successful read, not an error.  Try `W? 9999`.
+  //
+  // It answers on whichever stream asked, so the same report reaches the host
+  // over the link and a person over USB without a second code path.  Ungated:
+  // identity is a claim anything on the wire could make, so there is nothing
+  // in it to protect - and this half holds no token to gate it with anyway.
+  if (!strcmp(verb, "W?")) {
+    const char *m = nextTok(&cur);
+    iowhoReport(gOut, m ? atoi(m) : WHOAMI_CORE_MAJOR);
+    return;
+  }
 
   if (!strcmp(verb, "B?")) {
     // Re-run discovery rather than answering from cache.  The host asks for

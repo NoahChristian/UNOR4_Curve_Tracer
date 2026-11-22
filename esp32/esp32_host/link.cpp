@@ -33,6 +33,20 @@ static bool     gSetOk[LINK_MAX_SLOTS];
 
 static uint32_t gGroupSeq    = 0;
 static bool     gGroupOpen   = false;
+
+// The slave's last identity report, captured by the pump and served from
+// here.  Refreshed on discovery, which runs at host boot and on every
+// detected slave reboot - exactly the moments the answer can have changed,
+// and now that the RA4M1 can be reflashed over the air, the moments it does.
+//
+// CACHED RATHER THAN FETCHED ON DEMAND.  A request-time fetch would mean a
+// synchronous wait inside an HTTP handler on a board whose sequencer also
+// needs the loop, to collect a reply that has no terminator in its format.
+// Asking when discovery already asks costs one more line on the wire and no
+// new waiting machinery.
+static char     gWho[640]    = {0};
+static size_t   gWhoLen      = 0;
+static bool     gWhoCap      = false;
 static uint32_t gGroupSentMs = 0;
 static bool     gGroupTmo    = false;
 
@@ -230,6 +244,43 @@ static void handleLine(char *s) {
   gLastRx = millis();
   gEverRx = true;
 
+  // THE SLAVE'S IDENTITY REPORT, captured whole before nextTok() gets to it -
+  // that call writes NULs into the line to split it, and a whoami line's
+  // value is a single field that must survive intact.
+  //
+  // Telling a report line from a reply is by the FIRST SPACE, which is not a
+  // heuristic so much as a property of the two grammars: every verb this link
+  // speaks is one or two characters ("p", "rr", "!"), and every whoami label
+  // is at least five ("appid", "built", "slots").  Nothing lands in between.
+  //
+  // BOUNDED, because the spec says a reader decides how far it is willing to
+  // read and a device that never stops talking must not be able to grow a
+  // buffer.  Overflow ends the capture and keeps what fit; it does not wrap
+  // and it does not keep appending.
+  {
+    const char *sp = strchr(s, ' ');
+    const size_t firstSpace = sp ? (size_t)(sp - s) : (size_t)n;
+
+    if (!strncmp(s, "schema ", 7)) {
+      gWhoLen = 0;                 // a new report replaces the old one whole
+      gWhoCap = true;
+    } else if (gWhoCap && firstSpace < 4) {
+      gWhoCap = false;             // a reply arrived; the report is over
+    }
+
+    if (gWhoCap) {
+      if (gWhoLen + n + 2 < sizeof(gWho)) {
+        memcpy(gWho + gWhoLen, s, n);
+        gWhoLen += n;
+        gWho[gWhoLen++] = '\n';
+        gWho[gWhoLen]   = '\0';
+      } else {
+        gWhoCap = false;           // kept what fit, stopped reading
+      }
+      return;
+    }
+  }
+
   char *cur = s;
   char *verb = nextTok(&cur);
   if (!verb) return;
@@ -346,8 +397,14 @@ bool linkUp(void) {
 uint32_t linkLastRxMs(void) { return gLastRx; }
 uint32_t linkGroupSeq(void) { return gGroupSeq; }
 
+const char *linkSlaveWhoami(void) { return gWhoLen ? gWho : NULL; }
+
 void linkRequestInventory(void) {
   gInvValid = false;
+  // Identity first: it is one line out and the reply is captured by the pump
+  // like any other, so asking here costs nothing and means the host always
+  // knows which I/O firmware it is talking to.
+  SERIAL_AT.print("W?\n");
   SERIAL_AT.print("B?\n");
   for (uint8_t s = 0; s < LINK_MAX_SLOTS; s++) {
     char b[16];

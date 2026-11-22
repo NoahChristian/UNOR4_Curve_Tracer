@@ -106,6 +106,11 @@ void     linkQuiesce(void);
 void     linkResume(void);
 bool     linkQuiet(void);
 
+// The slave's last whoami report, as it arrived, or NULL if none has been
+// captured yet.  Refreshed by discovery; see link.cpp on why it is cached
+// rather than fetched when asked for.
+const char *linkSlaveWhoami(void);
+
 // Discovery, once at startup and on every detected slave reboot.  The slave
 // reads its address translator at power-on only, so a board added mid-run is
 // invisible to it and must not renumber the others.

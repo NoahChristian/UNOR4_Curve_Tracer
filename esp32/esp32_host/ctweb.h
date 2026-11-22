@@ -319,6 +319,27 @@ static void ctwebRoutes(WebServer &server) {
     static char body[1024];
     static size_t used;
     used = 0;
+
+    // ?dev=slave RELAYS THE OTHER HALF'S REPORT.  Two processors, two
+    // independently flashed images, two identities - and since the RA4M1 can
+    // now be reflashed over the air, "which I/O firmware is on there" stopped
+    // being answerable by remembering what you last uploaded.
+    //
+    // Served verbatim from the link's capture, NOT reformatted: this host is
+    // a relay, and a relay that re-renders a report is a second emitter whose
+    // conformance nobody checks.
+    if (gCtSrv->arg("dev") == "slave") {
+      const char *w = linkSlaveWhoami();
+      if (!w) {
+        gCtSrv->send(503, "text/plain; charset=utf-8",
+                     "no report captured yet; the slave answers W? at "
+                     "discovery, which runs at boot and on its reboot\n");
+        return;
+      }
+      gCtSrv->send(200, "text/plain; charset=utf-8", w);
+      return;
+    }
+
     const int major = (int)ctArgI("major", WHOAMI_CORE_MAJOR);
     whoamiReport([](void *ctx, const char *line) {
       (void)ctx;
