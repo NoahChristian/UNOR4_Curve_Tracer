@@ -106,7 +106,7 @@ uint32_t runstoreOpen(const CtPlan *p) {
     (unsigned long)id, p->slot_base, p->slot_coll,
     (double)p->vce_min, (double)p->vce_max, p->n_vce,
     (double)p->ilim_coll_a, (double)p->ilim_base_a,
-    p->order, (unsigned long)p->settle_ms, (unsigned long)p->cool_ms,
+    p->order, (unsigned long)p->settle_ms, (unsigned long)p->cool_ms, (unsigned long)p->cool_per_w_ms,
     p->vce_sweep, (double)p->vce_break, p->vce_n_low,
     (double)p->p_max_w);
 

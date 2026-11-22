@@ -103,6 +103,7 @@ static bool ctPlanFromArgs(CtPlan *p) {
   p->order       = (uint8_t)ctArgI("order", p->order);
   p->settle_ms   = (uint32_t)ctArgI("settle_ms", (long)p->settle_ms);
   p->cool_ms     = (uint32_t)ctArgI("cool_ms", (long)p->cool_ms);
+  p->cool_per_w_ms = (uint32_t)ctArgI("cool_per_w_ms", (long)p->cool_per_w_ms);
   p->vce_sweep   = (uint8_t)ctArgI("vce_sweep", p->vce_sweep);
   p->vce_break   = ctArgF("vce_break", p->vce_break);
   p->vce_n_low   = (uint8_t)ctArgI("vce_n_low", p->vce_n_low);
@@ -134,8 +135,8 @@ static void ctStatusBody(char *b, size_t cap, int *nOut) {
   *nOut = snprintf(b, cap,
     "{\"link\":{\"up\":%s,\"slots\":%u,\"mask\":%u,\"note\":\"%s\"},"
     "\"sweep\":{\"running\":%s,\"phase\":%u,\"run_id\":%lu,"
-    "\"done\":%u,\"total\":%u,\"elapsed_ms\":%lu,\"verdict\":\"%s\","
-    "\"why\":\"%s\"},"
+    "\"done\":%u,\"total\":%u,\"elapsed_ms\":%lu,\"cool_max_ms\":%lu,"
+    "\"verdict\":\"%s\",\"why\":\"%s\"},"
     "\"ota\":{\"running\":\"%s\",\"pending_confirm\":%s,"
     "\"confirm_remaining_ms\":%lu},"
     "\"token_configured\":%s,\"image_matches_board\":%s,"
@@ -147,7 +148,8 @@ static void ctStatusBody(char *b, size_t cap, int *nOut) {
     linkLastNote(),
     seqRunning() ? "true" : "false", (unsigned)seqPhase(),
     (unsigned long)seqRunId(), seqPointsDone(), seqPointsTotal(),
-    (unsigned long)seqElapsedMs(), seqVerdictName(seqVerdict()), seqWhy(),
+    (unsigned long)seqElapsedMs(), (unsigned long)seqCoolMaxSeenMs(),
+    seqVerdictName(seqVerdict()), seqWhy(),
     otaRunningLabel(), otaPendingConfirm() ? "true" : "false",
     (unsigned long)otaConfirmRemainingMs(),
     hwTokenConfigured() ? "true" : "false",

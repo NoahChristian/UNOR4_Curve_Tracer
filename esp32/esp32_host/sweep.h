@@ -127,6 +127,23 @@ typedef struct {
   // measurement.
   uint32_t cool_ms;
 
+  // Additional rest, in milliseconds PER WATT the DUT just dissipated.
+  //
+  // WHY A FIXED REST CANNOT SERVE A FAMILY.  The slow drift is the case
+  // warming, which follows AVERAGE power - P times the duty cycle
+  // t_bias/(t_bias + t_rest).  Holding that average equal across curves
+  // therefore needs t_rest proportional to P.  Measured on a BD139 with a
+  // flat 600 ms: the 3.65 mA curve's visit-order drift fell 52% while the
+  // 31 mA curve's fell 17%, and the two curves' drifts stood in the same 8.6:1
+  // ratio as their powers.  One number cleaned up the bottom of the family and
+  // left the top of it ragged.
+  //
+  // THE POWER USED IS THE ONE JUST MEASURED, not an estimate of what comes
+  // next.  The rest exists to shed the heat the previous point deposited, so
+  // the previous point's own V x I is not an approximation here - it is the
+  // quantity itself.
+  uint32_t cool_per_w_ms;
+
   // Declared, never defaulted.  A plan that does not say what the DUT can
   // dissipate is refused rather than assigned a guess, because the guess is
   // the number that would let a gate pass.
@@ -157,6 +174,10 @@ uint32_t    seqRunId(void);
 uint16_t    seqPointsDone(void);
 uint16_t    seqPointsTotal(void);
 uint32_t    seqElapsedMs(void);
+
+// The longest rest any point was actually given.  Reported because the
+// per-watt term is decided from a measurement, so no estimate can state it.
+uint32_t    seqCoolMaxSeenMs(void);
 uint32_t    seqEstimateMs(const CtPlan *p);
 CtVerdict   seqVerdict(void);
 const char *seqVerdictName(CtVerdict v);

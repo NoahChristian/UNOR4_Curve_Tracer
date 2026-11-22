@@ -107,6 +107,10 @@
     <label>Breakpoint (V) <input id="f-break" value="0.5"></label>
     <label>Points below break <input id="f-nlow" value="0">
       <span class="hint">0 = half of them</span></label>
+    <label>Cool per watt (ms/W) <input id="f-coolw" value="0">
+      <span class="hint">added to the rest, scaled by the power the DUT just
+        dissipated. A flat rest cleans up the low curves and leaves the high
+        ones ragged, because the case heats with average power.</span></label>
     <label>Cool at 0 V (ms) <input id="f-cool" value="0">
       <span class="hint">0 = off. Rests both channels at a real 0 V before
         every point so each starts from the same temperature. Costs this long

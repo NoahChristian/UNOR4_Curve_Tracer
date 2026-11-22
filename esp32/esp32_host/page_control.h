@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "d36db39a"
-#define PAGE_CONTROL_BYTES 6671
+#define PAGE_CONTROL_BUILD "49d4fdd1"
+#define PAGE_CONTROL_BYTES 6967
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -128,6 +128,10 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
     <label>Breakpoint (V) <input id="f-break" value="0.5"></label>
     <label>Points below break <input id="f-nlow" value="0">
       <span class="hint">0 = half of them</span></label>
+    <label>Cool per watt (ms/W) <input id="f-coolw" value="0">
+      <span class="hint">added to the rest, scaled by the power the DUT just
+        dissipated. A flat rest cleans up the low curves and leaves the high
+        ones ragged, because the case heats with average power.</span></label>
     <label>Cool at 0 V (ms) <input id="f-cool" value="0">
       <span class="hint">0 = off. Rests both channels at a real 0 V before
         every point so each starts from the same temperature. Costs this long
@@ -185,7 +189,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.8e893b.js"></script>
+<script src="/a/app.f0e593.js"></script>
 </body>
 </html>
 )HTMLTPL";

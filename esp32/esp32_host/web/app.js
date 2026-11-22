@@ -688,6 +688,7 @@ function planParams() {
     ilim_b: $('f-ilimb').value.trim(),
     settle_ms: $('f-settle').value.trim(),
     cool_ms: $('f-cool').value.trim(),
+    cool_per_w_ms: $('f-coolw').value.trim(),
     vce_sweep: $('f-sweep').value,
     vce_break: $('f-break').value.trim(),
     vce_n_low: $('f-nlow').value.trim(),

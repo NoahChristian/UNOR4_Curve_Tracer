@@ -59,6 +59,9 @@
 
 #define GATE_SETTLE_MIN_MS   150UL   // below one conversion no window is clean
 #define GATE_COOL_MAX_MS   10000UL   // paid per point, so a careless value is a very long run
+// 60 s/W: at the 0.26 W a BD139 draws here that is 15.6 s, past the 10 s cap,
+// so the useful range is covered and a typo of a further decimal is not.
+#define GATE_COOL_PER_W_MAX 60000UL
 #define GATE_POINTS_MAX      4096
 
 typedef enum {
@@ -84,6 +87,14 @@ static uint8_t   gCurve      = 0;   // outer axis position
 static uint16_t  gVisit      = 0;   // inner axis visit counter
 static uint16_t  gDone       = 0;
 static uint16_t  gTotal      = 0;
+
+// Power the DUT dissipated at the point just recorded, and the longest rest
+// any point was actually given.  The second is reported because the per-watt
+// term is decided from a measurement, so the rest a run really took is not
+// something the plan or the estimate can state in advance.
+static float     gLastPowerW    = 0.0f;
+static uint32_t  gCoolMaxSeenMs = 0;
+
 static bool      gOwns       = false;
 
 static float     gVceNow     = 0.0f;
@@ -108,6 +119,7 @@ void seqPlanDefaults(CtPlan *p) {
   p->order       = ORD_INTERLEAVED;
   p->settle_ms   = 250UL;
   p->cool_ms     = 0UL;        // off unless asked for; it costs run time
+  p->cool_per_w_ms = 0UL;      // the power-scaled part, also off by default
   p->vce_sweep   = CT_SWEEP_LIN;   // even spacing, exactly the old behavior
   p->vce_break   = 0.5f;           // only consulted by the piecewise kinds
   p->vce_n_low   = 0;              // 0 means "half the points", filled at arm
@@ -278,6 +290,17 @@ uint8_t seqGate(const CtPlan *p) {
              (unsigned long)p->cool_ms, (unsigned long)GATE_COOL_MAX_MS);
     return G_SETTLE;
   }
+  // The per-watt term is bounded on its OWN, not only by the clamp at run
+  // time: a plan asking for 10 seconds per milliwatt would be accepted,
+  // silently clamp at every point, and produce a run whose rests bore no
+  // relation to what was asked for.
+  if (p->cool_per_w_ms > GATE_COOL_PER_W_MAX) {
+    snprintf(gWhy, sizeof(gWhy),
+             "cool_per_w_ms=%lu exceeds %lu ms/W",
+             (unsigned long)p->cool_per_w_ms,
+             (unsigned long)GATE_COOL_PER_W_MAX);
+    return G_SETTLE;
+  }
 
   if (p->settle_ms < GATE_SETTLE_MIN_MS) {
     snprintf(gWhy, sizeof(gWhy),
@@ -317,7 +340,23 @@ uint32_t seqEstimateMs(const CtPlan *p) {
   // measured hardware, which is I2C-bound and does not grow with channel
   // count.
   // cool_ms is paid on every point, including the first.
-  return pts * (p->settle_ms + p->cool_ms + 310UL + 20UL);
+  //
+  // The per-watt term is estimated at the plan's WORST CASE - the largest
+  // |V_CE| against the collector compliance limit - because the real figure
+  // depends on measurements that have not happened yet.  Over-stating it is
+  // the right direction: an estimate that said 3 minutes for a run that took
+  // 40 would be worse than useless, and the actual longest rest any point got
+  // is reported afterwards.
+  uint32_t cool = p->cool_ms;
+  if (p->cool_per_w_ms) {
+    const float worstW =
+        fmaxf(fabsf(p->vce_max), fabsf(p->vce_min)) * p->ilim_coll_a;
+    float extra = (float)p->cool_per_w_ms * worstW;
+    if (extra > (float)GATE_COOL_MAX_MS) extra = (float)GATE_COOL_MAX_MS;
+    cool += (uint32_t)extra;
+    if (cool > GATE_COOL_MAX_MS) cool = GATE_COOL_MAX_MS;
+  }
+  return pts * (p->settle_ms + cool + 310UL + 20UL);
 }
 
 /* --------------------------------------------------------------- start --- */
@@ -396,6 +435,11 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   gStartMs = millis();
   gDueMs   = gStartMs;
   gOwns    = true;
+
+  // Cleared per run, or the first rest of a new sweep would be sized by the
+  // last point of the previous one - which may have been a different DUT.
+  gLastPowerW    = 0.0f;
+  gCoolMaxSeenMs = 0;
   gRunWhy[0] = '\0';
 
   gRunId = runstoreOpen(&gPlan);
@@ -426,7 +470,24 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
 static void seqEnterCool(uint32_t now) {
   linkSetpoint(gPlan.slot_base, 0.0f, gPlan.ilim_base_a, gPlan.ilim_base_a);
   linkSetpoint(gPlan.slot_coll, 0.0f, gPlan.ilim_coll_a, gPlan.ilim_coll_a);
-  gDueMs = now + gPlan.cool_ms;
+
+  // Fixed floor plus a term proportional to the power the DUT just put out.
+  // gLastPowerW is zero before the first point of a run, so the first rest is
+  // the floor alone - correct, because nothing has been dissipated yet.
+  uint32_t rest = gPlan.cool_ms;
+  if (gPlan.cool_per_w_ms && gLastPowerW > 0.0f) {
+    const float extra = (float)gPlan.cool_per_w_ms * gLastPowerW;
+    rest += (extra > (float)GATE_COOL_MAX_MS) ? GATE_COOL_MAX_MS
+                                              : (uint32_t)extra;
+  }
+  // Clamped, not refused: the per-watt term depends on a measurement, so a
+  // plan the gate accepted could still ask for an unbounded rest at run time.
+  // A refusal here would abandon a run halfway for a reason the dry run could
+  // not have caught.
+  if (rest > GATE_COOL_MAX_MS) rest = GATE_COOL_MAX_MS;
+  if (rest > gCoolMaxSeenMs) gCoolMaxSeenMs = rest;
+
+  gDueMs = now + rest;
   gPhase = SQ_COOL;
 }
 
@@ -575,6 +636,14 @@ void seqPump(void) {
         break;
       }
 
+      // What the DUT just dissipated, for the per-watt part of the rest.
+      // Collector only: the base term is V_BE times a base current three
+      // orders of magnitude smaller, so including it would change nothing a
+      // thermal time constant could notice.  fabsf because a saturated point
+      // can read a negative collector current, and heating does not care
+      // which way the current went.
+      gLastPowerW = fabsf(c->volts * c->amps);
+
       uint32_t idx = 0;
       (void)vceAt(&gPlan, gVisit, &idx);
 
@@ -658,6 +727,8 @@ SeqPhase seqPhase(void)        { return gPhase; }
 uint32_t seqRunId(void)        { return gRunId; }
 uint16_t seqPointsDone(void)   { return gDone; }
 uint16_t seqPointsTotal(void)  { return gTotal; }
+uint32_t seqCoolMaxSeenMs(void) { return gCoolMaxSeenMs; }
+
 uint32_t seqElapsedMs(void)    { return gStartMs ? (millis() - gStartMs) : 0; }
 CtVerdict seqVerdict(void)     { return gVerdict; }
 const char *seqWhy(void)       { return gRunWhy; }
