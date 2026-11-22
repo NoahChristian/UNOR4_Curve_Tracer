@@ -39,7 +39,15 @@ TWO SAFETY PROPERTIES ARE STRUCTURAL, NOT COMMENTED:
 typedef enum {
   SQ_IDLE = 0, SQ_ARM, SQ_SAFE_PRE, SQ_LIMITS, SQ_ENABLE,
   SQ_SET, SQ_SETTLE, SQ_READ_REQ, SQ_READ_WAIT, SQ_RECORD, SQ_ADVANCE,
-  SQ_DISABLE, SQ_SAFE_POST, SQ_DONE, SQ_ABORT, SQ_FAULT
+  SQ_DISABLE, SQ_SAFE_POST, SQ_DONE, SQ_ABORT, SQ_FAULT,
+
+  // APPENDED, THOUGH IT BELONGS BETWEEN ADVANCE AND SET.  Inserting it in
+  // logical order would renumber every phase after it, and the phase number
+  // is published on /api/status and recorded by health.h across a reset - so
+  // a stored run or a crash report from before the change would silently
+  // decode as a different phase.  Appending keeps every existing number
+  // meaning what it meant.  Same append-only reasoning as cfg_migrate().
+  SQ_COOL
 } SeqPhase;
 
 typedef enum {
@@ -62,6 +70,23 @@ typedef struct {
 
   uint8_t  order;            // ctVisitIndex() policy
   uint32_t settle_ms;
+
+  // Thermal recovery between points: both channels are driven to 0 V for this
+  // long before each point's setpoint is applied.  0 disables it.
+  //
+  // WHAT IT FIXES.  Under ORD_INTERLEAVED adjacent-in-V_CE points are visited
+  // far apart in time, so each one inherits whatever dissipation happened to
+  // precede it, and on a curve drawing tens of milliwatts that shows up as
+  // point-to-point chop in V_CE order.  Resting at 0 V first makes every
+  // point start from a comparable thermal state, which is what removes the
+  // scatter - not a longer settle, which only waits in the hot state.
+  //
+  // WHAT IT DOES NOT FIX, and this must not be oversold: the device is still
+  // fully biased throughout the 150 ms conversion, so the junction still heats
+  // DURING the measurement.  This makes the starting temperature repeatable;
+  // it does not make the measurement isothermal, and it is not pulsed
+  // measurement.
+  uint32_t cool_ms;
 
   // Declared, never defaulted.  A plan that does not say what the DUT can
   // dissipate is refused rather than assigned a guess, because the guess is

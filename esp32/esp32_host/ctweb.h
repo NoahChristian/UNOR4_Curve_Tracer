@@ -102,6 +102,7 @@ static bool ctPlanFromArgs(CtPlan *p) {
   p->ilim_base_a = ctArgF("ilim_b", p->ilim_base_a);
   p->order       = (uint8_t)ctArgI("order", p->order);
   p->settle_ms   = (uint32_t)ctArgI("settle_ms", (long)p->settle_ms);
+  p->cool_ms     = (uint32_t)ctArgI("cool_ms", (long)p->cool_ms);
   p->p_max_w     = ctArgF("p_max_w", p->p_max_w);
 
   if (gCtSrv->hasArg("vbe")) {

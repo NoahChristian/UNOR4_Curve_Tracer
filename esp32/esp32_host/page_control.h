@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "9c05fef1"
-#define PAGE_CONTROL_BYTES 5428
+#define PAGE_CONTROL_BUILD "45ff58b7"
+#define PAGE_CONTROL_BYTES 5673
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -109,6 +109,10 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
     <label>I<sub>C</sub> limit (A) <input id="f-ilimc" value="0.020"></label>
     <label>I<sub>B</sub> limit (A) <input id="f-ilimb" value="0.002"></label>
     <label>Settle (ms) <input id="f-settle" value="250"></label>
+    <label>Cool at 0 V (ms) <input id="f-cool" value="0">
+      <span class="hint">0 = off. Rests both channels at a real 0 V before
+        every point so each starts from the same temperature. Costs this long
+        per point.</span></label>
     <label>P<sub>max</sub> (W) <input id="f-pmax" value="0.300"></label>
     <label>Base slot <input id="f-slotb" value="1"></label>
     <label>Collector slot <input id="f-slotc" value="0"></label>
@@ -162,7 +166,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.7aed48.js"></script>
+<script src="/a/app.208651.js"></script>
 </body>
 </html>
 )HTMLTPL";

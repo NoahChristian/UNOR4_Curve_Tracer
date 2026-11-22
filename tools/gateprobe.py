@@ -47,14 +47,16 @@ CASES = [
     ("n_vce at the ceiling",       {"n_vce": 128},                        None),
     ("n_vce past the ceiling",     {"n_vce": 129},                        "point_count"),
 
-    ("vce_max at the limit",       {"vce_max": 11.0, "ilim_c": 0.02,
+    # +/-12.5 V, the MEASURED linear range less margin; see sweep.cpp.  It was
+    # +/-11 V, a guess made before the output was characterized.
+    ("vce_max at the limit",       {"vce_max": 12.5, "ilim_c": 0.02,
                                     "p_max_w": 0.25},                     None),
-    ("vce_max past the limit",     {"vce_max": 11.001},                   "v_range"),
-    ("vce_min at the limit",       {"vce_min": -11.0, "vce_max": -1.0,
+    ("vce_max past the limit",     {"vce_max": 12.501},                   "v_range"),
+    ("vce_min at the limit",       {"vce_min": -12.5, "vce_max": -1.0,
                                     "ilim_c": 0.02, "p_max_w": 0.25},     None),
-    ("vce_min past the limit",     {"vce_min": -11.001},                  "v_range"),
+    ("vce_min past the limit",     {"vce_min": -12.501},                  "v_range"),
     ("vce range not rising",       {"vce_min": 2.0, "vce_max": 1.0},      "v_range"),
-    ("vbe past the limit",         {"vbe": "11.5"},                       "v_range"),
+    ("vbe past the limit",         {"vbe": "12.6"},                       "v_range"),
 
     ("ilim below the floor",       {"ilim_c": 0.0009},                    "compliance_range"),
     ("ilim at the floor",          {"ilim_c": 0.001},                     None),
@@ -68,6 +70,10 @@ CASES = [
 
     ("settle under a conversion",  {"settle_ms": 149},                    "settle_floor"),
     ("settle at one conversion",   {"settle_ms": 150},                    None),
+
+    ("cooldown off",               {"cool_ms": 0},                        None),
+    ("cooldown at the ceiling",    {"cool_ms": 10000},                    None),
+    ("cooldown past the ceiling",  {"cool_ms": 10001},                    "settle_floor"),
 
     # Documents behavior rather than asserting a refusal: the list is capped by
     # truncation on the way in, so this PASSES with eight curves.  If that ever

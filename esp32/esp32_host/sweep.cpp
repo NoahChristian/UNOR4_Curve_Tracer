@@ -18,12 +18,31 @@
 #define GATE_ILIM_MIN_A     0.001f
 #define GATE_ILIM_MAX_A     0.020f
 
-// The source range.  +-12 V at the output; kept symmetric and a little inside
-// so a gate failure is never the first thing a user meets.
-#define GATE_V_MIN         -11.0f
-#define GATE_V_MAX          11.0f
+// The source range.  WAS +-11 V, WHICH WAS A GUESS; this is the measured
+// figure.  See docs/envelope-2026-11-21.md.
+//
+// The output compresses softly rather than clipping, so "the range" is where
+// it still follows its setpoint, not where it stops moving.  Measured as the
+// last commanded point staying within 5 mV of the linear fit:
+//
+//     slot 0   +13.300 V   -12.900 V     (stops moving at +13.744 / -13.089)
+//     slot 1   +13.200 V   -12.800 V     (stops moving at +13.661 / -12.990)
+//
+// The NEGATIVE side binds, at -12.800 V, so +-12.5 V leaves 300 mV on the
+// worst corner of the two boards on this bench. Kept symmetric although the
+// positive side would allow +13.0: the gate applies to both channels and
+// either polarity, slot roles change between plans, and a curve family gains
+// nothing from asymmetric headroom.
+//
+// Margin is still wanted even though the clamp flag already marks any point
+// whose setpoint was not reached - a third board could be worse than these
+// two, and compression is gradual enough that data near the limit is subtly
+// wrong rather than obviously missing.
+#define GATE_V_MIN         -12.5f
+#define GATE_V_MAX          12.5f
 
 #define GATE_SETTLE_MIN_MS   150UL   // below one conversion no window is clean
+#define GATE_COOL_MAX_MS   10000UL   // paid per point, so a careless value is a very long run
 #define GATE_POINTS_MAX      4096
 
 typedef enum {
@@ -72,6 +91,7 @@ void seqPlanDefaults(CtPlan *p) {
   p->ilim_base_a = 0.002f;
   p->order       = ORD_INTERLEAVED;
   p->settle_ms   = 250UL;
+  p->cool_ms     = 0UL;        // off unless asked for; it costs run time
   p->p_max_w     = 0.300f;
 }
 
@@ -191,6 +211,17 @@ uint8_t seqGate(const CtPlan *p) {
     return G_POWER;
   }
 
+  // Bounded, not refused for being zero: zero is off and is the default.  The
+  // ceiling exists because cool_ms is paid on EVERY point, so a careless
+  // 60000 on a 1024-point plan is a 17-hour run that looks like a typo only
+  // after it has been accepted.
+  if (p->cool_ms > GATE_COOL_MAX_MS) {
+    snprintf(gWhy, sizeof(gWhy),
+             "cool_ms=%lu exceeds %lu; it is paid once per point",
+             (unsigned long)p->cool_ms, (unsigned long)GATE_COOL_MAX_MS);
+    return G_SETTLE;
+  }
+
   if (p->settle_ms < GATE_SETTLE_MIN_MS) {
     snprintf(gWhy, sizeof(gWhy),
              "settle %lums is under one conversion (%lums), so no reading "
@@ -228,7 +259,8 @@ uint32_t seqEstimateMs(const CtPlan *p) {
   // discard pass, one conversion and a collect pass.  ~310 ms for the read on
   // measured hardware, which is I2C-bound and does not grow with channel
   // count.
-  return pts * (p->settle_ms + 310UL + 20UL);
+  // cool_ms is paid on every point, including the first.
+  return pts * (p->settle_ms + p->cool_ms + 310UL + 20UL);
 }
 
 /* --------------------------------------------------------------- start --- */
@@ -268,6 +300,27 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   }
   if (runIdOut) *runIdOut = gRunId;
   return true;
+}
+
+// Enter the thermal-recovery rest: park both channels at a real 0 V and set
+// the deadline.  Called on the way into SQ_COOL so that phase only has to
+// wait, matching every other timed phase here.
+//
+// DRIVEN TO 0 V, NOT DISABLED, and the difference is the whole point.  A
+// disabled output is not open - it pulls to about 2.76 V through about 50 kohm,
+// which on a grounded-emitter transistor feeds roughly 40 uA into the base and
+// leaves the device CONDUCTING.  "Disable to cool" would keep it dissipating.
+// Measured on this bench: a disabled base channel held a BD139 on hard enough
+// to sink a 1 mA collector limit and sag that channel to 55 mV.
+//
+// The compliance limits are passed through unchanged, because this is a
+// setpoint change and not a limit change - dropping the limits here would make
+// the next point's first instants current-limited while they recovered.
+static void seqEnterCool(uint32_t now) {
+  linkSetpoint(gPlan.slot_base, 0.0f, gPlan.ilim_base_a, gPlan.ilim_base_a);
+  linkSetpoint(gPlan.slot_coll, 0.0f, gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+  gDueMs = now + gPlan.cool_ms;
+  gPhase = SQ_COOL;
 }
 
 void seqAbort(const char *why) {
@@ -345,6 +398,17 @@ void seqPump(void) {
       linkEnable(gPlan.slot_base, true);
       linkEnable(gPlan.slot_coll, true);
       gDueMs = now + gPlan.settle_ms;
+      // The FIRST point gets a rest too, so it has the same thermal history
+      // as every other one.  Without this the first point of each run is the
+      // only one measured from cold, and it would sit off the curve.
+      if (gPlan.cool_ms) seqEnterCool(now); else gPhase = SQ_SET;
+      break;
+
+    case SQ_COOL:
+      // Nothing to do but wait: the 0 V setpoints and the deadline were
+      // applied on the way in, by seqEnterCool(), the same way every other
+      // timed phase in this machine works.
+      if ((int32_t)(now - gDueMs) < 0) break;
       gPhase = SQ_SET;
       break;
 
@@ -447,6 +511,8 @@ void seqPump(void) {
       if (gCurve >= gPlan.n_vbe) {
         gVerdict = CT_VERDICT_CLEAN;
         gPhase   = SQ_DISABLE;
+      } else if (gPlan.cool_ms) {
+        seqEnterCool(now);
       } else {
         gPhase = SQ_SET;
       }

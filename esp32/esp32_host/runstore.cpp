@@ -101,11 +101,13 @@ uint32_t runstoreOpen(const CtPlan *p) {
     "\"plan\":{\"slot_base\":%u,\"slot_coll\":%u,"
     "\"vce_min\":%.4f,\"vce_max\":%.4f,\"n_vce\":%u,"
     "\"ilim_coll_a\":%.6f,\"ilim_base_a\":%.6f,"
-    "\"order\":%u,\"settle_ms\":%lu,\"p_max_w\":%.4f,\"vbe\":[",
+    "\"order\":%u,\"settle_ms\":%lu,\"cool_ms\":%lu,"
+    "\"p_max_w\":%.4f,\"vbe\":[",
     (unsigned long)id, p->slot_base, p->slot_coll,
     (double)p->vce_min, (double)p->vce_max, p->n_vce,
     (double)p->ilim_coll_a, (double)p->ilim_base_a,
-    p->order, (unsigned long)p->settle_ms, (double)p->p_max_w);
+    p->order, (unsigned long)p->settle_ms, (unsigned long)p->cool_ms,
+    (double)p->p_max_w);
 
   for (uint8_t i = 0; i < p->n_vbe && n > 0 && n < (int)sizeof(buf); i++) {
     n += snprintf(buf + n, sizeof(buf) - n, "%s%.4f",
