@@ -1217,31 +1217,49 @@ function showClassForm() {
  * V_CE max. So the saved mclass decides which boxes get the stored values and
  * the rest keep their markup defaults.
  */
+/* TWO MAPS, BECAUSE ONLY SOME FIELDS ARE AMBIGUOUS.
+ *
+ * EXCLUSIVE fields have exactly one box on this page, so they can always be
+ * filled in whatever class is selected. SHARED ones do not: `vce_max` is the
+ * family's V_CE max, the thermal class's V_CE on, the linearity top and the
+ * diode's forward max, and those are four different boxes holding one struct
+ * field. Only the saved class's reading of them is meaningful.
+ *
+ * Filling only the active class's fields - what this did first - lost the
+ * other classes' settings from view. Saving a thermal plan and then a diode
+ * plan leaves base_s=111 in the stored struct, because the diode form never
+ * sends base_s and ctPlanFromArgs() overlays rather than replaces; but the
+ * thermal box then showed the built-in 150, and starting a thermal sweep
+ * would have sent 150 and overwritten the 111 nobody could see.
+ */
 const PLAN_TO_FORM = {
-  common: {
+  // Always applied: one struct field, one box, no class can disagree.
+  exclusive: {
     mclass: 'f-mclass', slot_base: 'f-slotb', slot_coll: 'f-slotc',
     settle_ms: 'f-settle', order: 'f-order',
-  },
-  0: {
-    vce_min: 'f-vcemin', vce_max: 'f-vcemax', n_vce: 'f-nvce',
-    ilim_coll_a: 'f-ilimc', ilim_base_a: 'f-ilimb', p_max_w: 'f-pmax',
-    cool_ms: 'f-cool', cool_per_w_ms: 'f-coolw', vce_sweep: 'f-sweep',
-    vce_break: 'f-break', vce_n_low: 'f-nlow',
-  },
-  1: {
-    vce_max: 'f-th-vce', vce_low: 'f-th-vcelow', base_s: 'f-th-base',
-    step_s: 'f-th-step', relax_s: 'f-th-relax', hold_power: 'f-th-hold',
-  },
-  2: { n_samples: 'f-nz-n', noise_v: 'f-nz-v' },
-  3: {
-    vce_min: 'f-sl-min', vce_max: 'f-sl-max', n_vce: 'f-sl-n',
+    vce_low: 'f-th-vcelow', base_s: 'f-th-base', step_s: 'f-th-step',
+    relax_s: 'f-th-relax', hold_power: 'f-th-hold',
+    n_samples: 'f-nz-n', noise_v: 'f-nz-v',
     selflin_ilim_a: 'f-sl-ilim',
-  },
-  4: {
-    vce_min: 'f-d-vmin', vce_max: 'f-d-vmax', n_vce: 'f-d-n',
-    ilim_coll_a: 'f-d-ilim', ilim_base_a: 'f-d-ilimr', p_max_w: 'f-d-pmax',
+    // The grid-shape and thermal-rest boxes are literally shared between the
+    // curve family and the diode class, so these are unambiguous too.
     cool_ms: 'f-cool', cool_per_w_ms: 'f-coolw', vce_sweep: 'f-sweep',
     vce_break: 'f-break', vce_n_low: 'f-nlow',
+  },
+  // Applied only for the saved class: one struct field, several boxes.
+  shared: {
+    0: {
+      vce_min: 'f-vcemin', vce_max: 'f-vcemax', n_vce: 'f-nvce',
+      ilim_coll_a: 'f-ilimc', ilim_base_a: 'f-ilimb', p_max_w: 'f-pmax',
+    },
+    1: { vce_max: 'f-th-vce' },
+    2: {},
+    3: { vce_min: 'f-sl-min', vce_max: 'f-sl-max', n_vce: 'f-sl-n' },
+    4: {
+      vce_min: 'f-d-vmin', vce_max: 'f-d-vmax', n_vce: 'f-d-n',
+      ilim_coll_a: 'f-d-ilim', ilim_base_a: 'f-d-ilimr',
+      p_max_w: 'f-d-pmax',
+    },
   },
 };
 
@@ -1255,10 +1273,10 @@ function applyPlanToForm(plan) {
   if (!plan) return;
   const mc = String(plan.mclass | 0);
 
-  for (const [k, id] of Object.entries(PLAN_TO_FORM.common)) {
+  for (const [k, id] of Object.entries(PLAN_TO_FORM.exclusive)) {
     setField(id, plan[k]);
   }
-  for (const [k, id] of Object.entries(PLAN_TO_FORM[mc] || {})) {
+  for (const [k, id] of Object.entries(PLAN_TO_FORM.shared[mc] || {})) {
     setField(id, plan[k]);
   }
 

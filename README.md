@@ -362,13 +362,28 @@ It works by making `seqPlanDefaults()` return the saved plan, so everything
 that builds one inherits it — the web form, a dry run, `tools/runclass.py` —
 without any of them knowing this exists.
 
-**One plan is stored, not one per class.** The firmware holds a single
-`CtPlan` and the defaults *are* that struct. Saving while the diode form is up
-stores the diode plan; switching class and saving replaces it. The form
-therefore fills only the saved class's fields and leaves the others at their
-built-in values — a plan has one `vce_min` while the form has three boxes for
-it, and filling all three from one number would put a diode's 0.9 V into the
-curve family's V_CE max.
+**One `CtPlan` is stored, and saving MERGES into it rather than replacing
+it.** `ctPlanFromArgs()` starts from the current defaults and overlays only
+the fields that were posted, so saving a diode plan after a thermal one keeps
+the thermal timings — measured: `base_s` stayed at 111 across a diode save.
+
+What the form can show back is a different question, because the struct has
+one field where the page has several boxes:
+
+- **Exclusive fields** — `base_s`, `step_s`, `relax_s`, `vce_low`,
+  `hold_power`, `n_samples`, `noise_v`, `selflin_ilim_a`, and the shared
+  grid-shape and thermal-rest boxes — have exactly one box each, so they are
+  always loaded whatever class is selected.
+- **Ambiguous fields** — `vce_min`, `vce_max`, `n_vce`, `ilim_coll_a`,
+  `ilim_base_a`, `p_max_w`, `vbe` — do not. `vce_max` is the family's V_CE
+  max, the thermal class's V_CE on, the linearity top *and* the diode's
+  forward max: four boxes, one struct field. Only the saved class's reading
+  of them is loaded; the rest keep their built-in values.
+
+Getting that split wrong is not cosmetic. Loading only the active class's
+fields left `base_s=111` in flash while the thermal box showed the built-in
+150 — and starting a thermal sweep would then have sent 150 and overwritten a
+stored value nobody could see.
 
 **Saving does not run the gates, deliberately.** They need the link up and the
 inventory read, neither of which is true at boot. A default that would be
