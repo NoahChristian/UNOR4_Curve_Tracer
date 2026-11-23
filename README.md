@@ -69,10 +69,143 @@ sampled. See `docs/` for what that has cost in practice.
 
 ## State
 
-**Phase 0.** The read-only probe sketch and its off-board interpreter exist.
-Nothing writes a DAC yet. No measurement has been taken on this bench, so every
-number in `ARCHITECTURE.md` is from a vendor document, from the reference
-firmware, or derived arithmetic — each labeled.
+**A running instrument.** Both halves are written and flashed, both update over
+the air, and of the five measurement classes **four have run on real devices**:
+
+| Class | `mclass` | Run on hardware |
+|---|---|---|
+| Curve family — I_C against V_CE, one curve per V_BE | 0 | yes, BD139 and 2N2222 |
+| Thermal — I_C against time through a power step | 1 | yes, BD139 |
+| Noise — the instrument's own floor, or a DUT's | 2 | yes, 1024 samples |
+| Self-linearity — two channels against each other | 3 | **dry run only**; needs the two outputs tied together, and a DUT is wired |
+| Diode — I against V, two terminals | 4 | yes |
+
+Both boards carry calibration in their own EEPROMs with a provenance bitmap
+saying which constants were measured and which are still carried-over typicals.
+Runs are stored on flash at **record version 4**. The sequencer builds a step
+list from the plan and executes that, so the engine does not branch on the
+measurement class at all.
+
+What is *not* done is listed under [To do](#to-do) and
+[Rough edges](#rough-edges), and the honest summary is that shapes and time
+constants from this instrument are trustworthy while absolute figures in °C/W
+are not: they rest on a tempco nobody has measured on the device.
+
+## A measured family
+
+A BD139 in common emitter, five V_BE steps, 21 V_CE points per curve on a
+piecewise grid — dense below 0.6 V so the saturation knee is sampled, coarse
+above it. Run 85 on this bench, 105 rows, verdict `clean`, 55 s, record 4.
+
+```
+ 12.96 mA |                                     4         4    4   4    4
+         |  4444   4    4    4   4    4    4        4
+         | 44
+         | 4
+         |
+         |
+         |
+         |  3333   3    3    3   3    3    3   3    3    3    3   3    3
+         | 3
+         |
+         |
+         | 22222   2    2    2   2    2    2   2    2    2    2   2    2
+         |
+         | 11111   1    1    1   1    1    1   1    1    1    1   1    1
+         | 00000   0    0    0   0    0    0   0    0    0    0   0    0
+         |0
+         |3
+         |4
+ -1.61    +--------------------------------------------------------------
+           0.0 V                                                 8.0 V
+
+curve  V_BE cmd   I_B mean    I_C at 4.0 V    beta
+  0     0.6000 V      6.39 uA     0.732 mA     114.6
+  1     0.6200 V     13.95 uA     1.655 mA     118.7
+  2     0.6400 V     29.78 uA     3.686 mA     123.8
+  3     0.6550 V     53.12 uA     6.795 mA     127.9
+  4     0.6700 V     94.14 uA    12.454 mA     132.3
+```
+
+The same rows with the window closed to the dense region, where the knee is:
+
+```
+ 12.25 mA |                       4              4       4      4       4
+         |               4              4
+         |        4
+         |
+         |
+         |               3       3      3       3       3      3       3
+         |        3
+         |
+         |        2      2       2      2       2       2      2       2
+         |
+         |        1      1       1      1       1       1      1       1
+         |        0      0       0      0       0       0      0       0
+         |3
+         |4
+ -1.61    +--------------------------------------------------------------
+           0.0 V                                                 0.6 V
+```
+
+**The figure is generated, not drawn**, from the capture committed beside it —
+so it cannot drift away from the data, and a reader can reproduce it:
+
+```
+python tools/runclass.py . curvetracer.local fam.csv \
+    mclass=0 vbe=0.60,0.62,0.64,0.655,0.67 \
+    vce_min=0 vce_max=8 n_vce=21 vce_sweep=2 vce_break=0.6 vce_n_low=9 \
+    ilim_c=0.020 ilim_b=0.002 p_max_w=0.300 cool_per_w_ms=600
+
+python tools/asciifam.py \
+    docs/curvefamily-bd139-knee-record4-2026-11-23.capture.csv --height 18
+python tools/asciifam.py \
+    docs/curvefamily-bd139-knee-record4-2026-11-23.capture.csv --xmax 0.65
+```
+
+Three things in it are worth reading as instrument behavior rather than as
+device behavior:
+
+- **The bottom-left points are negative**, and they are real. At V_CE = 0 the
+  collector is below the base, the collector junction conducts, and current
+  runs *out* of the collector terminal. A tracer that clipped the axis at zero
+  would hide it.
+- **Beta rises monotonically with V_BE** across the five curves, 114.6 → 132.3
+  at V_CE = 4 V. That is the shape, and the shape is what this instrument is
+  good for; the absolute values carry the calibration state in
+  `meta.json`'s provenance bitmap.
+- **No row is marked `clamp`.** `asciifam.py` draws clamped points as `!`
+  instead of the curve's digit, because a clamped row is the instrument's
+  compliance limit and not the device's current — the same reason an overrange
+  sentinel is never clipped to a number. An earlier 7-curve run
+  (`curvefamily-bd139-7curve-run29-2026-11-22.capture.csv`) has 27 of them, and
+  rendering it shows what that looks like.
+
+`cool_per_w_ms=600` is a power-scaled rest between points: the instrument waits
+proportionally longer after the points that dissipated more, which is what
+keeps the top curve from carrying its own heating into the next one.
+
+### The same device, six minutes earlier, does not give the same beta
+
+[`curvefamily-bd139-record4-2026-11-23.capture.csv`](docs/curvefamily-bd139-record4-2026-11-23.capture.csv)
+is run 84: the same device, the same five V_BE steps, the same compliance and
+rest, differing only in an evenly spaced 17-point grid instead of the piecewise
+21. It ran six minutes before run 85 and reports beta **127.2 → 140.7** where
+run 85 reports **114.6 → 132.3**.
+
+The grid is not what moved. At the lowest curve, I_B went 5.46 → 6.39 µA
+(+17%) and I_C went 0.695 → 0.732 mA (+5.3%) — both *up* at the same commanded
+V_BE, which is what a warmer junction looks like, and I_B rising faster than
+I_C is what drops beta by 10%.
+
+**That is the measurement Phase 0's question 5 was supposed to make
+attributable, and cannot.** Without converter die temperature there is no way
+to say from the record how much of a drift like this is the DUT heating and how
+much is the instrument — which is why `docs/` reports time constants and shapes
+with confidence and absolute figures with their calibration state attached. Two
+families this far apart in beta and this close together in time are a good
+advertisement for taking the anchor series seriously and a bad one for quoting
+a beta to four digits.
 
 ## Hardware
 
@@ -89,16 +222,43 @@ of current resolution, with a 685 µV source step. The measurement path is rough
 ## Repository layout
 
 ```
-shared/smucal.h      THE single definition of cal and every code<->SI transform
-shared/orderpolicy.h ctVisitIndex(); sweep point ordering, pure arithmetic
-ra4m1/ra4m1_probe/   Phase 0 probe. READ ONLY - never writes a DAC.
-ra4m1/ra4m1_selftest/  Pure-logic tests. Touches NO hardware.
-ra4m1/ra4m1_io/      [later] the I/O coprocessor: I2C, cal, link verbs
-esp32/esp32_host/    [later] web host, sequencer, run storage
-tools/capture.py     Triggers a report and captures it
-tools/probe_parse.py Interprets the probe's output; unpacks the cal EEPROM
-tools/reduce_probe.py  Reduces a parsed capture to engineering units
-tools/test_probe_parse.py  38 cases, no hardware required
+shared/              compiled into BOTH chips; never copy a file out of it
+  smucal.h           THE single definition of cal and every code<->SI transform
+  smucalrec.h        the v2 EEPROM record: layout, CRC, provenance bitmap
+  smuio.h            the LTC2655/LTC2485/24LC025 driver and the group read
+  orderpolicy.h      ctVisitIndex(); sweep point ordering, pure arithmetic
+  whoami_core.{c,h}  vendored identity emitter, byte-identical to the reference
+
+ra4m1/ra4m1_io/      the I/O coprocessor: owns I2C, cal, and the link verbs
+  ioreset.h          why this half restarted, from RSTSR0/RSTSR1
+  iowhoami.h         its own identity, separate from the host's
+ra4m1/ra4m1_selftest/  pure-logic tests on the real chip. Touches NO hardware.
+ra4m1/ra4m1_probe/   read-only bring-up probe. Never writes a DAC.
+ra4m1/ra4m1_bringup/ ra4m1_i2cmap/ ra4m1_enabletest/   one-question sketches
+
+esp32/esp32_host/    web host, sequencer, gates, run storage
+  sweep.{h,cpp}      CtPlan, CtStepList, the phase machine, the three gate tiers
+  runstore.{h,cpp}   LittleFS run directories, CSV append, rotation
+  link.{h,cpp}       the link protocol; group reads, SI in and codes back
+  ctweb.h            the HTTP routes
+  monitor.h          the live trace: a setpoint and a RAM ring, never a run
+  otaweb.{h,cpp}     push OTA for this chip, with the automatic revert
+  slaveota.h         push OTA for the RA4M1, through this chip
+  slotstat.{h,cpp}   per-OTA-slot reset counts, in NVS
+  health.h           why the last reboot happened and what was running
+  whoami.{h,cpp}     this board's values for the identity report
+  web/               the pages, compiled to asset_*.h and page_*.h
+
+tools/               the workstation side; nothing here is required to measure
+  flashhost.py       USB flash of the host, with the token generated for it
+  otapush.py         push an image over the air; does NOT confirm it
+  slaveota.py slavetalk.py   update and talk to the RA4M1
+  runclass.py runclass.m     drive a run from Python or MATLAB
+  rowreader.py       reads EITHER row format; the one reader every tool uses
+  asciifam.py        renders a committed capture as the family figure below
+  reduce_*.py fit*.py        reductions and fits, one per result in docs/
+  probe_parse.py test_probe_parse.py   the probe's interpreter, and its tests
+  writecal.py offstatefit.py tempco.py   calibration
 docs/                measured results, raw captures kept beside the fits
 ```
 
@@ -169,6 +329,9 @@ previous   last seen in http, sweep phase 0 at point 0 of run 0, up 0 s
 slave      no reboots seen since this host powered up
 special    2 note.operator
 ...
+special    2 slot.resets
+app0 (running): 1 boot, 0 ended
+app1: 1 boot, 1 ended (1 software)
 ```
 
 Conforms to **whoami schema 1.0005** or any later revision of major 1.
@@ -272,17 +435,114 @@ curl -s http://curvetracer.local/api/whoami > report.txt
 python <whoami-spec>/tools/whoami_check.py report report.txt
 ```
 
+## Which image has been misbehaving — per-slot reset counts
+
+The automatic revert above asks one question — did this image confirm itself
+inside the window — and nothing could answer the question after that: **has the
+image I just flashed been restarting more than the one it replaced?** `reset`
+says why this boot happened and `previous` says where the last run was, but
+both describe a single boot, and an image that panics every forty minutes looks
+identical to a healthy one in every report taken between the panics.
+
+So each app partition carries its own counters, in NVS:
+
+```
+GET  /api/ota/slots                        ungated; it is a readback
+POST /api/ota/slots?token=&clear=yes       fresh baseline
+```
+
+```json
+{"running":"app0","slots":[
+  {"slot":"app0","subtype":16,"running":true,"counted":true,
+   "boots":1,"reverts":0,"ledger_off":0,"ends":{}},
+  {"slot":"app1","subtype":17,"running":false,"counted":true,
+   "boots":1,"reverts":0,"ledger_off":0,"ends":{"software":1}}]}
+```
+
+**In NVS and not in the RTC memory `health.h` uses**, because the two answer
+different questions and each storage is right for its own. The slave reboot
+count is "reboots since the rail came up", and RTC memory dying with the rail
+is what makes that true for free. This one is "how has this image behaved since
+it was flashed", which outlives the rail by construction — an image is flashed
+once and then runs for weeks across however many power cycles the bench
+imposes. Kept in RTC memory it would read zero every morning: a counter wearing
+a constant's clothes.
+
+### The cause is charged to the slot that was running *before* this boot
+
+This is the only subtle thing in it, and it is the difference between a number
+that is right and one that is wrong on exactly the boot anyone reads it for.
+`esp_reset_reason()` describes how the **previous** run ended. On an ordinary
+reset the previous run was in this same slot and the distinction never shows.
+It shows twice:
+
+- after an OTA, the new slot boots `software` because the **old** image called
+  `ESP.restart()`;
+- after a revert, the old slot boots `software` because the **new** image's
+  confirm window lapsed.
+
+Charging by the running slot would therefore credit every freshly flashed image
+with its predecessor's last restart, and blame the image that was reverted *to*
+for the revert. So there are two counters, not one: `boots` is times this slot
+started, `ends` is how its runs finished and is charged to whoever was running
+at the time, and `reverts` is counted in `otaService()` itself — the only place
+that knows a reboot is a rollback rather than an ordinary restart.
+
+Seen on the bench across two pushes and one revert — the second push left
+deliberately unconfirmed so the rollback would happen:
+
+```
+after the first push      app0: nothing counted yet
+                          app1 (running): 1 boot, 0 ended
+
+after the second push     app0 (running): 1 boot, 0 ended
+                          app1: 1 boot, 1 ended (1 software)
+
+after the revert, 584 s   app0: 1 boot, 1 ended (1 software), 1 revert
+                          app1 (running): 2 boots, 1 ended (1 software)
+```
+
+The `software` that carried the board from app1 to app0 lands on **app1**, the
+image that actually ended. Under the naive design app0 would have shown
+`1 ended (1 software)` on its very first boot, having ended nothing. The
+rollback then lands on **app0**, the image that failed to confirm — and it is
+counted as a revert rather than as another `software`, which is the whole
+reason `otaService()` counts it itself.
+
+Both ledgers balance in the final state, and they do it under the two
+different rules: app0 is not running, so its 1 boot matches its 1 ending;
+app1 is running, so its 2 boots match 1 ending with one run still open.
+
+**`boots - 1 == sum(ends)` for the slot that is running**, because its current
+run has not ended yet; a slot that is not running should balance exactly.
+`ledger_off` is that difference, and a non-zero value means a write did not
+land or the namespace was cleared — so the counts below it are a floor rather
+than a total. It is reported and never enforced: a bookkeeping field is not
+allowed to refuse anything.
+
+One NVS write per boot in the ordinary case, because the slot that ended a run
+and the slot that started one are the same and the two increments merge into
+one record. A board stuck in a panic loop writes one record per loop, which is
+exactly the condition the counter exists to measure — so refusing to write
+there would be the wrong trade.
+
+**`nothing counted yet` is not the same as `0 boots`.** A slot with no record
+has never run under a firmware that counted, which is the ordinary state of the
+other slot on a board only ever flashed over USB. Reporting zero would read as
+an image that was tried and would not start.
+
 ## Where runs are stored, and erasing them
 
 LittleFS on the ESP32-S3's own flash — the `spiffs` partition, **1.5 MB** — as
-`/runs/<id>/meta.json` and `/runs/<id>/points.csv`. Not an SD card, and not on
-the RA4M1, which stores nothing but each board's cal in its 24LC025.
+`/runs/<id>/meta.json`, `/runs/<id>/points.csv` and `/runs/<id>/steps.json`.
+Not an SD card, and not on the RA4M1, which stores nothing but each board's cal
+in its 24LC025.
 
 Every `meta.json` opens with what it is, so a reader can decide whether it can
 read the rest before it starts:
 
 ```json
-{"schema":{"record":1,"dut":"diode","dut_ver":1}, "run_id":70, ...}
+{"schema":{"record":4,"dut":"diode","dut_ver":1}, "run_id":84, ...}
 ```
 
 From **record 3**, `points.csv` names one column group per bound card instead
@@ -308,6 +568,24 @@ and the two move independently. **A record with no `schema` key is version
 0** — the fixed-width transistor-shaped CSV written before 2026-11-22 — so
 absence needs no heuristic. Reasoning, and where this is going, in
 [`docs/architecture-channels-and-steps.md`](docs/architecture-channels-and-steps.md).
+
+**Record 4 added `steps.json`: the step list that actually ran, beside the plan
+it was built from.** A plan is an intent; the step list is the thing the engine
+executed, and after a change to the wrapper that builds it the two differ. Only
+the second explains a stored row.
+
+```
+GET /api/run/steps?id=<n>
+```
+
+One row semantic moved with that version and is the reason the bump is not
+cosmetic: **`idx` on a step where nothing sweeps is now the row's position
+within that step**, where it used to be an index into a voltage grid the run
+never visited. A noise record's `idx` used to walk a V_CE axis it had no
+relationship to.
+
+A 404 there reads `no step list; record predates version 4`, which is a fact
+about the run rather than a failure of the request.
 
 `RUNSTORE_KEEP_RUNS` is **12**, rotated oldest-first by id when a run starts.
 The control page shows how many runs are held and how much of the partition
@@ -356,6 +634,73 @@ The one place this hardware really is weaker at forcing current than voltage
 is **resolution, not the loop**: the limit DAC is ~0.627 µA/code and is not
 trusted below 1 mA (hence `GATE_ILIM_MIN_A`), while current is *measured* at
 6.5 nA/code. Force coarse, measure fine — and believe the measurement.
+
+## One engine, five classes — the step list
+
+The sequencer does not know what a measurement class is. A plan is turned into
+a **step list** by one function, `seqStepsBuild()`, and everything below that
+executes the list:
+
+```
+GET /api/run/steps?id=<n>        the list that ran, as stored
+
+curve    one step per V_BE       the collector sweeps     ends on a count
+thermal  three steps             nothing moves            ends on a clock
+noise    one step                nothing moves            ends on a count
+selflin  one step                a peer moves, rest track ends on a count
+diode    one step                the drive sweeps         ends on a count
+```
+
+That is run 85 above, as the board stored it — five steps, one per V_BE, the
+base parked and the collector swept:
+
+```
+GET /api/run/steps?id=85
+
+{"steplist":1,"n_bind":2,"step":[
+ {"tag":0,"ends":"count","n":21,"sweep":1,"track":0,"kind":2,
+  "v_min":0.0,"v_max":8.0,"v_break":0.6,"n_low":9,"order":3,
+  "servo":0,"hold":[0.6000,0.0000]},
+ ... four more, hold[0] stepping 0.6200 / 0.6400 / 0.6550 / 0.6700 ...
+]}
+```
+
+`sweep` is an index into the binding table, not a slot number; `hold` is where
+each bound card sits; `tag` is what the engine copies into the row's `curve`
+column without ever interpreting it. Nothing in there names a transistor, and
+nothing names a class.
+
+A step says where every bound card sits, which one of them moves over what
+grid, and what ends it. Those are two orthogonal attributes — *does anything
+move*, and *what ends this* — and all five classes are combinations of them,
+which is why each one previously had to have its advance rule written out. The
+diode class arrived carrying a copy of the curve class's.
+
+**A step carries a generator, not a list of points.** Eight bindings at the
+4096-point ceiling would be about 512 kB of materialized points against 95 kB
+of free heap, so a step holds ends, a count and a shape, and the engine decodes
+one index at a time. RAM is O(steps) and independent of the point count.
+
+**The gate runs in three tiers, and the engine tier does not trust the
+wrapper.** Hardware first (cards present, link up, cal self-check, no double
+bind), then device semantics, then the envelope. The last one **enumerates**:
+it walks every index of every step and asks what voltage will actually be
+commanded, instead of checking the declared end points and trusting the grid
+between them. It is a few thousand float evaluations, once, at ARM — and it is
+what makes a refusal name the point rather than the axis:
+
+```
+step 0 point 11 commands 13.7500 V, window is -12.5..12.5
+```
+
+Four refusals in that tier are **written and cannot currently be fired by any
+input**, because `seqStepsBuild()` is the only producer of a step list and it is
+compiled into the same image: an unknown list version, a list whose binding
+count disagrees with the plan's, a step sweeping a binding the plan does not
+have, and a servo clamp outside the envelope. They are recorded as unexercised
+rather than counted as covered — on this bench a control that has never been
+seen to fire has not been tested. Stage by stage, with what each one deleted:
+[`docs/architecture-channels-and-steps.md`](docs/architecture-channels-and-steps.md).
 
 ## Diode class — `mclass=4`
 
@@ -483,9 +828,17 @@ arduino-cli upload  --fqbn "$(cat FQBN_RA4M1)" -p <PORT> \
 python tools/capture.py <PORT>
 ```
 
-Pass criterion: the last line reads `# RESULT pass`. Currently **79 cases, 0
-failures**, of which 6 are negative cases that exist only to show the
-calibration self-check still rejects a scrambled record.
+**Pass criterion is the last line reading `# RESULT pass`, not a case count.**
+The committed capture
+[`docs/selftest-2026-11-21.capture.txt`](docs/selftest-2026-11-21.capture.txt)
+ends `# 79 case(s), 0 failure(s)` — but that capture was taken against the
+sketch as it stood two commits earlier, and the v2 calibration record added
+cases to it afterward, so **79 is a historical figure and not the current
+count.** The run prints its own total; read it from the run.
+
+Several of those are negative cases, existing only to show the calibration
+self-check still rejects a scrambled record — a check that cannot be seen to
+fail has not been tested.
 
 The probe prints to USB serial at 115200 and stops. To interpret it:
 
@@ -501,54 +854,77 @@ module, so the directory matters):
 cd tools && python test_probe_parse.py
 ```
 
-## What Phase 0 is for
+## What Phase 0 asked, and what came back
 
-Five questions, each of which either confirms a load-bearing assumption or
-changes the design. None is skippable.
+Five questions, each of which either confirmed a load-bearing assumption or
+changed the design. All five are now closed or explicitly parked, and three
+came back **better** than the plan assumed.
 
-1. **Does either calibration region in the boards' EEPROMs carry the key?** If
-   the factory region is populated, most calibration work disappears — the boards
-   already know their own constants. The probe dumps all 256 bytes raw and
-   `probe_parse.py` unpacks and checks them.
-2. **Does the group read work?** One flush pass across every converter then one
-   collect pass should cost ~310 ms regardless of channel count. If it does not,
-   the fallback is per-channel pairs at ~2.3× the time with ~400 ms of
-   inter-channel skew, and the cross-coupling compensation across channels stops
-   being sound. This is the load-bearing assumption of the sequencer design.
-3. **Where does the voltage ADC tap, relative to the 10 Ω shunt?** The demo
-   manual puts the sense divider at "the output of the LT1970A", which reads as
-   the amplifier side — before the shunt. If so there is `I × 10 Ω` of series
-   error between measured and DUT voltage: **200 mV at 20 mA**, the same order as
-   a saturated transistor's V<sub>CE</sub>. There is no remote sense on this
-   board. Resolve by measurement, not by reading.
-4. **What does a disabled output actually do?** It is not open — roughly 2.76 V
-   through 50 kΩ. The real numbers decide whether a channel can be used as a
-   voltmeter at all, and whether a relay DUT disconnect is needed before
-   attaching anything worth protecting.
-5. **What is the noise floor, and the converter die temperature?** Four later
-   gates compute against the floor; until it is measured each reports PENDING
-   rather than a plausible number.
+| # | Question | Answer |
+|---|---|---|
+| 1 | Factory cal in either EEPROM region? | **No.** All 256 bytes of both read `0xFF`, so calibration had to be created rather than read. Both boards now carry a v2 record. |
+| 2 | Does the group read work? | **Yes, and at half the cost budgeted** — 153 ms for four converters with 7 ms of window skew, against a planned ~310 ms. One flush pass starts every conversion in parallel, so a group costs one conversion plus I2C traffic. Eight boards would add only flush traffic. |
+| 3 | Where does the voltage ADC tap, relative to the 10 Ω shunt? | **Not before it**, settled by shorting the output: a pre-shunt tap predicts 396 mV at 39.6 mA and the reading is 5.08 mV, rejecting the hypothesis by 77×. The 200 mV-at-20 mA series error does not exist. |
+| 4 | What does a disabled output actually do? | **+2.76518 V and +2.77173 V**, confirming the manual to three digits. The impedance half is **still open**, so the pull current is inherited from "~50 kΩ" and not measured — which is why the word "safe" never appears for a merely disabled output. |
+| 5 | Noise floor, and converter die temperature? | **Floor: ~21 µV RMS on V and ~50 nA RMS on I** over 0.0016–3 Hz. The estimate quoted from memory was 6–10 µV, so this is the one answer that came back worse. **Die temperature is unavailable** and parked. |
+
+The scorecard with every number and the file that closes each is in
+[`docs/README.md`](docs/README.md).
+
+**Question 5's gap is the one that still costs something.** Die temperature is
+how instrument drift gets separated from DUT drift, and without it a sweep's
+drift figure is unattributable. Every config byte carrying the IM bit stalls
+the converter, and `0x0C` is a documented valid temperature mode — so an
+invalid combination does not explain it, and the PENDING stays open rather than
+being estimated away.
 
 ## To do
 
-- Everything after Phase 0. The probe is the only working artifact.
-- Resolve question 3 above before trusting any curve.
-- Measure the disabled-output pull before attaching a DUT worth protecting.
+- **Measure the two tempco coefficients.** `tools/tempco.py` carries
+  placeholders, and every absolute °C and °C/W figure rests on them at ≥10%
+  systematic. Time constants are unaffected, which is why they are the numbers
+  worth quoting today.
+- **Measure the disabled-output pull impedance**, closing the second half of
+  Phase 0 question 4, before attaching a DUT worth protecting.
+- **Run the self-linearity class on hardware.** It needs the two outputs tied
+  to each other and a DUT is wired, and there is no fixture declaration that
+  enforces the tie — so the class is dry-run only and nothing refuses it if the
+  wiring is wrong.
+- **Per-device power accounting beyond two cards.** The anchor and drift logic
+  still assumes one swept axis.
+- `CLASS_GAIN` — op-amp open-loop gain and PSRR. Needs a buffering fixture, and
+  buffering rather than gain is the binding constraint: these SMUs have no
+  high-impedance sense input, so a disabled channel used as a voltmeter loads
+  the node with ~50 kΩ to 2.76 V.
+- **A second producer of step lists**, which is what would let the four
+  unexercised engine-tier refusals be fired at all.
 
 ## Rough edges
 
-- The probe's `Wire.endTransmission(false)` repeated-start path mirrors the
-  reference driver's single-transaction read, but has not yet been confirmed on
-  this core. If reads time out, that is the first thing to check.
-- `ADC_TIMEOUT_MS` is 400 — generous against a ~150 ms conversion, chosen to
+- **`seqEstimateMs()` undercounts a long-settle plan**, because `settle_ms` is
+  charged twice — once by `SQ_ENABLE` so the first point has the same thermal
+  history as the rest, then again by `SQ_SET` — and the estimate counts one.
+  Right for the measurement, wrong for the prediction.
+- `ADC_TIMEOUT_MS` is 400 — generous against a ~131 ms conversion, chosen to
   avoid a false timeout rather than from a measurement.
 - Slot presence is inferred from the EEPROM or DAC answering, because a
   converter mid-conversion NAKs and so one absent ping is not proof of an absent
   part.
 - Nothing yet verifies that a board's DIP switch matches the slot the firmware
   believes it is addressing. Two boards set to the same slot would alias.
+- **A current converter once stopped acknowledging and did not recover inside
+  3000 ms** (`docs/bringup-2026-11-21.capture.txt`), unexplained at the time.
+  The leading candidate is now known — a readout that starts and does not
+  finish leaves the part with no conversion running, after which it NAKs
+  forever and waiting cannot clear it — and `smuAdcRecover()` exists for it,
+  but the original symptom has not been reproduced to confirm the match.
+- Per-class run payloads are deliberately not split out: a thermal run and a
+  diode run still share one `CtPlan` with fields that mean different things to
+  each, and the web form carries the ambiguity rather than resolving it. The
+  reasoning is in `docs/architecture-channels-and-steps.md` under stage 3.
 
 ## License
 
-Not yet chosen. The plan is for this to be open from the start rather than on
-condition of funding, so this needs deciding before the first push to a remote.
+**MIT**, as the `SPDX-License-Identifier: MIT` line in each source file says.
+Open from the start rather than on condition of funding: the firmware is the
+deliverable either way, so there is nothing for a later decision to protect.

@@ -3,10 +3,16 @@
 A web-driven multi-channel source-measure instrument built on one Arduino UNO R4
 WiFi driving two or more EasySMU (DC2591A) boards over I2C.
 
-**Current state: Phase 0.** Only the read-only probe sketch exists. Nothing
-writes a DAC yet, and no measurement below has been made on this bench — every
-number in this document is either from a vendor document, from the reference
-firmware, or derived arithmetic, and is labeled as such.
+**Current state: running instrument.** Both halves are written and flashed,
+both are updatable over the air, and all five measurement classes have run on
+hardware. Both boards carry calibration in their own EEPROMs. Runs are stored
+on LittleFS at record version 4, and the sequencer executes a step list it
+builds from the plan rather than branching on the measurement class.
+
+Every number below is labeled with where it came from, and that labeling is
+load-bearing: a vendor figure, a reference-firmware constant, derived
+arithmetic and a measurement on this bench are four different kinds of claim.
+Measured values live in `docs/` beside the captures they came from.
 
 ## What it is for
 
@@ -44,10 +50,24 @@ an LTC6655-3.3 reference.
 | Current sense gain | 3 V/V (LT1991) → 30 V/A | demo manual |
 | Compliance | 0.627 µA/code, usable 1–40 mA | demo manual |
 | Conversion time | 150 ms (1X, 60 Hz rejection) | reference firmware |
+| Conversion time | 131–132 ms | **measured**, `docs/phase0-2026-11-21.md` §3 |
+| Conversion time | 157.2 / 160.3 / 163.5 ms min/typ/max | datasheet, 1X 50 Hz |
+| Group read, 4 converters | 153 ms, 7 ms window skew | **measured**, `docs/phase0-2026-11-21.md` §3 |
+| Noise floor, 0.0016–3 Hz | ~21 µV RMS V, ~50 nA RMS I | **measured**, `docs/noise-floor-2026-11-22.md` |
+| Series resistance, output path | ≤ 0.086 Ω, two-wire | **measured**, `docs/envelope-2026-11-21.md` §4b |
+| Disabled-output voltage | +2.76518 V / +2.77173 V | **measured**, `docs/phase0-2026-11-21.md` §5 |
+| Disabled-output impedance | ~50 kΩ | demo manual; **unmeasured** |
 
 `tools/test_probe_parse.py` asserts the derived figures against the reference
 firmware's own calibration constants, so the table above is checked rather than
 asserted.
+
+Three of the measured rows contradict what the plan assumed, and all three
+contradictions were in the instrument's favor: the group read is twice as fast
+as budgeted, the conversion is faster than the reference bound, and the voltage
+tap is *not* before the shunt — so the 200 mV-at-20 mA series error that would
+have tilted every output-conductance number does not exist. The one that went
+the other way is noise: 21 µV against a 6–10 µV estimate quoted from memory.
 
 **You can measure about 318× finer than you can set.** Every precision budget
 here is measure-limited and drift-limited, never DAC-code-limited. That asymmetry
@@ -70,16 +90,24 @@ alone and misunderstood.
 | 2 | **SI values cross the link, not only raw codes** | Per-board cal lives in each board's own EEPROM, on the bus the RA4M1 owns. Converting there uses cal where it is read instead of shipping it across the link to be used on the far side. A sibling project on this bench makes the opposite choice for good reasons of its own; this is not an oversight in either. | link verbs; `smucal.h` |
 | 3 | Readings carry **both** the raw code and the SI value | ~8 bytes per reading buys back the one real advantage of a codes-only link: historical runs stay recalibratable, because the codes they were derived from are still in the record. | `points.csv` columns |
 | 4 | `smucal.h` is one header compiled into **both** chips | The RA4M1 applies it to readings; the host uses it only to predict code ranges for gates. Two copies of a transform that must agree is a failure mode already paid for on this bench. Do not let this become two files. | shared include |
-| 5 | The EEPROM cal record is unpacked **byte-wise against the AVR layout**, never read as a struct | It was written by ATmega328 code where the record packs to 48 bytes at 1-byte alignment. The same declaration on this Cortex-M4 pads to 52 and shifts seven of fourteen fields. A struct read returns plausible garbage — floats assembled from the wrong four bytes are still floats. | `tools/probe_parse.py`, `CAL_FMT`; `smueeprom` when written |
+| 5 | The EEPROM cal record is unpacked **byte-wise against the AVR layout**, never read as a struct | It was written by ATmega328 code where the record packs to 48 bytes at 1-byte alignment. The same declaration on this Cortex-M4 pads to 52 and shifts seven of fourteen fields. A struct read returns plausible garbage — floats assembled from the wrong four bytes are still floats. The v2 record this bench now writes keeps the same discipline for the same reason — stated byte offsets, never a struct read — because it is an I2C part shared with other tools and built for two different chips. | `tools/probe_parse.py`, `CAL_FMT`; `shared/smucalrec.h` offsets; `shared/smuio.h` |
 | 6 | Fail-safe is **dark**, on a 10 s slave watchdog | A sibling project on this bench holds its last output on host loss, because going dark is worse for a plant. Here a stuck bias cooks a DUT, and 300 s of it at 20 mA destroys a small-signal part. | `IO_LINK_TIMEOUT_MS`; `ioSafeAll()` |
 | 7 | `ioSafeAll()` disables **before** zeroing | Channel D is the only write that stops current. Zeroing the voltage DAC first leaves the output live for the duration of three more I2C transactions. | `ioSafeAll()` order |
-| 8 | A disabled output is **not** called safe | It is pulled to ~2.76 V through ~50 kΩ — about 55 µA into a grounded DUT, enough to forward-bias a junction or charge a gate believed to be off. The value is unmeasured on this bench, so it reports as PENDING. | `dut.guard`; `meta.json` `isolation` |
+| 8 | A disabled output is **not** called safe | It is pulled to ~2.76 V through ~50 kΩ — about 55 µA into a grounded DUT, enough to forward-bias a junction or charge a gate believed to be off. The voltage is now measured on both boards (+2.76518 / +2.77173 V, confirming the manual to three digits); **the impedance is still inherited from the manual**, so the pull current remains PENDING and the word "safe" still does not appear. | `dut.guard`; `meta.json` `isolation` |
 | 9 | No output is restored after a reset | The host issues a safe-all once the link is up and waits for a plan. Re-asserting a remembered bias into an unknown DUT state is worse than doing nothing. | host boot path |
 | 10 | Overrange sentinels are never clipped to a number | The ADC returns `±2147483647` as a flag, not a reading. A saturating transistor produces them routinely, and clipping would draw a plausible flat top. | `adcRead()`; `WHY_OVERRANGE` |
 | 11 | There is no function that converts a current code without its voltage code | Current is cross-coupled to voltage by design (`i_meas_rout` multiplies the *voltage* code), so the two must come from one settled moment. Making the voltage code a required argument means the wrong call does not compile. | `smuAmpsFromCode()` signature |
 | 12 | The link has **no single-read verb** | The LTC2485 returns the conversion that just finished and starts a new one, so a reading taken right after a setpoint change straddles the step. A flush-then-collect pair is the only correct recipe; a protocol that cannot express a single read cannot be misused. | `R` / `N` verbs |
 | 13 | The probe sketch never writes a DAC | It runs before anything is known about which boards are present or how they are calibrated, and the output enable is a DAC channel. | `ra4m1/ra4m1_probe/` |
 | 14 | Point order defaults to bit-reversal interleaving | Drift becomes a high-frequency residual instead of a slope correlated with the sweep axis; it stays deterministic so two runs compare point-for-point; and a truncated run is still a valid coarse sweep of the whole axis. | `ctVisitIndex()` |
+| 15 | The sequencer is built in **three layers**: cards know volts and amps, the engine knows points and actions, a versioned wrapper knows the device | A measurement class was a `switch` in five places, so adding the diode class meant copying an advance rule into a fifth. The classes differ in exactly three things — which card has which role, the grid, and what to compute after — and all three are data. | `docs/architecture-channels-and-steps.md` |
+| 16 | The engine executes a **step list** and never learns the class | `seqStepsBuild()` is the only function left that knows what a class means; `SQ_SET`, `SQ_ADVANCE`, the grid, the point count, the time estimate and the engine gate contain no `mclass` at all. Eight branches became two questions: is this step over, and did anything move. | `CtStepList`; `sweep.cpp` |
+| 17 | A step carries a **generator**, not a materialized point list | Eight bindings at the 4096-point ceiling is ~512 kB of points against 95 kB of free heap. A step holds ends, a count and a shape, and the engine decodes one index at a time — RAM is O(steps) and independent of point count. | `seqStepVoltage()` |
+| 18 | The gate runs in **three tiers**, and the engine tier does not trust the wrapper | Hardware, then device semantics, then the envelope. The engine tier **enumerates** every index of every step and asks what voltage will actually be commanded, rather than checking the declared end points and trusting the grid between them — a few thousand float evaluations, once, at ARM. That is what makes "the engine never trusts the wrapper" a mechanism instead of a sentence. | `gateEngine()` |
+| 19 | `tag` on a step is **opaque to the engine** | The wrapper stamps each step and the engine copies it into the row without interpreting it, which is the seam that keeps the engine type-blind while the chart can still label a thermal run's three phases. | `CtStep.tag` → `RunRow.curve` |
+| 20 | A measurement may move a setpoint only in **closed form** | `CT_SERVO_HOLD_POWER` is the one place a reading feeds back into a command: a named law, one binding, and a clamp the engine gate verified. It cannot add a row, remove a row, or leave the envelope. An open-ended feedback rule would make every gate advisory. | `CtServo`; `gateEngine()` |
+| 21 | The run directory carries `steps.json` — what was executed, beside the plan it came from | A plan is an intent and a step list is the thing that ran; after a wrapper change the two differ, and only the second explains a stored row. Written as its own file because the meta record is read, patched and rewritten through four buffers, where a short read writes a truncation back in silence. | `runstoreOpen()`; `GET /api/run/steps` |
+| 22 | Per-OTA-slot reset counts live in **NVS**, and the cause is charged to the slot that was running **before** this boot | The rollback window was a timer with no evidence behind it: nothing could say whether a freshly flashed image restarts more than the one it replaced. `esp_reset_reason()` describes how the *previous* run ended, and after an OTA or a revert that run was in the other slot — so attributing by the running slot would credit every new image with its predecessor's last restart, on exactly the boot anyone reads this for. | `slotstat.h`; `GET /api/ota/slots` |
 
 ## Things that are easy to break
 
@@ -98,8 +126,27 @@ alone and misunderstood.
 - **One loop, no threads.** Any per-row computation in the loop risks the
   watchdog; analysis folds must be incremental and bounded, never a pass over the
   stored record.
+- **A timed step honors both its clock and its row bound.** `n` is the bound the
+  gates were given, which is what makes the flash and row-count gates true
+  rather than approximate; the clock is the real axis and normally fires first.
+  So a thermal run that finishes exactly as designed ends *short of* its bound —
+  which is why "did it finish" cannot be a row count, and is instead whether the
+  engine walked off the end of the step list.
+- **`settle_ms` is charged twice**, once by `SQ_ENABLE` so the first point has
+  the same thermal history as every other one, and again by `SQ_SET`. Right for
+  the measurement and wrong for the estimate: `seqEstimateMs()` counts one of
+  the two, so a long-settle plan finishes later than it predicted.
 
 ## Companion documents
 
 - `README.md` — what it does, how to build it, and the rough edges.
 - `docs/` — measured results, with the raw captures kept beside the fits.
+- `docs/architecture-channels-and-steps.md` — the three-layer sequencer, stage
+  by stage, including what each stage deleted and the four engine-tier refusals
+  that are written and cannot yet be fired.
+- `docs/envelope-2026-11-21.md` — what the hardware actually does, as against
+  what the datasheets say.
+- `docs/noise-floor-2026-11-22.md` — the floor, and the settling tail that was
+  hiding it.
+- `docs/slave-ota.md`, `docs/slave-history-2026-11-22.md` — updating the RA4M1
+  over the air, and why its reboot history is kept by the other chip.

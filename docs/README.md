@@ -25,16 +25,29 @@ a number that a later reader would mistake for one. A figure taken from a vendor
 document or derived by arithmetic is labeled as such, every time, including in
 tables where the labeling is tedious.
 
-## Phase 0 captures this expects
+## Phase 0's five questions, and where each one was answered
 
-Named `probe-<date>.json` and `probe-<date>.txt` from
-`tools/probe_parse.py --port <PORT> --json docs/probe-<date>.json`, one pair per
-bench session, plus a `result` file per question once answered:
+All five are closed or explicitly parked, and the file that closes each is
+named here so the scorecard does not have to be reassembled by reading
+everything. Phase 0 asked them because each either confirms a load-bearing
+assumption or changes the design; the answers are the reason the sequencer
+looks the way it does.
 
-1. Whether either calibration region in each board's EEPROM carries the key.
-2. Group-read timing and inter-converter skew.
-3. Where the voltage ADC taps relative to the 10 ohm shunt. Until this is
-   answered, every curve carries an unquantified series error that reaches
-   200 mV at 20 mA.
-4. What a disabled output actually does, in volts and ohms.
-5. The noise floor, and converter die temperature beside it.
+| # | Question | Answer | Where |
+|---|---|---|---|
+| 1 | Factory cal in either EEPROM region? | **No — all 256 bytes of both read `0xFF`.** Calibration had to be created, and now is: both boards carry a v2 record with a provenance bitmap saying which fields were measured. | [`phase0`](phase0-2026-11-21.md) §2, [`calibration`](calibration-2026-11-21.md) |
+| 2 | Does the group read work? | **Yes, and twice as fast as planned** — 153 ms for four converters, 7 ms window skew, against a planned ~310 ms. One flush pass starts every conversion in parallel, so the group costs one conversion plus I2C traffic. | [`phase0`](phase0-2026-11-21.md) §3 |
+| 3 | Where does the voltage ADC tap, relative to the 10 Ω shunt? | **Not before it.** A pre-shunt tap predicts 396 mV at 39.6 mA; the short reads 5.08 mV, rejecting it by 77×. The 200 mV-at-20 mA concern is closed, and the 0.086 Ω measured is an upper bound on the whole two-wire path, **not** a board constant — which is why it gets no calibration field. | [`envelope`](envelope-2026-11-21.md) §4, §4b |
+| 4 | What does a disabled output actually do? | **+2.76518 V and +2.77173 V**, confirming the manual to three digits on both boards. The *impedance* half is still open: `[PENDING: force a known voltage through a known resistor into a disabled channel]`, so "~50 kΩ" remains inherited rather than measured. | [`phase0`](phase0-2026-11-21.md) §5 |
+| 5 | Noise floor, and converter die temperature? | **Floor measured: ~21 µV RMS on V_CE and ~50 nA RMS on I_C** over 0.0016–3 Hz, from a 1024-sample record with nothing connected and a 600 s soak. **Die temperature is unavailable** and parked: every config byte carrying the IM bit stalls the converter, and `0x0C` is a documented valid temperature mode, so an invalid combination does not explain it. | [`noise-floor`](noise-floor-2026-11-22.md), [`converter-command-sets`](converter-command-sets.md) |
+
+Two of those answers changed the design rather than confirming it. Question 2
+made eight-board stacking cheaper than the plan assumed, because the cost is
+I2C traffic and not conversions. Question 5's die-temperature gap is the one
+real loss: without it a sweep's drift number cannot be split into instrument
+drift and DUT drift, and that is recorded as PENDING rather than estimated.
+
+The probe captures those answers came from are named `probe-<date>.json` and
+`probe-<date>.txt`, from
+`python tools/probe_parse.py --port <PORT> --json docs/probe-<date>.json`, one
+pair per bench session. They stay here whatever is derived from them.
