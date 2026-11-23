@@ -278,6 +278,19 @@ LittleFS on the ESP32-S3's own flash — the `spiffs` partition, **1.5 MB** — 
 `/runs/<id>/meta.json` and `/runs/<id>/points.csv`. Not an SD card, and not on
 the RA4M1, which stores nothing but each board's cal in its 24LC025.
 
+Every `meta.json` opens with what it is, so a reader can decide whether it can
+read the rest before it starts:
+
+```json
+{"schema":{"record":1,"dut":"diode","dut_ver":1}, "run_id":70, ...}
+```
+
+`record` is the meta/CSV format; `dut` and `dut_ver` are the device package,
+and the two move independently. **A record with no `schema` key is version
+0** — the fixed-width transistor-shaped CSV written before 2026-11-22 — so
+absence needs no heuristic. Reasoning, and where this is going, in
+[`docs/architecture-channels-and-steps.md`](docs/architecture-channels-and-steps.md).
+
 `RUNSTORE_KEEP_RUNS` is **12**, rotated oldest-first by id when a run starts.
 The control page shows how many runs are held and how much of the partition
 they use, with a **Delete** button for the run on screen and **Erase all

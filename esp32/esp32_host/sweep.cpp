@@ -298,6 +298,35 @@ int seqPlanJson(const CtPlan *p, char *b, size_t cap) {
   return n;
 }
 
+// WHAT WAS UNDER TEST, NOT WHICH CLASS RAN.  Two classes measure a bipolar
+// transistor by different means, and two measure no device at all - the noise
+// floor and the cross-channel residual are properties of the INSTRUMENT, and
+// calling them a DUT would make a reader look for a part that was never
+// connected.
+//
+// Derived from mclass here and caller-declared from stage 3. The derivation
+// is in one function precisely so that removing it later is one edit, and so
+// that a run stored today keeps the same answer when it goes.
+const char *seqDutName(uint8_t mclass) {
+  switch ((CtClass)mclass) {
+    case CT_CLASS_CURVE:   return "bjt";
+    case CT_CLASS_THERMAL: return "bjt";
+    case CT_CLASS_DIODE:   return "diode";
+    case CT_CLASS_NOISE:   return "none";
+    case CT_CLASS_SELFLIN: return "none";
+    default:               return "unknown";
+  }
+}
+
+// The device PACKAGE's version, not the firmware's.  It moves when what a
+// `bjt` record contains changes - a column, a terminal, a convention - and a
+// reader keyed to version 1 must refuse version 2 rather than read the
+// fields it recognizes and invent the rest.
+uint16_t seqDutVersion(uint8_t mclass) {
+  (void)mclass;
+  return 1;              // one package per device so far; all at v1
+}
+
 const char *seqGateName(uint8_t g) {
   switch ((GateId)g) {
     case G_OK:          return "ok";

@@ -118,9 +118,20 @@ uint32_t runstoreOpen(const CtPlan *p) {
   // a field was added, and the symptom would have been a form loading one
   // value while meta.json recorded another.  The comment above about eight
   // arguments and five specifiers is what a second copy of this costs.
+  // THE SCHEMA BLOCK COMES FIRST, so a reader can decide whether it can read
+  // the rest before it starts.  A version buried after the data it describes
+  // is one a streaming parser meets too late.
+  //
+  // `record` is this file's format; `dut` and `dut_ver` are the device
+  // package.  They move independently - see sweep.h - and the two together
+  // are what let a parser written today read a record written by hardware
+  // that does not exist yet, and an old record after the package moved on.
   char buf[1024];
   int n = snprintf(buf, sizeof(buf),
-                   "{\"run_id\":%lu,\"verdict\":null,\"why\":\"\",\"plan\":",
+                   "{\"schema\":{\"record\":%u,\"dut\":\"%s\",\"dut_ver\":%u},"
+                   "\"run_id\":%lu,\"verdict\":null,\"why\":\"\",\"plan\":",
+                   (unsigned)CT_RECORD_VERSION, seqDutName(p->mclass),
+                   (unsigned)seqDutVersion(p->mclass),
                    (unsigned long)id);
   if (n > 0 && n < (int)sizeof(buf)) {
     n += seqPlanJson(p, buf + n, sizeof(buf) - n);
@@ -232,7 +243,17 @@ bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {
   memcpy(head, buf, headLen);
   head[headLen] = '\0';
 
-  static char out[1200];
+  // SIZED FOR THE RECORD PLUS THE LONGEST `why`, with room spare.  A real
+  // two-slot record measures 869 B against the 1024 the writer allows, and
+  // `why` comes from a 128-byte buffer - so the patched result can reach
+  // about 1170 today and more as the schema block and a third slot's cal
+  // arrive.
+  //
+  // IT MATTERS MORE HERE THAN AT CREATION.  An overflow in the writer removes
+  // the run and says so; an overflow here just returns false, and the run
+  // keeps `verdict:null` - which a reader is told means STILL RUNNING. A
+  // finished run that reads as running forever is the quiet failure.
+  static char out[1536];
   int n = snprintf(out, sizeof(out), "%s\"verdict\":\"%s\",\"why\":\"%s\"%s",
                    head, seqVerdictName(verdict), why ? why : "", tail);
   if (n <= 0 || n >= (int)sizeof(out)) return false;

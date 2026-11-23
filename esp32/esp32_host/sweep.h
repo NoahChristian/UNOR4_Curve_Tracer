@@ -333,6 +333,31 @@ bool        seqDefaultsSave(const CtPlan *p);
 bool        seqDefaultsClear(void);
 bool        seqDefaultsStored(void);     // true if they came from flash
 
+// THE RECORD FORMAT'S OWN VERSION, carried by every run.
+//
+// Bumped when the shape of meta.json or points.csv changes - a column added
+// or moved, a field renamed, the binding table arriving.  Without it a record
+// written today and a reader written later have no defined relationship, and
+// the failure is silent: the reader finds the fields it knows and quietly
+// misreads the rest.
+//
+// SEPARATE FROM THE DEVICE VERSION BELOW, because they move independently.
+// The format can change while the device package does not, and a new device
+// package can be written against an unchanged format.  One number for both
+// would force a bump on every run record whenever either moved.
+//
+// The discipline is whoami's, which this bench already runs: a reader that
+// knows major N reads every N.xxx, and anything else is refused by name
+// rather than half-parsed.
+#define CT_RECORD_VERSION   1
+
+// What was being measured, as a name rather than as an inference from
+// `mclass`.  DERIVED from the class today and caller-declared from stage 3;
+// see docs/architecture-channels-and-steps.md.  Naming it now means a run
+// stored today stays readable when the derivation goes away.
+const char *seqDutName(uint8_t mclass);
+uint16_t    seqDutVersion(uint8_t mclass);
+
 // The plan as a JSON object, `{...}` with no trailing comma.  ONE
 // DEFINITION, used by the run's meta.json and by the defaults route: two
 // serializers for one struct is the drift this repo has already paid for.
