@@ -61,10 +61,26 @@
 #define GATE_COOL_PER_W_MAX 60000UL
 #define GATE_POINTS_MAX      4096
 
+// A CURVE FAMILY IS ONE STEP PER CURVE, so a list that cannot hold as many
+// steps as a plan may hold curves would silently measure fewer curves than
+// were asked for - seqStepsBuild() stops at CT_MAX_STEPS and the run would
+// complete, cleanly, short.  A compile error instead of a comment, because
+// the two numbers live in different sections of sweep.h and the edit that
+// breaks this is the edit that lowers one of them without reading the other.
+static_assert(CT_MAX_STEPS >= SEQ_MAX_CURVES,
+              "a step list must hold one step per curve");
+
 typedef enum {
   G_OK = 0, G_SLOTS, G_SAME_SLOT, G_SLOT_ABSENT, G_CAL,
   G_N_CURVES, G_N_VCE, G_V_RANGE, G_ILIM_RANGE, G_POWER,
-  G_SETTLE, G_POINTS, G_FLASH, G_LINK
+  G_SETTLE, G_POINTS, G_FLASH, G_LINK,
+
+  // The engine tier's own refusal: the step list it was handed is not one it
+  // can execute.  A separate id rather than reusing G_V_RANGE, because the
+  // caller needs to know the difference between "your plan asks for 20 volts"
+  // and "the thing that turned your plan into steps produced something this
+  // engine will not run".
+  G_STEPS
 } GateId;
 
 static char gWhy[128];
@@ -80,10 +96,30 @@ static uint32_t  gStartMs    = 0;
 static uint32_t  gDueMs      = 0;
 static uint32_t  gGroupSeqAt = 0;
 
-static uint8_t   gCurve      = 0;   // outer axis position
-static uint16_t  gVisit      = 0;   // inner axis visit counter
+// WHERE THE ENGINE IS IN THE STEP LIST, and that is all its position is now.
+// gStep used to be gCurve, which was a curve index for one class, a thermal
+// phase for another and meaningless for the rest - three things under one
+// name, which is why its value had to be interpreted differently in four
+// branches.  A step index needs no interpretation, and what a reader should
+// call it travels separately as the step's own tag.
+static CtStepList gSteps;
+static uint8_t   gStep       = 0;   // which step of gSteps
+static uint16_t  gVisit      = 0;   // position within that step
 static uint16_t  gDone       = 0;
 static uint16_t  gTotal      = 0;
+static uint32_t  gStepEndMs  = 0;   // CT_STEP_TIME deadline
+
+// Set once, and only where the engine walks off the end of the list.  It is
+// what "the run finished" means now; see SQ_SAFE_POST for what it replaced.
+static bool      gRanToEnd   = false;
+
+// SCRATCH FOR EVERY CALLER THAT NEEDS A LIST WITHOUT RUNNING ONE - the gate,
+// the point count, the estimate.  Static rather than automatic because a
+// CtStepList is about 600 bytes and these are reached from the loop task,
+// whose 8 kB stack this file has already overflowed once with a 3 kB
+// automatic buffer.  Safe to share because everything here runs from that one
+// task and none of these functions calls another that uses it.
+static CtStepList gScratch;
 
 // Power the DUT dissipated at the point just recorded, and the longest rest
 // any point was actually given.  The second is reported because the per-watt
@@ -92,25 +128,32 @@ static uint16_t  gTotal      = 0;
 static float     gLastPowerW    = 0.0f;
 static uint32_t  gCoolMaxSeenMs = 0;
 
-// Thermal run state.  gThPhaseMs is indexed by CT_TH_*, so the phase table and
-// the phase constants cannot drift apart.
-static uint32_t  gPhaseEndMs    = 0;
-static uint32_t  gThPhaseMs[3]  = { 0, 0, 0 };
-static float     gThPowerTarget = 0.0f;   // watts, 0 until the step begins
+// THE SERVO'S TARGET, and the last of the thermal state to survive.
+//
+// gThPhaseMs[3] and gPhaseEndMs went with the mclass branches: a phase table
+// indexed by CT_TH_* was the class's shape living in the engine, and a step's
+// own `ms` and gStepEndMs say the same thing for any number of steps.  This
+// one stays because it is not a schedule - it is the setpoint the feedback is
+// servoing to, learned from the first reading of the step rather than
+// declared, so the plan does not have to predict a power it cannot know.
+// Reset per step, not per run: a second servoed step is a second step
+// response and must not inherit the first one's target.
+static float     gServoTarget   = 0.0f;   // watts, 0 until the step begins
 
 static bool      gOwns       = false;
 
-// WHAT WAS COMMANDED, not what the plan holds.  Both are recorded on every
-// row, and for three of the four classes they are not the same thing: a
-// noise run parks the base at 0 V, a linearity run drives both channels to
-// the swept voltage, and a thermal run holds vbe[0] for the whole run
-// regardless of gCurve, which there counts phases rather than curves.
-// row.vbe_cmd used to be written straight from gPlan.vbe[gCurve], so a noise
-// record claimed a 0.600 V bias that was never applied - a row describing a
-// measurement that did not happen, which is worse than a missing column
-// because it reads as evidence.
-static float     gVceNow     = 0.0f;
-static float     gVbeNow     = 0.0f;
+// WHAT WAS COMMANDED, PER CARD.  Recorded on every row, because the commanded
+// value and the reached value are not the same thing and a compliance plateau
+// is exactly where they part company.
+//
+// ONE ENTRY PER BINDING, WHICH WAS THE LAST PLACE TWO CHANNELS WERE ASSUMED.
+// It used to be two floats, and the row writer chose between them with
+// `(k == result) ? gVceNow : gVbeNow` - so every card that was not the result
+// recorded the same commanded voltage.  True for two cards and silently wrong
+// for three, in the column a reader would use to tell a held card from a
+// swept one.  Nothing on this bench has run three cards yet, so no stored
+// file is affected; the assumption is removed before one is.
+static float     gVNow[CT_MAX_BIND] = { 0.0f };
 
 /* --------------------------------------------------------------- gates --- */
 
@@ -458,16 +501,25 @@ const char *seqGateName(uint8_t g) {
     case G_POINTS:      return "point_count";
     case G_FLASH:       return "flash_free";
     case G_LINK:        return "link_up";
+    case G_STEPS:       return "step_list";
   }
   return "unknown";
 }
 
 const char *seqGateWhy(void) { return gWhy; }
 
-uint8_t seqGate(const CtPlan *p) {
-  gWhy[0] = '\0';
-  if (!p) { snprintf(gWhy, sizeof(gWhy), "no plan"); return G_SLOTS; }
+// Defined with the rest of the grid arithmetic, below.  Declared here because
+// the engine tier's whole job is to evaluate it: a gate that asked the grid
+// what it will produce has to be able to call the grid.
+static float stepGridAt(const CtStep *s, uint16_t idx);
 
+// TIER ZERO: the plan's cards against the hardware that is actually there.
+//
+// Below the two tiers in sweep.h, and before either, because neither of them
+// has an answer worth anything if the cards named do not exist.  It belongs
+// to neither tier: a card's presence is not a device semantic and not an
+// envelope, it is whether there is an instrument to run on at all.
+static uint8_t gateHardware(const CtPlan *p) {
   // GATED OVER THE BINDINGS, NOT OVER TWO NAMED FIELDS.  Every check below
   // walks the list, so a plan binding one card or eight is checked the same
   // way and nothing has to be added when the count changes.  That is the
@@ -524,6 +576,20 @@ uint8_t seqGate(const CtPlan *p) {
     }
   }
 
+  return G_OK;
+}
+
+// THE WRAPPER TIER: is this plan a sensible description of the measurement it
+// claims to be?  Everything here needs to know what the part is - whether one
+// bias is right, whether a limit on the return would bind before the one on
+// the drive, whether there are enough samples for the band the result will
+// name, whether a DUT exists to declare a power for.
+//
+// NONE OF IT IS SAFETY ON ITS OWN.  The envelope is checked below, by the
+// engine tier, against the step list this plan produces - so a wrapper that
+// was wrong, or a future wrapper nobody here wrote, cannot widen what the
+// instrument will do.  That is the one rule in this split that must not bend.
+static uint8_t gateWrapper(const CtPlan *p) {
   if (p->mclass >= CT_CLASS__COUNT) {
     snprintf(gWhy, sizeof(gWhy), "mclass=%u, limit is 0..%d",
              p->mclass, CT_CLASS__COUNT - 1);
@@ -553,13 +619,11 @@ uint8_t seqGate(const CtPlan *p) {
                (unsigned long)p->relax_s);
       return G_SETTLE;
     }
-    if (seqThermalPoints(p) >= GATE_POINTS_MAX) {
-      snprintf(gWhy, sizeof(gWhy),
-               "%lu s of sampling exceeds the %d row limit",
-               (unsigned long)(p->base_s + p->step_s + p->relax_s),
-               GATE_POINTS_MAX);
-      return G_POINTS;
-    }
+    // THE ROW-COUNT AND VOLTAGE CHECKS THIS BLOCK USED TO CARRY ARE GONE from
+    // here, not dropped: the engine tier counts the rows of every step list
+    // and walks every voltage in it, so a thermal plan is now held to the same
+    // ceiling as a family by the same code rather than by a copy of it.  What
+    // is left above is what only a thermal run can be wrong about.
   }
 
   // A NOISE RUN HAS NO DUT AND NO AXIS, so the family gates would refuse it
@@ -567,6 +631,12 @@ uint8_t seqGate(const CtPlan *p) {
   // something: the low end of the band it reports is 1/record_length, so a
   // short record does not measure a slow process faster, it fails to measure
   // it at all.
+  //
+  // THE UPPER BOUND AND THE SETPOINT WINDOW LEFT THIS BLOCK TOO.  n_samples is
+  // a step's row count and noise_v is a step's held voltage, so both are now
+  // the engine's business, and the early `return 0` that used to skip the
+  // whole shared tail went with them - which is the point of the split: this
+  // class skipped eight checks to avoid two that did not apply to it.
   if (p->mclass == CT_CLASS_NOISE) {
     if (p->n_samples < 32) {
       snprintf(gWhy, sizeof(gWhy),
@@ -574,29 +644,15 @@ uint8_t seqGate(const CtPlan *p) {
                p->n_samples);
       return G_POINTS;
     }
-    if (p->n_samples > GATE_POINTS_MAX) {
-      snprintf(gWhy, sizeof(gWhy), "n_samples=%u exceeds the %d row limit",
-               p->n_samples, GATE_POINTS_MAX);
-      return G_POINTS;
-    }
-    if (isnan(p->noise_v) || p->noise_v < GATE_V_MIN ||
-        p->noise_v > GATE_V_MAX) {
-      snprintf(gWhy, sizeof(gWhy), "noise_v=%.4f outside %.1f..%.1f",
-               (double)p->noise_v, (double)GATE_V_MIN, (double)GATE_V_MAX);
-      return G_V_RANGE;
-    }
-    return 0;      // nothing else applies; no DUT, no power, no axis
+    return G_OK;        // no DUT, so no p_max_w to declare and no axis
   }
 
-  // A TWO-TERMINAL DEVICE HAS NO BASE, so the family gates would refuse it
-  // for having no V_BE axis - which is not a defect in a measurement that has
-  // one terminal pair.
-  // A two-terminal device has no base, so only the V_BE checks below are
-  // wrong for it.  EVERYTHING ELSE IN THE SHARED TAIL APPLIES UNCHANGED and
-  // is wanted: the compliance window, the declared power, the sweep-shape and
-  // piecewise rules, settle, point count, free flash.  Giving this class its
-  // own early return would have meant copying all of that, and a copied gate
-  // is one that stops matching the original the first time either moves.
+  // A TWO-TERMINAL DEVICE HAS NO BASE, so only the V_BE checks below are
+  // wrong for it.  Everything else in this function's tail applies unchanged
+  // and is wanted - the sweep-shape and piecewise rules, and the declared
+  // power.  Giving this class its own early return would have meant copying
+  // all of that, and a copied gate is one that stops matching the original
+  // the first time either moves.
   if (p->mclass == CT_CLASS_DIODE) {
     // THE ONE RELATION THAT IS GENUINELY NEW HERE.  The return channel
     // carries the same current as the forward one, so a lower limit on it
@@ -639,13 +695,10 @@ uint8_t seqGate(const CtPlan *p) {
                (double)p->vce_max, (double)p->vce_min);
       return G_V_RANGE;
     }
-    if (p->vce_min < GATE_V_MIN || p->vce_max > GATE_V_MAX) {
-      snprintf(gWhy, sizeof(gWhy), "range %.4f..%.4f outside %.1f..%.1f",
-               (double)p->vce_min, (double)p->vce_max,
-               (double)GATE_V_MIN, (double)GATE_V_MAX);
-      return G_V_RANGE;
-    }
-    return 0;      // no DUT, so no p_max and no compliance-power gate
+    // The envelope check that used to be here has gone to the engine tier,
+    // which walks the voltages the step actually commands rather than the two
+    // numbers that describe them.
+    return G_OK;   // no DUT, so no p_max_w to declare
   }
 
   // The V_BE axis, which a two-terminal device does not have.  Skipped rather
@@ -665,45 +718,22 @@ uint8_t seqGate(const CtPlan *p) {
     return G_N_VCE;
   }
 
-  for (uint8_t i = 0; hasBase && i < p->n_vbe; i++) {
-    if (isnan(p->vbe[i]) || p->vbe[i] < GATE_V_MIN || p->vbe[i] > GATE_V_MAX) {
-      snprintf(gWhy, sizeof(gWhy), "vbe[%u]=%.4f outside %.1f..%.1f V",
-               i, (double)p->vbe[i], (double)GATE_V_MIN, (double)GATE_V_MAX);
-      return G_V_RANGE;
-    }
-  }
-  if (isnan(p->vce_min) || isnan(p->vce_max) ||
-      p->vce_min < GATE_V_MIN || p->vce_max > GATE_V_MAX ||
-      p->vce_max <= p->vce_min) {
-    snprintf(gWhy, sizeof(gWhy), "vce %.4f..%.4f outside %.1f..%.1f V or not rising",
-             (double)p->vce_min, (double)p->vce_max,
-             (double)GATE_V_MIN, (double)GATE_V_MAX);
+  // THE V_BE AND V_CE ENVELOPE CHECKS THAT USED TO BE HERE ARE IN THE ENGINE
+  // TIER, where they are made against every voltage a step will command
+  // rather than against the numbers that describe the range.  What stays here
+  // is the relation only a device makes sense of: that the range rises.
+  if (isnan(p->vce_min) || isnan(p->vce_max) || p->vce_max <= p->vce_min) {
+    snprintf(gWhy, sizeof(gWhy), "vce %.4f..%.4f is not a rising range",
+             (double)p->vce_min, (double)p->vce_max);
     return G_V_RANGE;
   }
 
-  // Absence is an error, not a default.  A compliance limit that was never
-  // stated is the one input whose default would make every power gate pass.
-  if (isnan(p->ilim_coll_a) || p->ilim_coll_a < GATE_ILIM_MIN_A ||
-      p->ilim_coll_a > GATE_ILIM_MAX_A ||
-      isnan(p->ilim_base_a) || p->ilim_base_a < GATE_ILIM_MIN_A ||
-      p->ilim_base_a > GATE_ILIM_MAX_A) {
-    snprintf(gWhy, sizeof(gWhy),
-             "compliance coll=%.4f base=%.4f A, window is %.3f..%.3f A",
-             (double)p->ilim_coll_a, (double)p->ilim_base_a,
-             (double)GATE_ILIM_MIN_A, (double)GATE_ILIM_MAX_A);
-    return G_ILIM_RANGE;
-  }
-
+  // ABSENCE IS AN ERROR, NOT A DEFAULT, and this is the one input whose
+  // default would make every power gate pass.  Whether a DUT exists to
+  // declare a power for is device knowledge, so the requirement lives here;
+  // the engine tier below is what measures the step list against the number.
   if (isnan(p->p_max_w) || p->p_max_w <= 0.0f) {
     snprintf(gWhy, sizeof(gWhy), "p_max_w not declared");
-    return G_POWER;
-  }
-  const float worst = fmaxf(fabsf(p->vce_max), fabsf(p->vce_min)) * p->ilim_coll_a;
-  if (worst > p->p_max_w) {
-    snprintf(gWhy, sizeof(gWhy),
-             "worst case %.3f W (%.2f V x %.4f A) exceeds declared %.3f W",
-             (double)worst, (double)p->vce_max, (double)p->ilim_coll_a,
-             (double)p->p_max_w);
     return G_POWER;
   }
 
@@ -737,11 +767,191 @@ uint8_t seqGate(const CtPlan *p) {
       return G_V_RANGE;
     }
     // Both segments need points, and the low one needs two to span its ends.
-    if (p->vce_n_low < 2 || p->vce_n_low > p->n_vce - 1) {
+    // Checked against the RESOLVED count - seqVceNLow(), the same function the
+    // wrapper builds the grid from - so the gate cannot approve one split and
+    // the engine run another.
+    const uint8_t nLow = seqVceNLow(p);
+    if (nLow < 2 || nLow > p->n_vce - 1) {
       snprintf(gWhy, sizeof(gWhy),
                "vce_n_low=%u, limit is 2..%u for n_vce=%u",
-               p->vce_n_low, (unsigned)(p->n_vce - 1), p->n_vce);
+               nLow, (unsigned)(p->n_vce - 1), p->n_vce);
       return G_V_RANGE;
+    }
+  }
+
+  return G_OK;
+}
+
+// THE ENGINE TIER: the envelope, against the step list rather than against a
+// description of it.
+//
+// EVERY NUMBER HERE IS ENUMERATED, not inferred from a range, and that is the
+// whole difference between this and what it replaced.  The old gate checked
+// `vce_min` and `vce_max` and trusted the grid between them; this walks every
+// index of every step and asks what voltage will actually be commanded.  A
+// generator with a bug - a logarithmic segment overshooting, a breakpoint
+// splitting wrong, a future wrapper nobody here wrote - is therefore caught
+// by the thing that computes the setpoints rather than by the thing that
+// described them.
+//
+// IT KNOWS NOTHING ABOUT THE DEVICE and must not learn: there is no mclass in
+// this function, and the plan is read only for the fields that belong to the
+// instrument - the bindings, the settle, the rests, the declared power.
+static uint8_t gateEngine(const CtPlan *p, const CtStepList *l) {
+  // A LIST THIS ENGINE CANNOT SPEAK IS REFUSED WHOLE.  Unreachable today,
+  // because seqStepsBuild() is the only producer and is compiled into this
+  // image - and present for exactly that reason: the day a list arrives from
+  // outside, half-executing a bias plan is not a safe fraction of one.
+  if (l->version != CT_STEPLIST_VERSION) {
+    snprintf(gWhy, sizeof(gWhy),
+             "step list version %u; this engine speaks %d",
+             l->version, CT_STEPLIST_VERSION);
+    return G_STEPS;
+  }
+  if (l->n_step == 0 || l->n_step > CT_MAX_STEPS) {
+    snprintf(gWhy, sizeof(gWhy), "n_step=%u, limit is 1..%d",
+             l->n_step, CT_MAX_STEPS);
+    return G_STEPS;
+  }
+  // Every index in the list points into the plan's binding array, so a list
+  // built against a different count is a list whose indices mean something
+  // else.  Said by name rather than discovered by reading past the end of
+  // one of the two.
+  if (l->n_bind != p->n_bind) {
+    snprintf(gWhy, sizeof(gWhy),
+             "step list was built for %u bindings, plan has %u",
+             l->n_bind, p->n_bind);
+    return G_STEPS;
+  }
+
+  // Compliance, per card, from the binding that owns it.  Walked rather than
+  // read from two named plan fields, so a plan binding eight cards has eight
+  // limits checked and nothing has to be added when the count changes.
+  for (uint8_t i = 0; i < p->n_bind; i++) {
+    const float a = p->bind[i].ilim_a;
+    if (isnan(a) || a < GATE_ILIM_MIN_A || a > GATE_ILIM_MAX_A) {
+      snprintf(gWhy, sizeof(gWhy),
+               "slot %u (%s) compliance %.6f A, window is %.3f..%.3f A",
+               p->bind[i].card, seqRoleName(p->bind[i].role), (double)a,
+               (double)GATE_ILIM_MIN_A, (double)GATE_ILIM_MAX_A);
+      return G_ILIM_RANGE;
+    }
+  }
+
+  const uint8_t rix = seqResultBind(p);
+  uint32_t rows  = 0;
+  float    worstV = 0.0f;      // largest |V| ever commanded on the result card
+
+  for (uint8_t si = 0; si < l->n_step; si++) {
+    const CtStep *s = &l->step[si];
+
+    if (s->n == 0) {
+      snprintf(gWhy, sizeof(gWhy), "step %u records no rows", si);
+      return G_STEPS;
+    }
+    if (s->kind == CT_STEP_TIME && s->ms == 0) {
+      snprintf(gWhy, sizeof(gWhy), "step %u ends on the clock at 0 ms", si);
+      return G_STEPS;
+    }
+    // A sweep or a track naming a binding the plan does not have would drive
+    // nothing, silently, and record a held voltage as a swept one.
+    if (s->sweep_ix != CT_STEP_NO_SWEEP && s->sweep_ix >= p->n_bind) {
+      snprintf(gWhy, sizeof(gWhy),
+               "step %u sweeps binding %u of %u", si, s->sweep_ix, p->n_bind);
+      return G_STEPS;
+    }
+    const uint8_t bound = (p->n_bind >= 8) ? 0xFFu
+                                           : (uint8_t)((1u << p->n_bind) - 1u);
+    if (s->track_mask & (uint8_t)~bound) {
+      snprintf(gWhy, sizeof(gWhy),
+               "step %u tracks mask 0x%02X past binding %u",
+               si, s->track_mask, p->n_bind);
+      return G_STEPS;
+    }
+    if (s->sweep_kind >= CT_SWEEP__COUNT) {
+      snprintf(gWhy, sizeof(gWhy), "step %u sweep kind %u, limit is 0..%d",
+               si, s->sweep_kind, CT_SWEEP__COUNT - 1);
+      return G_STEPS;
+    }
+
+    // Every HELD voltage.
+    for (uint8_t k = 0; k < p->n_bind; k++) {
+      const float v = s->v_hold[k];
+      if (isnan(v) || v < GATE_V_MIN || v > GATE_V_MAX) {
+        snprintf(gWhy, sizeof(gWhy),
+                 "step %u holds slot %u at %.4f V, window is %.1f..%.1f",
+                 si, p->bind[k].card, (double)v,
+                 (double)GATE_V_MIN, (double)GATE_V_MAX);
+        return G_V_RANGE;
+      }
+      if (k == rix && fabsf(v) > worstV) worstV = fabsf(v);
+    }
+
+    // Every SWEPT voltage, index by index.  The grid is piecewise and can be
+    // logarithmic, so its extremes are not always at its ends - enumerating
+    // is cheap (a few thousand evaluations once, at ARM) and cannot be fooled
+    // by a shape nobody anticipated.
+    if (s->sweep_ix != CT_STEP_NO_SWEEP) {
+      for (uint16_t ix = 0; ix < s->n; ix++) {
+        const float v = stepGridAt(s, ix);
+        if (isnan(v) || v < GATE_V_MIN || v > GATE_V_MAX) {
+          snprintf(gWhy, sizeof(gWhy),
+                   "step %u point %u commands %.4f V, window is %.1f..%.1f",
+                   si, ix, (double)v,
+                   (double)GATE_V_MIN, (double)GATE_V_MAX);
+          return G_V_RANGE;
+        }
+        const bool onResult = (s->sweep_ix == rix) ||
+                              (s->track_mask & (uint8_t)(1u << rix));
+        if (onResult && fabsf(v) > worstV) worstV = fabsf(v);
+      }
+    }
+
+    // The servo's clamp, which is what keeps bounded feedback bounded.  A
+    // clamp reaching outside the envelope would let the one place measurement
+    // moves a setpoint move it somewhere the gate had refused.
+    if (s->servo != CT_SERVO_NONE) {
+      if (s->servo_ix >= p->n_bind) {
+        snprintf(gWhy, sizeof(gWhy), "step %u servos binding %u of %u",
+                 si, s->servo_ix, p->n_bind);
+        return G_STEPS;
+      }
+      if (isnan(s->servo_lo) || isnan(s->servo_hi) ||
+          s->servo_lo >= s->servo_hi ||
+          s->servo_lo < GATE_V_MIN || s->servo_hi > GATE_V_MAX) {
+        snprintf(gWhy, sizeof(gWhy),
+                 "step %u servo clamp %.4f..%.4f outside %.1f..%.1f",
+                 si, (double)s->servo_lo, (double)s->servo_hi,
+                 (double)GATE_V_MIN, (double)GATE_V_MAX);
+        return G_V_RANGE;
+      }
+      if (s->servo_ix == rix && fabsf(s->servo_hi) > worstV) {
+        worstV = fabsf(s->servo_hi);
+      }
+      if (s->servo_ix == rix && fabsf(s->servo_lo) > worstV) {
+        worstV = fabsf(s->servo_lo);
+      }
+    }
+
+    rows += s->n;
+  }
+
+  // DECLARED POWER, against the worst voltage the list will put on the result
+  // card and that card's own compliance.
+  //
+  // THE RESULT CARD ONLY, and that is a stated limit rather than an
+  // oversight.  Summing every card's worst case would conflate two devices on
+  // two cards into one budget, and p_max_w describes one part; real per-device
+  // accounting needs a device model the engine deliberately does not have.
+  // See "What this does not buy" in docs/architecture-channels-and-steps.md.
+  if (p->p_max_w > 0.0f) {
+    const float worst = worstV * p->bind[rix].ilim_a;
+    if (worst > p->p_max_w) {
+      snprintf(gWhy, sizeof(gWhy),
+               "worst case %.3f W (%.2f V x %.4f A) exceeds declared %.3f W",
+               (double)worst, (double)worstV, (double)p->bind[rix].ilim_a,
+               (double)p->p_max_w);
+      return G_POWER;
     }
   }
 
@@ -775,17 +985,21 @@ uint8_t seqGate(const CtPlan *p) {
     return G_SETTLE;
   }
 
-  const uint32_t pts = (uint32_t)p->n_vbe * (uint32_t)p->n_vce;
-  if (pts > GATE_POINTS_MAX) {
-    snprintf(gWhy, sizeof(gWhy), "%lu points exceeds %d",
-             (unsigned long)pts, GATE_POINTS_MAX);
+  // THE LIST'S OWN EXTENT, not a class's arithmetic.  `n_vbe * n_vce` was
+  // right for a family and wrong for every other class - a thermal run got a
+  // ceiling of its own a few lines up and the two no-DUT classes got none at
+  // all, because they returned before reaching here.  Summing the steps holds
+  // all five to one number, and a sixth class would inherit it.
+  if (rows > GATE_POINTS_MAX) {
+    snprintf(gWhy, sizeof(gWhy), "%lu rows exceeds %d",
+             (unsigned long)rows, GATE_POINTS_MAX);
     return G_POINTS;
   }
 
   // 20% headroom, not "will it fit".  A run that fills the filesystem leaves
   // no room for the meta record that says what it was, and an unidentifiable
   // run is not a record.
-  const uint32_t need = pts * RUNSTORE_BYTES_PER_ROW + 4096UL;
+  const uint32_t need = rows * RUNSTORE_BYTES_PER_ROW + 4096UL;
   const uint32_t have = runstoreFreeBytes();
   if (have < need + need / 5UL) {
     snprintf(gWhy, sizeof(gWhy),
@@ -797,107 +1011,121 @@ uint8_t seqGate(const CtPlan *p) {
   return G_OK;
 }
 
-// How many samples a thermal run will take, give or take.  One group read is
-// about 330 ms and the settle is paid once per phase, not per point.
-// HOW MANY ROWS THIS PLAN WILL PRODUCE, in one place.
-//
-// This expression existed three times - here in seqStart, and open-coded as
-// `n_vbe * n_vce` at both of ctweb.h's reporting sites - and only the first
-// copy knew about the classes.  So /api/sweep answered "points":68 for a
-// 64-sample noise run and "points":68 for a thermal run that records on a
-// clock, each being the family's arithmetic applied to a plan that is not a
-// family.  Wrong in the response that tells the caller what was accepted,
-// which is the one place a caller checks that the instrument understood.
-uint32_t seqPlanPoints(const CtPlan *p) {
-  if (!p) return 0;
-  switch (p->mclass) {
-    case CT_CLASS_THERMAL: return seqThermalPoints(p);
-    case CT_CLASS_NOISE:   return p->n_samples;
-    case CT_CLASS_SELFLIN: return p->n_vce;
-    case CT_CLASS_DIODE:   return p->n_vce;
-    default:               return (uint32_t)p->n_vbe * (uint32_t)p->n_vce;
-  }
+// The three tiers in order, and the order is the argument.  Hardware first,
+// because neither later answer means anything without cards to run on; the
+// wrapper next, so a plan that does not describe its own measurement is
+// refused in its own vocabulary; the engine last, on the list the wrapper
+// produced, because that is the only thing the instrument will actually do.
+uint8_t seqGate(const CtPlan *p) {
+  gWhy[0] = '\0';
+  if (!p) { snprintf(gWhy, sizeof(gWhy), "no plan"); return G_SLOTS; }
+
+  uint8_t g = gateHardware(p);
+  if (g != G_OK) return g;
+
+  g = gateWrapper(p);
+  if (g != G_OK) return g;
+
+  seqStepsBuild(p, &gScratch);
+  return gateEngine(p, &gScratch);
 }
 
-uint32_t seqThermalPoints(const CtPlan *p) {
+// HOW MANY ROWS THIS PLAN WILL PRODUCE: the step list's own extent, summed.
+//
+// This expression existed three times - open-coded as `n_vbe * n_vce` at both
+// of ctweb.h's reporting sites and again in seqStart - and only one copy knew
+// about the classes.  So /api/sweep answered "points":68 for a 64-sample
+// noise run, which is the family's arithmetic applied to a plan that is not a
+// family, in the response that tells a caller the instrument understood.
+//
+// NOW IT IS NOT AN EXPRESSION ABOUT CLASSES AT ALL.  It asks the wrapper for
+// the list and adds up what is there, so it CANNOT disagree with what the
+// engine will run: both read the same list, and a class the switch had never
+// heard of would have fallen through to the family arithmetic.
+uint32_t seqPlanPoints(const CtPlan *p) {
   if (!p) return 0;
-  const uint32_t secs = p->base_s + p->step_s + p->relax_s;
-  const uint32_t per  = 330UL + 20UL;
-  uint32_t n = (secs * 1000UL) / per;
-  if (n > GATE_POINTS_MAX) n = GATE_POINTS_MAX;
-  return n ? n : 1;
+  seqStepsBuild(p, &gScratch);
+  uint32_t n = 0;
+  for (uint8_t i = 0; i < gScratch.n_step; i++) n += gScratch.step[i].n;
+  return n;
 }
+
+// seqThermalPoints() IS GONE, not kept as a wrapper.  It existed because one
+// class's row count needed an answer the family arithmetic could not give;
+// once the count comes from the step list, every class's answer is
+// seqPlanPoints() and a second name for the same number is a second thing to
+// keep in step.  Its one caller was the thermal row-count gate, which the
+// engine tier now covers for all five classes.
 
 uint32_t seqEstimateMs(const CtPlan *p) {
   if (!p) return 0;
-  if (p->mclass == CT_CLASS_THERMAL) {
-    // Known exactly, unlike a family's: it is the sum of the phases plus one
-    // settle each.
-    return (p->base_s + p->step_s + p->relax_s) * 1000UL + 3UL * p->settle_ms;
-  }
-  // THE FOURTH SITE that open-coded the family's point count.  A 1024-sample
-  // noise run was estimated at 39 s and took 619: the number a caller sees
-  // before committing to a run was 16x short, on the class whose only
-  // parameter IS how long the record is.
-  //
-  // The per-point formula below is kept for every class rather than special-
-  // cased.  For noise it charges the settle to all N samples when only the
-  // first pays it, so 1024 samples estimate at ~750 s against a measured 619.
-  // That is an over-estimate, which is the direction this function already
-  // argues for below, and it beats a second formula that can disagree with
-  // the sequencer about what a run costs.
-  const uint32_t pts = seqPlanPoints(p);
-  // Per point: the setpoint write, the settle, then a group read costing a
-  // discard pass, one conversion and a collect pass.  ~310 ms for the read on
-  // measured hardware, which is I2C-bound and does not grow with channel
-  // count.
-  // cool_ms is paid on every point, including the first.
-  //
-  // The per-watt term is estimated at the plan's WORST CASE - the largest
-  // |V_CE| against the collector compliance limit - because the real figure
-  // depends on measurements that have not happened yet.  Over-stating it is
-  // the right direction: an estimate that said 3 minutes for a run that took
-  // 40 would be worse than useless, and the actual longest rest any point got
-  // is reported afterwards.
+  seqStepsBuild(p, &gScratch);
+
+  // The per-watt rest is estimated at the plan's WORST CASE - the largest
+  // |V| any step commands on the result card, against that card's own
+  // compliance - because the real figure depends on measurements that have
+  // not happened yet.  Over-stating it is the right direction: an estimate
+  // that said 3 minutes for a run that took 40 would be worse than useless,
+  // and the longest rest any point actually got is reported afterwards.
   uint32_t cool = p->cool_ms;
   if (p->cool_per_w_ms) {
-    const float worstW =
-        fmaxf(fabsf(p->vce_max), fabsf(p->vce_min)) * p->ilim_coll_a;
+    const uint8_t rix = seqResultBind(p);
+    const float worstW = fmaxf(fabsf(p->vce_max), fabsf(p->vce_min)) *
+                         p->bind[rix].ilim_a;
     float extra = (float)p->cool_per_w_ms * worstW;
     if (extra > (float)GATE_COOL_MAX_MS) extra = (float)GATE_COOL_MAX_MS;
     cool += (uint32_t)extra;
     if (cool > GATE_COOL_MAX_MS) cool = GATE_COOL_MAX_MS;
   }
-  return pts * (p->settle_ms + cool + 310UL + 20UL);
+
+  uint32_t ms = 0;
+  for (uint8_t i = 0; i < gScratch.n_step; i++) {
+    const CtStep *s = &gScratch.step[i];
+    if (s->kind == CT_STEP_TIME) {
+      // Known exactly: the step runs for its duration, plus the one settle it
+      // pays on the way in.
+      ms += s->ms + p->settle_ms;
+      continue;
+    }
+    // Per row: the setpoint write, the settle, then a group read costing a
+    // discard pass, one conversion and a collect pass - ~310 ms on measured
+    // hardware, I2C-bound and not growing with channel count.  cool_ms is
+    // paid on every row including the first.
+    //
+    // CHARGED TO EVERY ROW EVEN WHERE THE ENGINE WILL NOT PAY IT.  A static
+    // step takes its settle once, so this over-states a 1024-sample noise run
+    // at about 750 s - and the measured figure is 619 s, far above the 338 s
+    // an "exact" formula would predict, because a collect pass on that class
+    // costs nearer 600 ms than 330.  The over-estimate is both the safe
+    // direction and the closer one, until the group read has been measured
+    // per class rather than once.
+    ms += (uint32_t)s->n * (p->settle_ms + cool + 310UL + 20UL);
+  }
+  return ms;
 }
 
-/* --------------------------------------------------------------- start --- */
+/* ------------------------------------------------------------ the grid --- */
 
-static float vceForIndex(const CtPlan *p, uint16_t idx);
-
-static float vceAt(const CtPlan *p, uint16_t visit, uint32_t *idxOut) {
-  const uint32_t idx =
-      ctVisitIndex((CtOrderPolicy)p->order, p->n_vce, visit, 0);
-  if (idxOut) *idxOut = idx;
-  if (p->n_vce < 2) return p->vce_min;
-
-  return vceForIndex(p, (uint16_t)idx);
-}
-
-// One index to one V_CE, for whichever sweep kind the plan asked for.
+// One index to one voltage, for whichever sweep kind the step asked for.
 //
-// EVERY KIND HITS BOTH ENDPOINTS EXACTLY - index 0 gives vce_min and the last
-// index gives vce_max - so an axis never quietly stops short of what was asked
-// for, and a plan's stated range is always the range it measured.
-static float vceForIndex(const CtPlan *p, uint16_t idx) {
-  const uint16_t n = p->n_vce;
-  if (n < 2) return p->vce_min;
+// EVERY KIND HITS BOTH ENDPOINTS EXACTLY - index 0 gives v_min and the last
+// index gives v_max - so an axis never quietly stops short of what was asked
+// for, and a step's stated range is always the range it measured.
+//
+// MOVED FROM THE PLAN TO THE STEP, unchanged arithmetic.  It read vce_min,
+// vce_max, vce_break, n_vce and vce_n_low straight out of CtPlan, which meant
+// a run could have exactly one grid shape; a step list of eight steps can
+// give each one its own, and the engine no longer has to know that the fields
+// were named after a collector.
+static float stepGridAt(const CtStep *s, uint16_t idx) {
+  const uint16_t n = s->n;
+  if (n < 2) return s->v_min;
 
-  const float lo = p->vce_min, hi = p->vce_max;
+  const float lo = s->v_min, hi = s->v_max;
 
-  if (!CT_SWEEP_IS_PIECEWISE(p->vce_sweep)) {
+  if (!CT_SWEEP_IS_PIECEWISE(s->sweep_kind)) {
     const float t = (float)idx / (float)(n - 1);
-    if (p->vce_sweep == CT_SWEEP_LOG && lo > 0.0f) {
+    if (s->sweep_kind == CT_SWEEP_LOG && lo > 0.0f) {
       return lo * powf(hi / lo, t);
     }
     return lo + (hi - lo) * t;      // CT_SWEEP_LIN, and log's safe fallback
@@ -906,12 +1134,12 @@ static float vceForIndex(const CtPlan *p, uint16_t idx) {
   // Piecewise.  The low segment holds n_low points and spans [lo, brk]
   // inclusive at BOTH ends; the high segment holds the rest and spans
   // (brk, hi], so the breakpoint appears exactly once rather than twice.
-  const float brk = p->vce_break;
-  const uint16_t nLow = p->vce_n_low;
-  const bool logLow = (p->vce_sweep == CT_SWEEP_LOG_LIN ||
-                       p->vce_sweep == CT_SWEEP_LOG_LOG);
-  const bool logHigh = (p->vce_sweep == CT_SWEEP_LIN_LOG ||
-                        p->vce_sweep == CT_SWEEP_LOG_LOG);
+  const float brk = s->v_break;
+  const uint16_t nLow = s->n_low;
+  const bool logLow = (s->sweep_kind == CT_SWEEP_LOG_LIN ||
+                       s->sweep_kind == CT_SWEEP_LOG_LOG);
+  const bool logHigh = (s->sweep_kind == CT_SWEEP_LIN_LOG ||
+                        s->sweep_kind == CT_SWEEP_LOG_LOG);
 
   if (idx < nLow) {
     if (nLow < 2) return lo;
@@ -932,6 +1160,226 @@ static float vceForIndex(const CtPlan *p, uint16_t idx) {
   return brk + (hi - brk) * t;
 }
 
+float seqStepVoltage(const CtStep *s, uint16_t visit, uint16_t *idxOut) {
+  if (!s) { if (idxOut) *idxOut = 0; return 0.0f; }
+  const uint32_t idx =
+      ctVisitIndex((CtOrderPolicy)s->order, s->n ? s->n : 1, visit, 0);
+  if (idxOut) *idxOut = (uint16_t)idx;
+  return stepGridAt(s, (uint16_t)idx);
+}
+
+/* ----------------------------------------------------------- the wrapper -- */
+
+uint8_t seqVceNLow(const CtPlan *p) {
+  if (!p) return 0;
+  if (!CT_SWEEP_IS_PIECEWISE(p->vce_sweep)) return p->vce_n_low;
+  // Zero means "split the budget evenly" rather than "no low segment".  A
+  // piecewise sweep with no points below its breakpoint is a sweep that
+  // measured half the span it claimed.
+  return p->vce_n_low ? p->vce_n_low : (uint8_t)(p->n_vce / 2);
+}
+
+// Every bound card parked at one voltage, with no sweep and no servo.  The
+// starting shape of every step: a wrapper then overwrites the entries it
+// means to move.
+static void stepHoldAll(const CtPlan *p, CtStep *s, float v) {
+  memset(s, 0, sizeof(*s));
+  s->kind     = CT_STEP_COUNT;
+  s->sweep_ix = CT_STEP_NO_SWEEP;
+  s->servo    = CT_SERVO_NONE;
+  s->order    = p->order;
+  for (uint8_t k = 0; k < p->n_bind && k < CT_MAX_BIND; k++) s->v_hold[k] = v;
+}
+
+// Park the card holding a role.  Silent when no card holds it, which is
+// correct and not a swallowed error: a wrapper asking for a role its own
+// class did not bind is asking about a terminal the plan does not have.
+static void stepHoldRole(const CtPlan *p, CtStep *s, uint8_t role, float v) {
+  for (uint8_t k = 0; k < p->n_bind && k < CT_MAX_BIND; k++) {
+    if (p->bind[k].role == role) { s->v_hold[k] = v; return; }
+  }
+}
+
+// Give a step the plan's voltage grid.  The plan's fields are still named
+// after a collector; this is where that spelling stops traveling.
+static void stepTakeGrid(const CtPlan *p, CtStep *s) {
+  s->sweep_kind = p->vce_sweep;
+  s->v_min      = p->vce_min;
+  s->v_max      = p->vce_max;
+  s->v_break    = p->vce_break;
+  s->n_low      = seqVceNLow(p);
+  s->n          = p->n_vce;
+}
+
+// How many rows a timed step can produce, which is the BOUND the gates get.
+// One group read is about 330 ms and the settle is paid once per step.
+static uint16_t timeStepRows(uint32_t secs) {
+  const uint32_t per = 330UL + 20UL;
+  uint32_t n = (secs * 1000UL) / per;
+  if (n > GATE_POINTS_MAX) n = GATE_POINTS_MAX;
+  return (uint16_t)(n ? n : 1);
+}
+
+// THE ONE PLACE LEFT THAT KNOWS WHAT A CLASS MEANS.
+//
+// Five classes, five shapes, and every one of them is the same three
+// questions: where does each card sit, which card moves, and what ends it.
+// That is the whole of what used to be four branches in SQ_SET and four more
+// in SQ_ADVANCE, and the engine below this line has no switch on mclass at
+// all - which is the test of whether the layering is real rather than a curve
+// engine wearing extra fields.
+void seqStepsBuild(const CtPlan *p, CtStepList *out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  out->version = CT_STEPLIST_VERSION;
+  if (!p || !p->n_bind) return;
+  out->n_bind = (p->n_bind < CT_MAX_BIND) ? p->n_bind : CT_MAX_BIND;
+
+  // The card whose current IS the measurement, by role and never by index.
+  const uint8_t rix = seqResultBind(p);
+
+  switch ((CtClass)p->mclass) {
+
+    // THREE TIMED STEPS, because a step response needs a baseline taken
+    // BEFORE the stimulus.  Measuring the reference after the step has begun
+    // reads the response against a point already partway up itself - on this
+    // bench that reported 0.97 degC where the true rise was 2.14 degC.
+    case CT_CLASS_THERMAL: {
+      const uint32_t secs[3] = { p->base_s, p->step_s, p->relax_s };
+      const float    vce[3]  = { p->vce_low, p->vce_max, p->vce_low };
+      const uint8_t  tag[3]  = { CT_TH_BASE, CT_TH_STEP, CT_TH_RELAX };
+      for (uint8_t k = 0; k < 3; k++) {
+        CtStep *s = &out->step[out->n_step++];
+        stepHoldAll(p, s, 0.0f);
+        stepHoldRole(p, s, CT_ROLE_BASE,      p->vbe[0]);
+        stepHoldRole(p, s, CT_ROLE_COLLECTOR, vce[k]);
+        s->kind = CT_STEP_TIME;
+        s->tag  = tag[k];
+        s->ms   = secs[k] * 1000UL;
+        s->n    = timeStepRows(secs[k]);
+        // The constant-power trim, on the stimulus step only.  Without it the
+        // step is not a step: at fixed V_BE the current rises with
+        // temperature, so the power rises too - measured here as +15% across
+        // one run - and the response is to a ramp.  Its floor is vce_low
+        // because below V_CE(sat) the collector current stops reporting
+        // temperature, and its ceiling is the envelope.
+        if (tag[k] == CT_TH_STEP && p->hold_power) {
+          s->servo    = CT_SERVO_HOLD_POWER;
+          s->servo_ix = rix;
+          s->servo_lo = p->vce_low;
+          s->servo_hi = GATE_V_MAX;
+        }
+      }
+      break;
+    }
+
+    // ONE STATIC STEP, N ROWS.  Nothing sweeps, which is what makes every row
+    // after the first an independent conversion at 150 ms rather than a
+    // settle-and-read at a second.
+    //
+    // THE RETURN CARD SITS AT A REAL 0 V, NOT AT vbe[0].  A noise run has no
+    // DUT: what it measures is the instrument, and four other figures divide
+    // by it - the gain floor, the dut/floor ratio test, instrument_err_lsb,
+    // and the per-point SD outlier threshold.  This read vbe[0] until it was
+    // measured, and vbe[0] defaults to 0.600 V, so a run billed as the
+    // instrument's own floor sat forward-biasing whatever was on the bench:
+    // 159 uA through a BD139, ic SD 4529 nA against a predicted 25-45.  See
+    // docs/noise-floor-2026-11-22.md.
+    case CT_CLASS_NOISE: {
+      CtStep *s = &out->step[out->n_step++];
+      stepHoldAll(p, s, 0.0f);
+      stepHoldRole(p, s, CT_ROLE_DRIVE, p->noise_v);
+      s->n = p->n_samples;
+      break;
+    }
+
+    // BOTH CARDS TO THE SAME VOLTAGE.  Their outputs are tied to each other,
+    // so commanding them apart would be commanding a short between two
+    // amplifiers; one sweeps and every other binding tracks it, because peers
+    // have no leader and "the other one" is not addressable by role.
+    case CT_CLASS_SELFLIN: {
+      CtStep *s = &out->step[out->n_step++];
+      stepHoldAll(p, s, 0.0f);
+      s->sweep_ix = 0;
+      for (uint8_t k = 1; k < p->n_bind && k < CT_MAX_BIND; k++) {
+        s->track_mask |= (uint8_t)(1u << k);
+      }
+      stepTakeGrid(p, s);
+      break;
+    }
+
+    // ONE TERMINAL PAIR: drive one end, hold the other at 0 V.
+    //
+    // The return card is ENABLED and commanded to zero rather than left
+    // disabled, because a disabled output here is not open - it pulls to
+    // ~2.76 V through ~50 kOhm, which across a junction is a bias nobody
+    // asked for.  See the class comment in sweep.h.
+    case CT_CLASS_DIODE: {
+      CtStep *s = &out->step[out->n_step++];
+      stepHoldAll(p, s, 0.0f);
+      s->sweep_ix = rix;
+      stepTakeGrid(p, s);
+      break;
+    }
+
+    // ONE STEP PER CURVE: the base held, the collector swept.  The family is
+    // the step list, which is the whole reason the engine does not need to
+    // know what a family is.
+    default: {
+      for (uint8_t c = 0; c < p->n_vbe && out->n_step < CT_MAX_STEPS; c++) {
+        CtStep *s = &out->step[out->n_step++];
+        stepHoldAll(p, s, 0.0f);
+        stepHoldRole(p, s, CT_ROLE_BASE, p->vbe[c]);
+        s->tag      = c;
+        s->sweep_ix = rix;
+        stepTakeGrid(p, s);
+      }
+      break;
+    }
+  }
+}
+
+const CtStepList *seqSteps(void) { return &gSteps; }
+
+// WHAT WAS EXECUTED, beside the plan it was built from.  The plan says what
+// was asked for; this says what the engine turned it into, which is the
+// quantity a reader of the rows actually needs - a row's `curve` is a step's
+// tag, and a row's `idx` is a position on a step's grid.
+int seqStepsJson(const CtStepList *l, char *b, size_t cap) {
+  if (!l || !b || !cap) return 0;
+  int n = snprintf(b, cap, "{\"steplist\":%u,\"n_bind\":%u,\"step\":[",
+                   l->version, l->n_bind);
+  for (uint8_t i = 0; i < l->n_step && n > 0 && n < (int)cap; i++) {
+    const CtStep *s = &l->step[i];
+    n += snprintf(b + n, cap - n,
+                  "%s{\"tag\":%u,\"ends\":\"%s\",\"n\":%u,\"ms\":%lu,"
+                  "\"sweep\":%d,\"track\":%u,\"kind\":%u,"
+                  "\"v_min\":%.4f,\"v_max\":%.4f,\"v_break\":%.4f,"
+                  "\"n_low\":%u,\"order\":%u,\"servo\":%u,\"hold\":[",
+                  i ? "," : "", s->tag,
+                  s->kind == CT_STEP_TIME ? "time" : "count",
+                  s->n, (unsigned long)s->ms,
+                  s->sweep_ix == CT_STEP_NO_SWEEP ? -1 : (int)s->sweep_ix,
+                  s->track_mask, s->sweep_kind,
+                  (double)s->v_min, (double)s->v_max, (double)s->v_break,
+                  s->n_low, s->order, s->servo);
+    // Every BOUND card's held voltage, in binding order, so a column group in
+    // points.csv can be matched to the voltage its card was parked at.  Only
+    // the bound ones: eight entries for a two-card run is the same padding
+    // stage 3 took out of the rows, and it would push an eight-step list past
+    // the buffer that writes it.
+    for (uint8_t k = 0; k < l->n_bind && n > 0 && n < (int)cap; k++) {
+      n += snprintf(b + n, cap - n, "%s%.4f", k ? "," : "",
+                    (double)s->v_hold[k]);
+    }
+    if (n > 0 && n < (int)cap) n += snprintf(b + n, cap - n, "]}");
+  }
+  if (n > 0 && n < (int)cap) n += snprintf(b + n, cap - n, "]}");
+  return n;
+}
+
+/* --------------------------------------------------------------- start --- */
+
 bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   if (seqRunning()) return false;
   if (!p) return false;
@@ -940,13 +1388,21 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   gPlan    = *p;
   gPhase   = SQ_ARM;
   gVerdict = CT_VERDICT_RUNNING;
-  gCurve   = 0;
-  gVisit   = 0;
-  gDone    = 0;
-  // A thermal run's length is a DURATION, so its point count is an estimate
-  // rather than a fact - the real number depends on how long each group read
-  // takes.  Estimated here only so progress can be reported as a fraction;
-  // SQ_ADVANCE ends each phase on the clock, never on this count.
+
+  // THE LIST THE ENGINE WILL RUN, built once from the plan the gate approved.
+  // Built again at SQ_ARM after the re-gate, deliberately: between the HTTP
+  // request and the first pump pass a slot can go away, and the list that
+  // gets executed must be the one the gate most recently walked.
+  seqStepsBuild(&gPlan, &gSteps);
+
+  gStep     = 0;
+  gVisit    = 0;
+  gDone     = 0;
+  gRanToEnd = false;
+  // A TIMED step's length is a DURATION, so its row count is a bound rather
+  // than a fact - the real number depends on how long each group read takes.
+  // Summed here only so progress can be reported as a fraction; SQ_ADVANCE
+  // ends a timed step on the clock, never on this count.
   gTotal = (uint16_t)seqPlanPoints(&gPlan);
   gStartMs = millis();
   gDueMs   = gStartMs;
@@ -956,11 +1412,8 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   // last point of the previous one - which may have been a different DUT.
   gLastPowerW    = 0.0f;
   gCoolMaxSeenMs = 0;
-  gThPowerTarget = 0.0f;
-  gThPhaseMs[CT_TH_BASE]  = gPlan.base_s  * 1000UL;
-  gThPhaseMs[CT_TH_STEP]  = gPlan.step_s  * 1000UL;
-  gThPhaseMs[CT_TH_RELAX] = gPlan.relax_s * 1000UL;
-  gPhaseEndMs    = gStartMs;
+  gServoTarget   = 0.0f;
+  gStepEndMs     = gStartMs;
   gRunWhy[0] = '\0';
 
   gRunId = runstoreOpen(&gPlan);
@@ -1030,14 +1483,12 @@ static void seqDrive(uint8_t i, float volts) {
   linkSetpoint(b->card, volts, b->ilim_a, b->ilim_a);
 }
 
-// The same, addressed by role.  Used where the roles in a plan are distinct;
-// cross-channel linearity binds two PEERs and has to walk the list instead,
-// because "the peer" is not a thing.
-static void seqDriveRole(uint8_t role, float volts) {
-  for (uint8_t i = 0; i < gPlan.n_bind && i < CT_MAX_BIND; i++) {
-    if (gPlan.bind[i].role == role) { seqDrive(i, volts); return; }
-  }
-}
+// THERE IS NO seqDriveRole() ANY MORE, and its absence is the measure of
+// stage 4.  The engine addressed cards by role - BASE here, COLLECTOR there,
+// DRIVE and RETURN for a diode - which meant every setpoint site had to know
+// which roles its class had bound.  Roles now stop at the wrapper: it writes
+// voltages into a step by role once, and the engine drives bind[k] for every
+// k without ever asking what k is for.
 
 static void seqEnterCool(uint32_t now) {
   seqAllToZero();
@@ -1113,6 +1564,11 @@ void seqPump(void) {
         gPhase   = SQ_SAFE_POST;
         break;
       }
+      // AND REBUILT FROM THE PLAN THE GATE JUST WALKED.  seqGate() enumerates
+      // its own copy; running a list built a moment earlier would mean the
+      // gated list and the executed list were two objects that merely ought
+      // to match.
+      seqStepsBuild(&gPlan, &gSteps);
       gPhase = SQ_SAFE_PRE;
       break;
 
@@ -1151,99 +1607,45 @@ void seqPump(void) {
     case SQ_SET: {
       if ((int32_t)(now - gDueMs) < 0) break;
 
-      // A thermal run sets its bias once per PHASE, not once per point.  The
-      // axis is time, so between points nothing moves except the servo's trim
-      // - which is why SQ_ADVANCE below comes straight back here only when
-      // the phase changes.
-      // ZERO AXES.  One setpoint, applied once, and SQ_ADVANCE never comes
-      // back here - which is the whole point of the class: if this needed a
-      // new phase or a new read path, the abstraction would not be real.
-      if (gPlan.mclass == CT_CLASS_NOISE) {
-        gVceNow = gPlan.noise_v;
-        // THE BASE CHANNEL IS PARKED AT 0 V, NOT AT vbe[0].  A noise run has
-        // no DUT: what it measures is the instrument, and four other figures
-        // are allowed to quote it - the gain-measurement floor, the dut/floor
-        // ratio test, instrument_err_lsb, and the per-point SD outlier
-        // threshold.  A floor contaminated by a DUT is worse than no floor,
-        // because every one of those gets quietly wider and still looks like
-        // a measurement.
-        //
-        // This read vbe[0] until it was measured.  vbe[0] defaults to 0.600 V,
-        // which the noise form never offers and the caller therefore never
-        // set, so a run billed as the instrument's own floor sat forward-
-        // biasing whatever was on the bench.  With a BD139 connected that was
-        // 159 uA through the junction, and it showed: ic SD 4529 nA against a
-        // predicted 25-45 nA, and a first half four times noisier than the
-        // second as the junction came to temperature.  The form was right and
-        // the firmware read a field from a different class anyway - the exact
-        // hazard the form's own comment describes, with the polarity
-        // reversed.  See docs/noise-floor-2026-11-22.md.
-        gVbeNow = 0.0f;
-        seqDriveRole(CT_ROLE_RETURN, gVbeNow);
-        seqDriveRole(CT_ROLE_DRIVE,  gPlan.noise_v);
-        gDueMs = now + gPlan.settle_ms;
-        gPhase = SQ_SETTLE;
-        break;
-      }
-
-      // ONE TERMINAL PAIR: drive the anode, hold the cathode at 0 V.
+      // THE WHOLE OF WHAT USED TO BE FOUR BRANCHES ON mclass.
       //
-      // The return channel is ENABLED and commanded to zero rather than left
-      // disabled, because a disabled output here is not open - it pulls to
-      // ~2.76 V through ~50 kOhm, which across a junction is a bias nobody
-      // asked for. See the class comment in sweep.h.
-      if (gPlan.mclass == CT_CLASS_DIODE) {
-        // vceAt(), so the ordering policy and the piecewise grid both apply
-        // unchanged.  Both matter more here than on a transistor family: the
-        // interesting part of a diode curve is a few tens of millivolts wide,
-        // so a dense low segment is what makes the knee resolvable at all.
-        const float v = vceAt(&gPlan, gVisit, NULL);
-        gVceNow = v;
-        gVbeNow = 0.0f;     // the cathode, held
-        seqDriveRole(CT_ROLE_RETURN, 0.0f);
-        seqDriveRole(CT_ROLE_DRIVE,  v);
-        gDueMs = now + gPlan.settle_ms;
-        gPhase = SQ_SETTLE;
-        break;
+      // Hold every bound card where the step says; move the one card the step
+      // sweeps, and any card tied to it.  That is it - a transistor family, a
+      // diode, two amplifiers wired to each other and a noise record with
+      // nothing connected are all this, and the engine cannot tell which it
+      // is running.  Each branch this replaced carried its own comment about
+      // why its two channels went where they went, and those comments moved
+      // to seqStepsBuild() with the knowledge.
+      const CtStep *s = &gSteps.step[gStep];
+
+      for (uint8_t k = 0; k < gPlan.n_bind && k < CT_MAX_BIND; k++) {
+        gVNow[k] = s->v_hold[k];
+      }
+      if (s->sweep_ix < gPlan.n_bind) {
+        // Through the ordering policy, so EVERY swept class inherits it.  A
+        // linearity residual or a diode knee measured in axis order cannot be
+        // told apart from drift, and the dense low segment of a piecewise
+        // grid is what makes a knee a few tens of millivolts wide resolvable
+        // at all.
+        const float v = seqStepVoltage(s, gVisit, NULL);
+        gVNow[s->sweep_ix] = v;
+        for (uint8_t k = 0; k < gPlan.n_bind && k < CT_MAX_BIND; k++) {
+          if (s->track_mask & (uint8_t)(1u << k)) gVNow[k] = v;
+        }
       }
 
-      // BOTH CHANNELS TO THE SAME VOLTAGE.  Their outputs are tied together,
-      // so commanding them apart would be commanding a short between two
-      // amplifiers; the compliance bounds what their residual disagreement
-      // can push.
-      if (gPlan.mclass == CT_CLASS_SELFLIN) {
-        // vceAt(), not a raw index, so a cross-channel sweep inherits the
-        // SAME ordering policy as a family: drift becomes a high-frequency
-        // residual instead of a slope along the axis.  A linearity residual
-        // measured in axis order cannot be told apart from drift.
-        const float v = vceAt(&gPlan, gVisit, NULL);
-        gVceNow = v;
-        gVbeNow = v;        // both channels, same node, same commanded volts
-        // Every bound card, not two named ones: these are PEERs and neither
-        // leads, so there is nothing to address by role.
-        for (uint8_t i = 0; i < gPlan.n_bind; i++) seqDrive(i, v);
-        gDueMs = now + gPlan.settle_ms;
-        gPhase = SQ_SETTLE;
-        break;
+      // A timed step's deadline is set on the way in, once, like every other
+      // timed phase here.  A servoed step learns its target from its own
+      // first reading, so the target is cleared here rather than at run
+      // start: two servoed steps are two step responses.
+      if (gVisit == 0) {
+        gStepEndMs   = now + s->ms;
+        gServoTarget = 0.0f;
       }
 
-      if (gPlan.mclass == CT_CLASS_THERMAL) {
-        const float vce = (gCurve == CT_TH_STEP) ? gPlan.vce_max
-                                                 : gPlan.vce_low;
-        gVceNow = vce;
-        gVbeNow = gPlan.vbe[0];   // held all run; gCurve here is the phase
-        seqDriveRole(CT_ROLE_BASE,      gPlan.vbe[0]);
-        seqDriveRole(CT_ROLE_COLLECTOR, vce);
-        gPhaseEndMs = now + gThPhaseMs[gCurve];
-        gDueMs = now + gPlan.settle_ms;
-        gPhase = SQ_SETTLE;
-        break;
+      for (uint8_t k = 0; k < gPlan.n_bind && k < CT_MAX_BIND; k++) {
+        seqDrive(k, gVNow[k]);
       }
-      uint32_t idx = 0;
-      gVceNow = vceAt(&gPlan, gVisit, &idx);
-      gVbeNow = gPlan.vbe[gCurve];
-      seqDriveRole(CT_ROLE_BASE,      gPlan.vbe[gCurve]);
-      seqDriveRole(CT_ROLE_COLLECTOR, gVceNow);
       gDueMs = now + gPlan.settle_ms;
       gPhase = SQ_SETTLE;
       break;
@@ -1287,6 +1689,7 @@ void seqPump(void) {
       //
       // `b` is the other half of the pair those same judgments compare
       // against, and remains the first bound card.
+      const CtStep *s = &gSteps.step[gStep];
       const uint8_t rix = seqResultBind(&gPlan);
       const LinkReading *b = linkReading(gPlan.bind[0].card);
       const LinkReading *c = linkReading(gPlan.bind[rix].card);
@@ -1298,52 +1701,92 @@ void seqPump(void) {
         break;
       }
 
-      // Compliance violated BY MEASUREMENT is a panic.  The limiter is
-      // supposed to hold this; if the measured current is above the limit the
-      // limiter is not working, and no further point should be taken.
-      if (c->amps > gPlan.ilim_coll_a * 1.25f) {
-        seqPanic("measured collector current above its compliance limit");
+      // COMPLIANCE VIOLATED BY MEASUREMENT IS A PANIC, and now checked on
+      // EVERY bound card against ITS OWN limit.  The limiter is supposed to
+      // hold this; a measured current above the limit means the limiter is
+      // not working, and no further point should be taken.
+      //
+      // It used to test the result card alone, against the plan-wide
+      // ilim_coll_a - so a base card driven into its own limiter, or any
+      // third card, was not checked at all, and the one card that was got
+      // compared against a field that belongs to a different card the moment
+      // the two differ.  fabsf because a saturated point can read a negative
+      // current, and a limiter failing in that direction is still failing.
+      bool overLimit = false;
+      for (uint8_t k = 0; k < gPlan.n_bind && k < CT_MAX_BIND; k++) {
+        const LinkReading *rd = linkReading(gPlan.bind[k].card);
+        if (rd && rd->valid &&
+            fabsf(rd->amps) > gPlan.bind[k].ilim_a * 1.25f) {
+          overLimit = true;
+        }
+      }
+      if (overLimit) {
+        seqPanic("measured current above a card's own compliance limit");
         break;
       }
 
       // What the DUT just dissipated, for the per-watt part of the rest.
-      // Collector only: the base term is V_BE times a base current three
-      // orders of magnitude smaller, so including it would change nothing a
-      // thermal time constant could notice.  fabsf because a saturated point
-      // can read a negative collector current, and heating does not care
-      // which way the current went.
+      // The result card only: the other terms are a volt or so times a
+      // current three orders of magnitude smaller, so including them would
+      // change nothing a thermal time constant could notice.  fabsf because a
+      // saturated point can read a negative current, and heating does not
+      // care which way the current went.
       gLastPowerW = fabsf(c->volts * c->amps);
 
-      // THE CONSTANT-POWER SERVO, applied only during the step.
+      // THE BOUNDED SERVO - the one place a measurement moves a setpoint.
+      //
+      // Declared by the step rather than branched on a class, and clamped to
+      // a window the engine gate verified, so this cannot leave the envelope
+      // and cannot change how many rows the run produces.
       //
       // The first reading of the step sets the target, so the plan does not
       // have to predict a power it cannot know in advance.  After that each
-      // reading trims V_CE by dP/I_C - which is exactly the voltage error,
-      // since P = V x I and I is what moved.
+      // reading trims the voltage by dP/I - which is exactly the voltage
+      // error, since P = V x I and I is what moved.
       //
       // Half the correction per reading, not all of it: the measurement lags
       // the correction by one group read, and a loop that fully corrects an
       // error it sees one cycle late oscillates.  Observed on the bench
       // version at full gain as a two-state hunt.
-      if (gPlan.mclass == CT_CLASS_THERMAL && gPlan.hold_power &&
-          gCurve == CT_TH_STEP) {
-        if (gThPowerTarget <= 0.0f) {
-          gThPowerTarget = gLastPowerW;
-        } else if (c->amps > 1e-6f) {
-          const float dv = 0.5f * (gThPowerTarget - gLastPowerW) / c->amps;
-          gVceNow = fminf(GATE_V_MAX, fmaxf(gPlan.vce_low, gVceNow + dv));
-          seqDriveRole(CT_ROLE_COLLECTOR, gVceNow);
+      if (s->servo == CT_SERVO_HOLD_POWER && s->servo_ix < gPlan.n_bind) {
+        const LinkReading *sv = linkReading(gPlan.bind[s->servo_ix].card);
+        const float pw = (sv && sv->valid) ? fabsf(sv->volts * sv->amps)
+                                           : 0.0f;
+        if (gServoTarget <= 0.0f) {
+          gServoTarget = pw;
+        // A POSITIVE CURRENT, not a magnitude: dv = dP/I carries the sign of
+        // I, so dividing by a magnitude would correct the wrong way whenever
+        // the current ran backwards.  Below a microamp the division is noise
+        // against a vanishing denominator and the trim is skipped.
+        } else if (sv && sv->valid && sv->amps > 1e-6f) {
+          const float dv = 0.5f * (gServoTarget - pw) / sv->amps;
+          gVNow[s->servo_ix] = fminf(s->servo_hi,
+                                     fmaxf(s->servo_lo,
+                                           gVNow[s->servo_ix] + dv));
+          seqDrive(s->servo_ix, gVNow[s->servo_ix]);
         }
       }
 
-      uint32_t idx = 0;
-      (void)vceAt(&gPlan, gVisit, &idx);
+      // The grid index this row sat at, or - on a step where nothing sweeps -
+      // the row's position in the step.
+      //
+      // IT USED TO BE A GRID INDEX EITHER WAY, which for a static step was an
+      // index into a voltage axis the run never visited: a 256-sample noise
+      // record's `idx` column walked a 17-point V_CE grid it had no
+      // relationship to.  Part of why the record version moved.
+      uint16_t idx = gVisit;
+      if (s->sweep_ix < gPlan.n_bind) {
+        (void)seqStepVoltage(s, gVisit, &idx);
+      }
 
       RunRow row;
       row.seq       = gDone;
-      row.curve     = gCurve;
+      // THE STEP'S OWN TAG, copied through without interpretation.  This is
+      // the seam: a reader knows a family index from a thermal phase because
+      // the wrapper stamped it, not because the engine knew the difference.
+      row.curve     = s->tag;
       row.visit     = gVisit;
-      row.idx       = (uint16_t)idx;
+      row.idx       = idx;
       row.t_ms      = now - gStartMs;
 
       // EVERY BOUND CARD, in binding order, matching the header written at
@@ -1354,22 +1797,34 @@ void seqPump(void) {
       row.n_ch = (gPlan.n_bind < CT_MAX_BIND) ? gPlan.n_bind : CT_MAX_BIND;
       for (uint8_t k = 0; k < row.n_ch; k++) {
         const LinkReading *rd = linkReading(gPlan.bind[k].card);
-        // The commanded voltage for this card, which only the engine knows:
-        // the result channel got gVceNow and everything else got gVbeNow.
-        row.v_cmd[k] = (k == rix) ? gVceNow : gVbeNow;
+        // What THIS card was commanded to, which only the engine knows.
+        row.v_cmd[k] = gVNow[k];
         row.v[k]     = (rd && rd->valid) ? rd->volts : 0.0f;
         row.i[k]     = (rd && rd->valid) ? rd->amps  : 0.0f;
         row.vcode[k] = (rd && rd->valid) ? rd->vcode : 0;
         row.icode[k] = (rd && rd->valid) ? rd->icode : 0;
       }
-      row.skew_ms   = (c->t1_ms >= b->t1_ms) ? (c->t1_ms - b->t1_ms)
-                                             : (b->t1_ms - c->t1_ms);
+
+      // THE SPREAD ACROSS EVERY BOUND CARD, not the gap between two of them.
+      // Identical at two cards - the span of two stamps IS their difference -
+      // and the only definition that keeps meaning the same thing at eight.
+      // A two-card difference generalized to eight would have had to pick a
+      // reference card, and whichever it picked would understate the spread.
+      uint32_t lo = 0xFFFFFFFFUL, hi = 0;
+      for (uint8_t k = 0; k < row.n_ch; k++) {
+        const LinkReading *rd = linkReading(gPlan.bind[k].card);
+        if (!rd || !rd->valid) continue;
+        if (rd->t1_ms < lo) lo = rd->t1_ms;
+        if (rd->t1_ms > hi) hi = rd->t1_ms;
+      }
+      row.skew_ms   = (hi >= lo) ? (hi - lo) : 0;
+
       // A forced voltage the channel did not reach means the current limit is
       // holding it, so this row is a point on a COMPLIANCE PLATEAU and not a
       // point on an output characteristic.  Recorded per row, because without
       // it a clamped flat top plots as saturation behavior and reads as a
       // real device property.
-      row.clamp     = (fabsf(c->volts - gVceNow) > 0.050f) ? 1 : 0;
+      row.clamp     = (fabsf(c->volts - gVNow[rix]) > 0.050f) ? 1 : 0;
 
       runstoreRow(gRunId, &row);
       gDone++;
@@ -1377,85 +1832,68 @@ void seqPump(void) {
       break;
     }
 
-    case SQ_ADVANCE:
-      // A noise run advances its SAMPLE counter and nothing else.  No
-      // setpoint write, no settle: the setpoint has not changed, and at a
-      // static setpoint every collect pass after the first is already an
-      // independent conversion.  That property is what makes a noise record
-      // cost 150 ms a sample instead of a second.
-      if (gPlan.mclass == CT_CLASS_NOISE) {
-        gVisit++;
-        if (gVisit >= gPlan.n_samples) {
-          gVerdict = CT_VERDICT_CLEAN;
-          gPhase   = SQ_DISABLE;
-        } else {
-          gPhase = SQ_READ_REQ;
-        }
-        break;
-      }
-
-      if (gPlan.mclass == CT_CLASS_THERMAL) {
-        gVisit++;
-        if ((int32_t)(now - gPhaseEndMs) < 0) {
-          // Same phase: straight back to a reading, with no setpoint write
-          // and no settle.  The settle exists to let a CHANGED bias arrive,
-          // and nothing changed - waiting again would only sparsen the time
-          // axis the measurement is made of.
-          gPhase = SQ_READ_REQ;
-          break;
-        }
-        gCurve++;
-        if (gCurve > CT_TH_RELAX) {
-          gVerdict = CT_VERDICT_CLEAN;
-          gPhase   = SQ_DISABLE;
-        } else {
-          gDueMs = now;
-          gPhase = SQ_SET;      // next phase, which does move the bias
-        }
-        break;
-      }
-      // ONE AXIS, SO THE V_BE COUNT MUST NOT DECIDE WHEN THIS ENDS.
-      //
-      // These classes have no base: their whole extent is n_vce, which is
-      // exactly what seqPlanPoints() reports for them. The family path below
-      // ends on gCurve >= n_vbe, and a plan that never set n_vbe inherits the
-      // default - so a diode plan reporting 8 points ran 32 of them, writing
-      // four passes of the same sweep into one file. Found by running one and
-      // watching the progress line read 19/8.
-      //
-      // Cross-channel linearity was already relying on its form sending
-      // vbe=0 to make n_vbe land at 1. That worked and was never a stated
-      // property, so the same plan submitted by hand without a vbe field had
-      // the identical defect waiting. Terminating on the axis these classes
-      // actually have makes the engine agree with seqPlanPoints() by
-      // construction rather than by a convention held somewhere else.
-      if (gPlan.mclass == CT_CLASS_DIODE || gPlan.mclass == CT_CLASS_SELFLIN) {
-        gVisit++;
-        if (gVisit >= gPlan.n_vce) {
-          gVerdict = CT_VERDICT_CLEAN;
-          gPhase   = SQ_DISABLE;
-        } else if (gPlan.cool_ms) {
-          seqEnterCool(now);
-        } else {
-          gPhase = SQ_SET;
-        }
-        break;
-      }
-
+    case SQ_ADVANCE: {
+      // FOUR BRANCHES ON mclass BECAME TWO QUESTIONS ABOUT THE STEP: is it
+      // over, and did anything move.  Every class's advance rule was one of
+      // the four combinations of those, which is why each one had to be
+      // written out and why a fifth class arrived with its own copy of one.
+      const CtStep *s = &gSteps.step[gStep];
       gVisit++;
-      if (gVisit >= gPlan.n_vce) {
-        gVisit = 0;
-        gCurve++;
+
+      // OVER ON THE COUNT ALWAYS, AND ON THE CLOCK AS WELL IF IT IS TIMED.
+      //
+      // `n` is the bound the gates were given, so honoring it unconditionally
+      // is what makes the flash and row-count gates true rather than
+      // approximate; the clock is a timed step's real axis and normally
+      // fires first.  A timed step ending on `n` instead means the group read
+      // ran slower than the estimate - the run is short, not corrupt, and
+      // SQ_SAFE_POST marks it partial for exactly that.
+      bool over = (gVisit >= s->n);
+      if (!over && s->kind == CT_STEP_TIME &&
+          (int32_t)(now - gStepEndMs) >= 0) {
+        over = true;
       }
-      if (gCurve >= gPlan.n_vbe) {
-        gVerdict = CT_VERDICT_CLEAN;
-        gPhase   = SQ_DISABLE;
-      } else if (gPlan.cool_ms) {
+
+      if (!over) {
+        // NOTHING SWEPT MEANS STRAIGHT BACK TO A READING - no setpoint write
+        // and no settle.  The settle exists to let a CHANGED bias arrive, and
+        // nothing changed; at a static setpoint every collect pass after the
+        // first is already an independent conversion.  That property is what
+        // makes a noise record cost 150 ms a sample instead of a second, and
+        // what keeps a thermal run's time axis from being needlessly sparse.
+        //
+        // AND IT IS WHY THE REST IS SKIPPED TOO.  Parking at 0 V between rows
+        // of a static step would destroy the measurement it is part of: a
+        // thermal response interrupted every row is not a response, and a
+        // noise floor taken with the output cycling is a record of the
+        // cycling.  The rest exists to make a MOVED bias start from a
+        // comparable thermal state.
+        if (s->sweep_ix >= gPlan.n_bind) { gPhase = SQ_READ_REQ; break; }
+        if (gPlan.cool_ms) seqEnterCool(now); else gPhase = SQ_SET;
+        break;
+      }
+
+      // On to the next step, or out.  THE LIST'S LENGTH IS WHAT ENDS THE RUN,
+      // so the engine agrees with seqPlanPoints() by construction rather than
+      // by a convention held somewhere else.  This is where a diode plan used
+      // to end on `gCurve >= n_vbe` and run four passes of the same sweep
+      // into one file, reporting 8 points and writing 32.
+      gVisit = 0;
+      gStep++;
+      if (gStep >= gSteps.n_step) {
+        gRanToEnd = true;
+        gVerdict  = CT_VERDICT_CLEAN;
+        gPhase    = SQ_DISABLE;
+        break;
+      }
+      if (gPlan.cool_ms && gSteps.step[gStep].sweep_ix < gPlan.n_bind) {
         seqEnterCool(now);
       } else {
-        gPhase = SQ_SET;
+        gDueMs = now;
+        gPhase = SQ_SET;      // the next step, which does move the bias
       }
       break;
+    }
 
     case SQ_DISABLE:
       // Disable before anything else, always.  This is the write that stops
@@ -1470,8 +1908,30 @@ void seqPump(void) {
       if ((int32_t)(now - gDueMs) < 0) break;
       linkSafeAll();
       if (gVerdict == CT_VERDICT_RUNNING) gVerdict = CT_VERDICT_CLEAN;
-      if (gDone < gTotal && gVerdict == CT_VERDICT_CLEAN) {
+
+      // PARTIAL MEANS THE LIST WAS NOT FINISHED, not that the row count came
+      // in under the estimate.
+      //
+      // The test was `gDone < gTotal`, and gTotal is a SUM OF BOUNDS: a timed
+      // step's row count is the most it could produce, and it normally ends
+      // on its clock well short of that.  So every thermal run that completed
+      // exactly as designed was recorded `partial`, with an empty `why` to
+      // explain it - a verdict that says the record is incomplete, on a
+      // record that is not.  Verified against run 80 before this changed.
+      //
+      // Walking off the end of the step list is the thing that actually means
+      // finished, and it is only now expressible: there was no object before
+      // this stage whose end could be reached.  Every genuine partial - a
+      // group read that timed out, a group that terminated without its
+      // readings - already sets the verdict and a reason at the point it
+      // happens, so this is a backstop and names itself as one.
+      if (!gRanToEnd && gVerdict == CT_VERDICT_CLEAN) {
         gVerdict = CT_VERDICT_PARTIAL;
+        if (!gRunWhy[0]) {
+          snprintf(gRunWhy, sizeof(gRunWhy),
+                   "stopped in step %u of %u after %u rows",
+                   gStep, gSteps.n_step, gDone);
+        }
       }
       runstoreClose(gRunId, gVerdict, gRunWhy);
       gOwns  = false;

@@ -222,6 +222,125 @@ typedef struct {
   float   ilim_a;      // source and sink limit for this card
 } CtBind;
 
+/* ----------------------------------------------------------- step list --- */
+//
+// WHAT THE ENGINE ACTUALLY RUNS.  A step list is a short, bounded sequence of
+// steps; a step says where every bound card sits, which one of them moves,
+// what ends the step, and nothing about what is connected.  The class-shaped
+// branches that used to live in SQ_SET and SQ_ADVANCE became a wrapper -
+// seqStepsBuild() - that turns a plan into one of these, and the pump lost
+// every mention of mclass.  See docs/architecture-channels-and-steps.md.
+//
+// GENERATORS, NOT MATERIALIZED POINTS, and that is forced rather than
+// preferred.  Measured free heap on this host is 95 kB against a 4096-point
+// ceiling; a point list at eight bindings would be about 512 kB.  So a step
+// carries a GRID - ends, count, shape - and the engine decodes one index at a
+// time, which is what keeps RAM at O(steps) and independent of point count.
+//
+// AND NO EXPRESSIONS, CONDITIONALS OR LOOPS.  The gates can only run at ARM,
+// before any output is live, if the run's full extent is computable in
+// advance.  A generator is finite and enumerable; a conditional is not.  A
+// plan descriptor that grows into a scripting language makes the gates
+// advisory, and the gates are the only thing between a plan and a cooked
+// part.  The one place feedback enters is `servo` below, which cannot change
+// the extent and carries a clamp the gate checks.
+
+typedef enum {
+  // Ends after `n` rows.  A grid sweep and a fixed-sample record are both
+  // this; they differ only in whether anything moves between rows.
+  CT_STEP_COUNT = 0,
+
+  // Ends after `ms`, OR after `n` rows, whichever comes first.
+  //
+  // BOTH, DELIBERATELY.  The clock is the axis of a thermal record, so the
+  // clock has to be what ends it - but a duration is not an extent, and the
+  // flash and point-count gates need a number before the run starts.  So `n`
+  // is the BOUND the gate was given and the clock is the intent, and the
+  // guarantee the gate relies on (rows <= n) holds whichever fires.
+  CT_STEP_TIME
+} CtStepKind;
+
+// The only feedback the engine performs, named rather than expressed.
+//
+// A servo reads a measurement and moves a setpoint, which is exactly the
+// thing the static-extent rule forbids in general - so it is allowed only in
+// this closed form: a known law, one card, and a clamp the engine verified at
+// ARM.  It cannot add a row, remove a row, or leave the envelope.
+typedef enum {
+  CT_SERVO_NONE = 0,
+  CT_SERVO_HOLD_POWER     // trim the card to hold its own V x I constant
+} CtServo;
+
+#define CT_MAX_STEPS        8
+#define CT_STEP_NO_SWEEP 0xFF   // this step holds every card; nothing moves
+
+// THE STEP-LIST FORMAT'S OWN VERSION, for the same reason the record has one.
+//
+// Nothing can refuse a list today - seqStepsBuild() is the only producer and
+// it is compiled into this image, so producer and consumer cannot disagree.
+// It is here because the check belongs in the engine BEFORE a list can arrive
+// from anywhere else: the day one comes over HTTP or out of a file, an engine
+// that cannot refuse a dialect it does not speak will half-execute it, and
+// half of a bias plan is not a safe fraction of one.
+#define CT_STEPLIST_VERSION 1
+
+typedef struct {
+  uint8_t  kind;                  // CtStepKind
+  uint8_t  tag;                   // OPAQUE TO THE ENGINE; see below
+
+  // Where each bound card sits for the whole step, indexed like CtPlan.bind.
+  float    v_hold[CT_MAX_BIND];
+
+  // The one binding that moves, as an INDEX INTO bind[] and never a slot
+  // number, or CT_STEP_NO_SWEEP.  An index, because a step is written against
+  // the plan's binding list and a slot number would have to be looked up
+  // again at every use - and a lookup that misses has to invent an answer.
+  uint8_t  sweep_ix;
+
+  // Bindings that take the swept value too, bit k for bind[k].  Cards tied to
+  // each other and driven together are peers with no leader, so "the other
+  // one" is not addressable by role.
+  uint8_t  track_mask;
+
+  // The swept card's grid.  Same vocabulary as CtSweepKind, applied to a step
+  // rather than to the plan, so two steps of one run could differ in shape.
+  uint8_t  sweep_kind;            // CtSweepKind
+  float    v_min, v_max, v_break;
+  uint8_t  n_low;
+  uint8_t  order;                 // ctVisitIndex() policy
+
+  uint16_t n;                     // rows: the count, or the TIME step's bound
+  uint32_t ms;                    // CT_STEP_TIME only
+
+  uint8_t  servo;                 // CtServo
+  uint8_t  servo_ix;              // which binding it trims
+  float    servo_lo, servo_hi;    // its clamp, verified by the engine gate
+} CtStep;
+
+typedef struct {
+  uint8_t  version;               // CT_STEPLIST_VERSION
+  uint8_t  n_step;
+
+  // HOW MANY BINDINGS THIS LIST WAS WRITTEN AGAINST.  Carried rather than
+  // inferred, because v_hold, sweep_ix and track_mask are all indices into
+  // the plan's binding list - so a list and a plan that disagree about the
+  // count agree about nothing else either, and the engine gate can say so by
+  // name instead of indexing past the end of one of them.
+  uint8_t  n_bind;
+
+  CtStep   step[CT_MAX_STEPS];
+} CtStepList;
+
+// `tag` IS THE SEAM THAT KEEPS THE ENGINE TYPE-BLIND.  The wrapper stamps
+// each step with whatever it will need to make sense of the rows afterwards,
+// and the engine copies it into RunRow.curve without interpreting it.  A
+// curve family tags each step with its curve index; a thermal run tags its
+// three steps with CT_TH_*; a run with one step tags it 0.  That is what
+// `curve` has always carried - this only says so.
+
+// The functions that build and read a step list are declared below CtPlan,
+// with the rest of the sequencer's interface - they take one.
+
 // Thermal phases, stored in RunRow.curve so one run file holds all three.
 #define CT_TH_BASE   0    // low power, establishing the baseline
 #define CT_TH_STEP   1    // stimulus on
@@ -252,7 +371,8 @@ typedef struct {
   float    vce_min, vce_max;
   uint8_t  n_vce;
 
-  // How the V_CE axis distributes its points.  See CtSweepKind and vceAt().
+  // How the V_CE axis distributes its points.  See CtSweepKind; the grid
+  // itself is a step's, built from these by seqStepsBuild().
   //
   // THE PURPOSE IS KNEE GRANULARITY - spending points where a curve bends and
   // saving them where it is flat.  That is deliberately not what the parameter
@@ -410,7 +530,16 @@ bool        seqDefaultsStored(void);     // true if they came from flash
 // started naming one group per bound card.  THIS ONE IS BREAKING: a reader
 // written against `vbe,ib,vce,ic` finds none of them. That is the point of
 // having the number.
-#define CT_RECORD_VERSION   3
+//
+// 3 -> 4 when the run directory gained steps.json - the list the engine
+// actually executed, beside the plan it was built from.  Additive to a
+// reader that ignores a file it does not know, and bumped anyway for the
+// reason stage 1 argued: a version that moves only on breaking changes tells
+// a reader nothing about what it can expect to find.  One row semantic moved
+// with it, and it is why this is not purely cosmetic: `idx` on a step where
+// nothing sweeps is now the row's position in that step, where it used to be
+// an index into a voltage grid the run never visited.
+#define CT_RECORD_VERSION   4
 
 // Fill bind[] from the plan's class and its two named slots.  Call after
 // parsing and before gating; the engine reads bind[] and nothing else.
@@ -419,6 +548,29 @@ bool        seqDefaultsStored(void);     // true if they came from flash
 // script and every stored plan speaks slot_base/slot_coll, and a flag day
 // would strand them.  A `bind=` argument joins this at stage 3.
 void        seqBindDerive(CtPlan *p);
+
+/* -------------------------------------------------- building a step list -- */
+
+// Turn a plan into the list that measures it.  THE WRAPPER, and the only
+// place left that knows what a class means.
+void        seqStepsBuild(const CtPlan *p, CtStepList *out);
+
+// The swept card's voltage at a position within a step, and the grid index
+// the ordering policy mapped it to.  A static step has neither.
+float       seqStepVoltage(const CtStep *s, uint16_t visit, uint16_t *idxOut);
+
+// The list as a JSON object, for the run record.  WHAT WAS EXECUTED, as
+// against the plan, which is what was asked for.
+int         seqStepsJson(const CtStepList *l, char *b, size_t cap);
+
+// The running run's list, or an empty one.  Read-only.
+const CtStepList *seqSteps(void);
+
+// Points at or below the piecewise breakpoint, with 0 resolved to half.
+// ONE DEFINITION because two users need it - the HTTP layer fills the plan
+// field the record stores, and the wrapper fills the step's own grid - and
+// the same expression written twice is the drift this repo has paid for.
+uint8_t     seqVceNLow(const CtPlan *p);
 
 // The card doing a job, or 0xFF if nothing in this plan does it.  0xFF rather
 // than 0, because 0 IS A VALID SLOT and a missing role returning it would
@@ -453,6 +605,24 @@ int         seqPlanJson(const CtPlan *p, char *b, size_t cap);
 // the measured-against-limit detail.  THIS IS THE SAME FUNCTION the ARM phase
 // calls - a gate you can only exercise by starting a real sweep is a gate
 // nobody tests, so it is reachable from /api/sweep/dryrun as well.
+//
+// TWO TIERS INSIDE, AND THE SPLIT IS THE POINT.
+//
+//   wrapper tier   device semantics: is one bias right for a thermal run, is
+//                  a diode's return limit above its forward limit, are there
+//                  enough samples for the band this will claim, must this
+//                  class declare p_max_w at all.  Knows what the part is.
+//   engine tier    the envelope: every voltage the step list will command,
+//                  every card's compliance, the declared power, the settle
+//                  floor, the row count, free flash.  Knows nothing about
+//                  the device, and enumerates rather than trusting a range.
+//
+// THE ENGINE NEVER TRUSTS THE WRAPPER.  A wrapper is a generator - possibly a
+// future one, possibly someone else's - so the engine re-walks the list it
+// was handed, step by step and index by index, and checks the voltages that
+// will actually be commanded rather than the plan's stated range.  A wrapper
+// bug that produced a setpoint outside the window is therefore caught by the
+// thing that computes the setpoints, not by the thing that described them.
 uint8_t     seqGate(const CtPlan *p);
 const char *seqGateName(uint8_t gate);
 const char *seqGateWhy(void);
@@ -473,10 +643,9 @@ uint32_t    seqElapsedMs(void);
 // per-watt term is decided from a measurement, so no estimate can state it.
 uint32_t    seqCoolMaxSeenMs(void);
 uint32_t    seqEstimateMs(const CtPlan *p);
-uint32_t    seqThermalPoints(const CtPlan *p);
 
-// Rows this plan will produce, per class.  Use this rather than
-// n_vbe * n_vce, which is only the curve family's arithmetic.
+// Rows this plan will produce: the step list's extent, summed.  Use this
+// rather than n_vbe * n_vce, which is only the curve family's arithmetic.
 uint32_t    seqPlanPoints(const CtPlan *p);
 CtVerdict   seqVerdict(void);
 const char *seqVerdictName(CtVerdict v);

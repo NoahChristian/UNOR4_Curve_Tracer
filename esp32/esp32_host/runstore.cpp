@@ -110,6 +110,40 @@ uint32_t runstoreOpen(const CtPlan *p) {
   }
   f.close();
 
+  // WHAT THE ENGINE WILL ACTUALLY DO, as its own file beside the plan.
+  //
+  // The plan is what was asked for; this is what it was turned into, and the
+  // two are not the same claim.  A reader of points.csv needs it to make
+  // sense of two columns that are otherwise bare integers: `curve` is a
+  // step's tag and `idx` is a position on a step's grid, and both are
+  // meaningless without the list.
+  //
+  // A SEPARATE FILE, NOT A BLOCK IN meta.json, for a measured reason.  The
+  // meta record is read whole, patched and written back by runstoreClose()
+  // below, through three 2 kB buffers and a 2.5 kB one; a two-card record is
+  // already about 1 kB and eight cards add 440 B.  Eight steps of step list
+  // would be another kilobyte in every one of those buffers, on a path where
+  // a short read writes a truncated record back and nothing downstream
+  // notices.  The step list never needs patching, so it never needs to be in
+  // the file that does.
+  //
+  // A run whose steps.json is missing is a record from before version 4,
+  // which is the same reading as a missing `schema` block meaning version 0.
+  {
+    // 2 kB, static: a step holds about 170 characters at two bound cards and
+    // the list can hold eight of them, so an eight-curve family writes about
+    // 1.4 kB.  Static for the same reason as the meta buffer below - this is
+    // the loop task, whose 8 kB stack a 3 kB automatic has already overflowed
+    // once in this file.
+    static char sj[2048];
+    const int sn = seqStepsJson(seqSteps(), sj, sizeof(sj));
+    if (sn > 0 && sn < (int)sizeof(sj)) {
+      runPath(id, "steps.json", path, sizeof(path));
+      File sf = LittleFS.open(path, FILE_WRITE);
+      if (sf) { sf.write((const uint8_t *)sj, (size_t)sn); sf.close(); }
+    }
+  }
+
   // meta.json with verdict null.  NULL WHILE RUNNING, not "clean" or "ok":
   // a reader that finds a verdict has a finished run, and a reader that finds
   // null knows the run is either in progress or was interrupted.  Those are
@@ -355,6 +389,14 @@ bool runstoreRemove(uint32_t runId) {
   runPath(runId, "points.csv", path, sizeof(path));
   LittleFS.remove(path);
   runPath(runId, "meta.json", path, sizeof(path));
+  LittleFS.remove(path);
+  // EVERY FILE A RUN CAN HOLD, named here.  rmdir() below fails on a
+  // non-empty directory, so a file this list forgets leaves the directory
+  // behind - and a directory with no meta.json still counts as a run in the
+  // listing, so rotation would keep deleting around it forever.  A record
+  // from before version 4 has no steps.json and remove() on a missing file is
+  // not an error.
+  runPath(runId, "steps.json", path, sizeof(path));
   LittleFS.remove(path);
   char dir[48];
   runDir(runId, dir, sizeof(dir));

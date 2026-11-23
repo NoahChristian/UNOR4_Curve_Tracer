@@ -110,12 +110,14 @@ static bool ctPlanFromArgs(CtPlan *p) {
   p->vce_n_low   = (uint8_t)ctArgI("vce_n_low", p->vce_n_low);
 
   // An unstated split means half the points below the break.  Filled HERE,
-  // where the plan is built, rather than inside vceForIndex(): the gate checks
+  // where the plan is built, rather than left to the grid: the gate checks
   // this field and /api/sweep/plan reports it, so a value invented later would
   // be one the caller was never shown and the dry run never checked.
-  if (CT_SWEEP_IS_PIECEWISE(p->vce_sweep) && p->vce_n_low == 0) {
-    p->vce_n_low = (uint8_t)(p->n_vce / 2);
-  }
+  //
+  // THROUGH seqVceNLow(), not a second copy of the expression.  The wrapper
+  // resolves the same field when it builds a step's grid, and the two have to
+  // agree or the gate approves one split while the engine runs another.
+  p->vce_n_low = seqVceNLow(p);
   p->p_max_w     = ctArgF("p_max_w", p->p_max_w);
 
   // The measurement class, and the fields only it uses.  Parsed for every
@@ -662,6 +664,30 @@ static void ctwebRoutes(WebServer &server) {
     File f = LittleFS.open(path, FILE_READ);
     if (!f) {
       gCtSrv->send(404, "application/json", "{\"err\":\"no such run\"}");
+      return;
+    }
+    gCtSrv->streamFile(f, "application/json");
+    f.close();
+  });
+
+  // THE LIST THAT RAN, as stored.  Separate from /api/run/meta because it is
+  // a separate file for a separate reason - see runstoreOpen() - and because
+  // a reader that only wants to decode `curve` and `idx` should not have to
+  // pull a kilobyte of cal snapshot to get it.
+  //
+  // 404 means a record from before version 4, not a broken run.
+  server.on("/api/run/steps", HTTP_GET, []() {
+    if (!gCtSrv->hasArg("id")) {
+      gCtSrv->send(400, "application/json", "{\"err\":\"id required\"}");
+      return;
+    }
+    char path[72];
+    snprintf(path, sizeof(path), "/runs/%ld/steps.json",
+             gCtSrv->arg("id").toInt());
+    File f = LittleFS.open(path, FILE_READ);
+    if (!f) {
+      gCtSrv->send(404, "application/json",
+                   "{\"err\":\"no step list; record predates version 4\"}");
       return;
     }
     gCtSrv->streamFile(f, "application/json");
