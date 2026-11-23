@@ -346,6 +346,47 @@ Past the knee the compliance limit is the only thing setting the current — at
 gate refuses a return limit below the forward one, which would otherwise make
 the instrument its own knee.
 
+## Driving a run from a script
+
+Two tools, deliberately mirroring each other — same arguments, same order of
+operations, same output file. Change what one sends and change the other.
+
+```
+python tools/runclass.py . curvetracer.local fam.csv \
+    mclass=0 vbe=0.60,0.62,0.64 vce_min=0 vce_max=8 n_vce=17 \
+    ilim_c=0.020 ilim_b=0.002 p_max_w=0.300
+```
+
+```matlab
+[T, meta, runId] = runclass('.', 'curvetracer.local', 'fam.csv', ...
+    'mclass', 0, 'vbe', [0.60 0.62 0.64], 'vce_min', 0, 'vce_max', 8, ...
+    'n_vce', 17, 'ilim_c', 0.020, 'ilim_b', 0.002, 'p_max_w', 0.300);
+```
+
+The MATLAB version takes name/value pairs rather than `k=v` strings and
+returns the rows as a **table** plus the run's `meta` — a numeric vector for a
+list field such as `vbe` becomes the comma text the board parses. It needs
+`webread`/`webwrite` (R2014b+) and the JVM for the HMAC; no toolboxes.
+
+Both derive the API token from `tools/.apiseed` and the board's own MAC, send
+it **in the request body** rather than the query string (a query string
+reaches server logs, shell history and the `Referer` header), and never print
+it.
+
+**The run belongs to the board, not the script.** `/api/sweep` returns a
+`run_id` and rows land in flash as they are measured, so killing either tool
+at any point loses nothing — the sweep continues and the web page or a later
+fetch will find it.
+
+A refused plan comes back with the gate's own words rather than a bare status:
+
+```
+start refused - HTTP 422: gate=dut_power  why=p_max_w not declared
+```
+
+**Every run you start rotates the oldest one out** once `RUNSTORE_KEEP_RUNS`
+is reached. Scripted runs are runs; a test loop will quietly evict real data.
+
 ## Self-test, no hardware
 
 `ra4m1/ra4m1_selftest` exercises the pure logic of `shared/` on the real chip
