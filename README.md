@@ -1,97 +1,12 @@
 # CurveTracer
 
-A web-driven multi-channel source-measure instrument on one Arduino UNO R4 WiFi,
-driving two or more EasySMU (DC2591A) boards over I2C.
+A web-driven multi-channel source-measure instrument using the (no longer in production) Linear Tech (later Analog Devices) EasySMU (DC2591A) board over I2C. Takes 1-8 boards to run as a embedded source measurement unit SMU "engine" to run curves on passive and active devices. The units are slow but fairly precise.
 
 Transistor curve families, op-amp open-loop DC gain and PSRR, low-frequency
-noise, and DUT converter linearity — from one measurement engine, slowly, with
-stated limits on what the hardware can honestly claim.
+noise, temperature effects, and DUT converter linearity — from one measurement engine, slowly, with
+stated limits on what the hardware can honestly claim. This can also be applied to sensors (environmental, chemical, biological, etc).
 
-## Why a precise I/V system, rather than a curve tracer
-
-A curve tracer answers one question: what current flows at this bias. A precise
-I/V system that can also *step* a bias and *watch what follows* answers a much
-larger class, because the second question is the one linear systems theory is
-built around.
-
-**Linear systems theory is the same formalism everywhere it shows up — impulse
-response, step response, relaxation to baseline — which is exactly why
-neuroscience, dielectrics, calorimetry and this transistor all borrow it. And
-it is domain-neutral in a useful way: it does not smuggle in an assumption
-about mechanism.**
-
-That neutrality is practical, not decorative. Naming the phases of a thermal
-measurement "heating" and "cooling" on this bench made two different time
-constants feel unremarkable — they sounded like two different processes.
-Calling them the response to a step and the relaxation afterwards makes it
-plain they are one system under two drive conditions, so a discrepancy becomes
-something that demands an explanation instead of something a label absorbs.
-The vocabulary caught an error the arithmetic had not.
-
-What it asks of the instrument is a known stimulus, a response sampled at known
-instants, and a baseline taken before the step rather than after it. Those are
-the properties this design spends its effort on, and they are what turn a curve
-tracer into something that can measure a thermal impedance, a settling time, or
-a relaxation spectrum with the same engine that draws a family.
-
-### Precision and accuracy buy different things, and the difference is not pedantic
-
-**Precision is what makes a response measurable. Accuracy is what makes it
-comparable — across domains, across operators, across instruments.** A
-measurement can have either without the other, and most of this project's
-results currently have the first and not the second.
-
-The split falls cleanly along the formalism. **Time constants come from the
-SHAPE of a curve, so every scale error cancels**: a 10% error in the current
-scale does not move where an exponential bends. They are limited by resolution
-and by the time base, both of which are good here — a thermal relaxation on
-this bench fits to 13 m°C over 210 points, and its slow constant agrees within
-3% with the same system measured under the opposite drive condition.
-
-**Absolute figures are a different matter**, because they depend on every scale
-factor between the quantity and the number. A junction-to-ambient thermal
-resistance in °C/W rests on the current scale, the voltage scale, and the
-coefficient that converts current into temperature. On this bench the first two
-are partly calibrated and the third is a textbook figure never measured on the
-device under test — so the thermal resistance moved 101 → 106 → 126 °C/W as the
-method improved, while the conversion factor underneath it never changed.
-
-The practical rule that follows: **report shapes and ratios freely; report
-absolutes with their calibration state attached.** The v2 record's provenance
-bitmap exists for exactly this, naming which constants were measured on the
-unit and which are carried-over typicals, so a number is never separated from
-how much it can be trusted.
-
-Its limits follow from the same frame. One conversion is 150 ms, so any
-process faster than that is outside the window entirely — no averaging, no
-cleverness and no fitting recovers it, because the information was never
-sampled. See `docs/` for what that has cost in practice.
-
-## State
-
-**A running instrument.** Both halves are written and flashed, both update over
-the air, and of the five measurement classes **four have run on real devices**:
-
-| Class | `mclass` | Run on hardware |
-|---|---|---|
-| Curve family — I_C against V_CE, one curve per V_BE | 0 | yes, BD139 and 2N2222 |
-| Thermal — I_C against time through a power step | 1 | yes, BD139 |
-| Noise — the instrument's own floor, or a DUT's | 2 | yes, 1024 samples |
-| Self-linearity — two channels against each other | 3 | **dry run only**; needs the two outputs tied together, and a DUT is wired |
-| Diode — I against V, two terminals | 4 | yes |
-
-Both boards carry calibration in their own EEPROMs with a provenance bitmap
-saying which constants were measured and which are still carried-over typicals.
-Runs are stored on flash at **record version 4**. The sequencer builds a step
-list from the plan and executes that, so the engine does not branch on the
-measurement class at all.
-
-What is *not* done is listed under [To do](#to-do) and
-[Rough edges](#rough-edges), and the honest summary is that shapes and time
-constants from this instrument are trustworthy while absolute figures in °C/W
-are not: they rest on a tempco nobody has measured on the device.
-
-## A measured family
+## Sample output from  measured family
 
 A BD139 in common emitter, five V_BE steps, 21 V_CE points per curve on a
 piecewise grid — dense below 0.6 V so the saturation knee is sampled, coarse
@@ -147,11 +62,81 @@ Three things in it are instrument behavior rather than device behavior:
   calibration state in `meta.json`'s provenance bitmap, and the `clamped`
   column being 0 across the board is what says no row is the compliance limit
   rather than the device.
-- **`cool_per_w_ms=600`** is a power-scaled rest between points: the instrument
+- **`cool_per_w_ms=600`** is a *power-scaled rest* between points: the instrument
   waits proportionally longer after the points that dissipated more, which is
-  what keeps the top curve from carrying its own heating into the next one.
+  what keeps the top curve from carrying its own heating into the next one. There are still some artifacts here - the bumps in the line are from self-heating, but they are randomized in sample order to mitigate this. If it was a linear sweep, they would have an upslope.
 
-### The grid shape does not move the answer, and that was worth checking
+## This acts more like an SMU than than a curve tracer
+
+A traditional curve tracer was originally an analog system that drove waveforms into devices, whether they were vacuum tubes, transistors, etc. They are mostly phased out - kept alive in university settings and isolated production (a recent video from Texas Instruments has one spotlit in the background, for example).
+An SMU can run as a curve tracer but has more programmability - and more complexity. The cost can be very high as well. Many low-cost surrogates such as a Digilent have limited resolution, they need a resistor to limit current (which also limits accuracy) and need the resistor to be chosen based on the power needed. This board solves the latter, and is a much simpler/lower cost system than a dedicated SMU. 
+
+**Linear systems theory is the same formalism everywhere it shows up — impulse
+response, step response, relaxation to baseline — which is exactly why
+neuroscience, dielectrics, calorimetry and a transistor all follow it. It is domain-neutral in a useful way: it does not smuggle in an assumption
+about mechanism.**
+
+Calling a response to a step and the relaxation afterwards makes it
+plain they are one system under two drive conditions. The generic curve
+tracer can measure a thermal impedance, a settling time, or
+a relaxation spectrum with the same engine that draws a family.
+
+### Precision and accuracy buy different things, and the difference is not pedantic
+
+**Precision is what makes a response repeatable. Accuracy is what makes it
+comparable — across domains, across operators, across instruments.** A
+measurement can have either without the other, and most of this project's
+results currently have the first and not the second. The shortfall here is a stable reference (which is reasonably stable on the board) and a calibration standard. Calibration as a mechanism with date and traceability are put into each SMU board in their EEPROM.
+
+For some measurements the shape, and not the absolutely accurate value, are important. **Time constants come from the
+SHAPE of a curve, so every scale error cancels**: a 10% error in the current
+scale does not move where an exponential bends. They are limited by resolution
+and by the time base, both of which are good here — a thermal relaxation on
+this bench fits to 13 m°C over 210 points, and its slow constant agrees within
+3% with the same system measured under the opposite drive condition.
+
+**Absolute figures are a different matter**, because they depend on every scale
+factor between the quantity and the number. A junction-to-ambient thermal
+resistance in °C/W rests on the current scale, the voltage scale, and the
+coefficient that converts current into temperature. On this bench the first two
+are partly calibrated and the third is a textbook figure never measured on the
+device under test — so the thermal resistance moved 101 → 106 → 126 °C/W as the
+method improved, while the conversion factor underneath it never changed.
+
+The practical rule that follows: **report shapes and ratios freely; report
+absolutes with their calibration state attached.** The v2 record's provenance
+bitmap exists for exactly this, naming which constants were measured on the
+unit and which are carried-over typicals, so a number is never separated from
+how much it can be trusted.
+
+Its limits follow from the same frame. One conversion is 150 ms, so any
+process faster than that is outside the window entirely — no averaging, no
+cleverness and no fitting recovers it, because the information was never
+sampled. See `docs/` for what that has cost in practice.
+
+## State
+
+**A running instrument.** Both halves are written and flashed, both update over
+the air, and of the five measurement classes **four have run on real devices**:
+
+| Class | `mclass` | Run on hardware |
+|---|---|---|
+| Curve family — I_C against V_CE, one curve per V_BE | 0 | yes, BD139 and 2N2222 |
+| Thermal — I_C against time through a power step | 1 | yes, BD139 |
+| Noise — the instrument's own floor, or a DUT's | 2 | yes, 1024 samples |
+| Self-linearity — two channels against each other | 3 | **dry run only**; needs the two outputs tied together, and a DUT is wired |
+| Diode — I against V, two terminals | 4 | yes |
+
+Both boards carry calibration in their own EEPROMs with a provenance bitmap
+saying which constants were measured and which are still carried-over typicals.
+Runs are stored on flash at **record version 4**. The sequencer builds a step
+list from the plan and executes that, so the engine does not branch on the
+measurement class at all.
+
+What is *not* done is listed under [To do](#to-do) and
+[Rough edges](#rough-edges).
+
+### The scan parameters should not move the scan measurements and conclusions
 
 [`curvefamily-bd139-record4-2026-11-23.capture.csv`](docs/curvefamily-bd139-record4-2026-11-23.capture.csv)
 is run 84: the same device six minutes earlier, the same five V_BE steps, the
@@ -173,14 +158,7 @@ It now excludes by voltage rather than by count, below `--vce-active`
 dropped. Checked against all 15 committed family captures: **8 are unchanged
 and 7 move**, and the 7 are exactly those with more than one point below the
 knee — the piecewise runs, the warped-grid run, the dedicated knee family, and
-the 7-curve run whose clamped top curves sag under 0.4 V. Where the old rule
-was right it is a no-op.
-
-That last one is the case worth having. Run 29's curve 6 is clamped on 22 of
-its rows and never leaves saturation, and the old code reported its span as
-`2789.94 .. 3255.15` µA. It now reads `(none above 0.400 V)` — a sweep with no
-active region has no active-region span, and a marker is the honest answer
-where a number would be a confident one about nothing.
+the 7-curve run whose clamped top curves sag under 0.4 V.
 
 ## Hardware
 
@@ -193,6 +171,14 @@ switch moved while powered still answers at its old slot.
 Measured against what it costs: about 2.16 µV of voltage resolution and 6.54 nA
 of current resolution, with a 685 µV source step. The measurement path is roughly
 318× finer than the source path, and that asymmetry drives the whole design.
+
+## 50 kFt To Do
+
+Add in a power supply class, a voltmeter class, and a current meter class.
+
+## Details
+
+Please look at document Details.MD to see more details on the mechanisms of interaction of the various subsystems.
 
 ## Repository layout
 
