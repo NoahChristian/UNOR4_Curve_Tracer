@@ -198,8 +198,9 @@ This README is the summary. Everything operational lives in
 their slots, building both halves, the first flash over Universal Serial Bus
 (USB) and why its step order matters, the application programming interface
 (API) token, calibration, deploying over the air afterwards,
-running a measurement from the page or from a script, getting the results off
-the board, the checks that need no hardware, and a troubleshooting table.
+running a measurement from the page or from a script, using the instrument as
+a supply or as a meter, getting the results off the board, the checks that
+need no hardware, and a troubleshooting table.
 
 ## Repository layout
 
@@ -223,7 +224,7 @@ esp32/esp32_host/    web host, sequencer, gates, run storage
   runstore.{h,cpp}   LittleFS run directories, CSV append, rotation
   link.{h,cpp}       the link protocol; group reads, SI in and codes back
   ctweb.h            the HTTP routes
-  monitor.h          the live trace: a setpoint and a RAM ring, never a run
+  monitor.h          the live trace: supply or meter, a RAM ring, never a run
   otaweb.{h,cpp}     push OTA for this chip, with the automatic revert
   slaveota.h         push OTA for the RA4M1, through this chip
   slotstat.{h,cpp}   per-OTA-slot reset counts, in NVS
@@ -538,10 +539,11 @@ about the run rather than a failure of the request.
 so every run started evicts the oldest one held. Fetching, reducing and
 deleting runs: [`Details.md`](Details.md#getting-the-results-off-the-board).
 
-## Live trace — a setpoint and a rolling buffer
+## Live trace — a supply, a meter, and a rolling buffer
 
 `GET/POST /api/monitor`, and a chart above the measurement form. Apply a
-setpoint, watch V and I against time in a RAM ring (1024 samples, about 390 s
+setpoint or read an external source, watch V and I against time in a RAM ring
+(1024 samples, about 390 s
 at the measured ~380 ms per sample), with the buffer length in seconds
 adjustable and clamped to what the ring holds at the current rate.
 
@@ -554,7 +556,44 @@ policy and no anchors, so storing it beside real runs would put a file in
 from ARM to DONE; starting one stands the monitor down and drops its setpoint,
 and a setpoint posted while a sweep runs returns `409` naming the owning run.
 
-**Two modes, one circuit, and the only difference is which loop is in
+**Four modes, one circuit, and the difference is never more than which cards
+are enabled.** Two of them force and two of them only listen:
+
+| Mode | Drive card | Return card | What the reading is |
+|---|---|---|---|
+| supply, constant voltage | on, at the setpoint | on, at 0 V | V held, I drawn |
+| supply, constant current | on, at a rail | on, at 0 V | I at the limit |
+| voltmeter | **off** | **off** | the voltage at each terminal; the current is this instrument's own loading |
+| ammeter | on, at 0 V | on, at 0 V | the external current; the two readings must be equal and opposite |
+
+**The voltmeter is not high impedance, and saying so is most of what makes it
+honest.** A disabled output here sits at about 2.77 V behind roughly 50 kΩ, so
+every reading is of a node this instrument is pulling on — about 55 µA into a
+grounded source. The current converter reads at the same moment, so that
+loading is *measured and reported* rather than assumed, and a source stiff
+enough for the reading to mean anything shows a loading current near zero.
+It also answers [phase 0](docs/phase0-2026-11-21.md) question 4's open half:
+a known voltage through a known resistor into a disabled card is exactly what
+this mode does.
+
+**The ammeter's burden closes only onto a node already at the card's own off
+state** (2.770 ± 0.100 V). Enabling a 0 V output is the one manual action that
+commits to current before anything is known about what is connected. The
+hardware bounds that current — limits are written before the enable, and the
+limiter was measured holding the operating point into a dead short at every
+setting from 1 to 41 mA — so the gate is about *meaning*, not survival: a card
+sitting in its own limit reports the limit and not the source. Every real
+source is held somewhere other than 2.77 V and is refused, so the procedure is
+to arm the ammeter and **then** connect.
+
+What that gate cannot do, stated where the gate is: no passive reading
+separates a current source at its compliance from a voltage source at the same
+voltage, so a stiff source within the window passes it. Both are caught after
+the burden closes instead — off the 0 V command by 50 mV, or within 5% of the
+limit, means the card is regulating rather than measuring, and the panel says
+so for as long as it is true.
+
+**Of the forcing pair, the only difference is which loop is in
 control.** A current source is a voltage source whose feedback servos the
 output until the sensed current matches a setpoint, which is exactly what the
 LT1970A's limit does — so force-I is real current forcing, not an
@@ -740,7 +779,15 @@ being estimated away.
   systematic. Time constants are unaffected, which is why they are the numbers
   worth quoting today.
 - **Measure the disabled-output pull impedance**, closing the second half of
-  Phase 0 question 4, before attaching a DUT worth protecting.
+  Phase 0 question 4, before attaching a DUT worth protecting. The instrument
+  for it now exists and needs no fixture: the voltmeter mode reads a terminal
+  with the output disabled *and* reports the current the pull is drawing, so
+  a known voltage through a known resistor into a disabled card is a
+  five-minute bench measurement rather than a thing to build.
+- **Fire the ammeter's admission gate.** It has never been seen to refuse on
+  hardware — the refusal path needs a source holding one card's terminal, so
+  `tools/metercheck.py --stiff <slot>` is the way, and until it has been run
+  that gate is code nobody has watched work.
 - **Run the self-linearity class on hardware.** It needs the two outputs tied
   to each other and a DUT is wired, and there is no fixture declaration that
   enforces the tie — so the class is dry-run only and nothing refuses it if the

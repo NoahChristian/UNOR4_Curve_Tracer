@@ -457,6 +457,128 @@ is rather than asserting that one exists.
 
 ---
 
+## Using the supply and the meters
+
+The **Live trace** panel is the thing you reach for before there is a plan:
+put a part on the bench, apply something or read something, and watch. Nothing
+it records is a run — the ring is in random-access memory (RAM) and is
+overwritten continuously — and
+it yields to a sweep the instant one arms.
+
+Four modes, and the only difference between them is which cards are enabled.
+
+| Mode | Drive card | Return card |
+|---|---|---|
+| supply, constant voltage | on, at the setpoint | on, at 0 V |
+| supply, constant current | on, at a rail past where the device will sit | on, at 0 V |
+| voltmeter | off | off |
+| ammeter | on, at 0 V | on, at 0 V |
+
+Either way the panel wants two slots, because both ends of the circuit have to
+be defined. A device returning to board ground rather than to a card still
+needs the second slot named; it will simply sit at 0 V and read nothing.
+
+### As a power supply
+
+Pick a drive slot, a return slot, a voltage and a current limit, and press
+**Start**. Constant voltage and constant current are the same hardware with
+the roles swapped, so the panel reports **which loop is in control** rather
+than which mode you picked:
+
+- `regulating voltage` — the voltage loop has it and the limit is unreached.
+  This is the good case in constant-voltage mode.
+- `at the current limit, so V is NOT what was asked for` — the current loop
+  took over. The output is wherever the device dragged it.
+- `regulating current` — the good case in constant-current mode.
+- `sitting at the rail, the set current was never reached` — the device never
+  drew enough. Raise the rail past where it will actually sit.
+
+The limit is set about a hundred times more coarsely than current is measured
+(0.627 µA per code against 6.5 nA per code), so in constant-current mode set
+the current roughly and **believe the readback**, not the field you typed in.
+Below 1 mA the limit is uncalibrated and `GATE_ILIM_MIN_A` refuses it.
+
+**The output stays up as long as the host does.** The slave's lease is
+refreshed by the host's own polling, so closing the browser does not drop the
+output — press **Stop**, or `POST /api/smu/safe`, which works even while a
+sweep owns the outputs.
+
+### As a voltmeter
+
+Neither card is enabled; both read the voltage at their own terminal. One card
+measures a ground-referenced source, and the difference between the two
+measures a floating one.
+
+**It is not a high-impedance input, and the panel does not pretend it is.** A
+disabled output here sits at about 2.77 V behind roughly 50 kΩ, so the
+instrument pulls about 55 µA on whatever you connect. The reading labeled
+`loading` is that current, *measured* at the same moment rather than assumed —
+a source stiff enough for the voltage to mean anything shows a loading current
+near zero, and one that does not is telling you the reading is being bent by
+the measurement.
+
+The window is the voltage converter's: roughly −14.8 V to +21.4 V. Outside it
+the reading is an overrange sentinel, which is reported and never clipped to a
+number.
+
+### As an ammeter
+
+Both cards close at 0 V and the current flows between them, through the
+shunts. Both measure, so the two readings must be **equal and opposite** — the
+panel shows their sum as `residual`, and anything there is current going
+somewhere neither card accounts for: a leakage path, a probe, or a wiring
+mistake.
+
+**Arm it, then connect.** The burden closes only onto a node already sitting
+at the card's own off state (2.770 ± 0.100 V), so an already-connected source
+will be refused by name:
+
+```
+slot 0 reads 5.012 V open, not its off state 2.770 +-0.100 V - something
+stiff is holding it, and an ammeter across that reads the current limit,
+not the source. Arm first, then connect.
+```
+
+That is not a safety interlock — the hardware bounds the current itself, with
+the limits written before the enable — it is a meaning check. A card sitting
+in its own current limit reports the limit, not the source. For the same
+reason, set the limit **above** the current you expect; if the reading lands
+within 5% of it, or the burden is pulled more than 50 mV off 0 V, the panel
+says the card is regulating rather than measuring and the number is not a
+measurement.
+
+Sequence: start the ammeter with nothing connected, watch the state line go
+from *reading the open terminals before closing the burden* to *burden closed
+at 0 V*, then connect the source.
+
+### Checking all of it, including the refusal
+
+```
+python tools/metercheck.py <host> <token>              nothing connected
+python tools/metercheck.py <host> <token> --stiff 0    a source on slot 0
+```
+
+Unlike [`gateprobe.py`](tools/gateprobe.py) this one **touches hardware** —
+the ammeter phase is the burden actually closing — so run the first form with
+nothing connected. It releases the outputs on every exit path, a refusal and a
+Ctrl-C included.
+
+The first form proves the admitting half and prints the disabled-output
+voltage and the loading current while it is there, which is
+[phase 0](docs/phase0-2026-11-21.md) question 4 measured in passing. It
+**cannot** exercise the refusal, and it says so rather than reporting a clean
+sweep of a gate it never fired: no passive reading separates an open terminal
+from a stiff source at the same voltage, so something has to hold the node.
+Connect anything away from 2.77 V to one card — a cell, a bench supply, the
+3V3 pin — and the `--stiff` form passes only if the commit is refused and the
+message names that slot.
+
+The admission window comes from the board, as `off_state_v` and
+`off_state_tol_v` on `/api/monitor`, so retuning the threshold cannot leave
+the script checking an old copy of it and reporting a pass.
+
+---
+
 ## Getting the results off the board
 
 Runs live on LittleFS in the ESP32-S3's own flash — the `spiffs` partition,

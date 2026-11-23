@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "4e2c1816"
-#define PAGE_CONTROL_BYTES 20438
+#define PAGE_CONTROL_BUILD "141f9c93"
+#define PAGE_CONTROL_BYTES 21172
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -127,7 +127,13 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
      in RAM and is overwritten continuously. A trace with no plan behind it
      has no gates, no declared power ceiling, no ordering policy and no
      anchors, so writing it into /runs would put a file there that looks like
-     a measurement and is not. This is for looking; a result needs a plan. -->
+     a measurement and is not. This is for looking; a result needs a plan.
+     - - -
+     FOUR MODES IN ONE PANEL RATHER THAN A SUPPLY PANEL AND A METER PANEL,
+     because the difference between them is which cards are enabled and
+     nothing else. Two panels would be two copies of the yield-to-the-sweep
+     rule and the let-go-on-stop rule, and the day they disagreed the one
+     that mattered would be whichever the operator had open. -->
 <section class="panel" id="monpanel">
   <div class="panelhead">
     <h2>Live trace</h2>
@@ -140,18 +146,21 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
   <div class="grid">
     <label>Mode
       <select id="m-mode">
-        <option value="v" selected>force V - the voltage loop regulates</option>
-        <option value="i">force I - the current loop regulates at the limit</option>
+        <option value="v" selected>supply, constant voltage - the voltage loop regulates</option>
+        <option value="i">supply, constant current - the current loop regulates at the limit</option>
+        <option value="meter_v">voltmeter - read an external source, nothing driven</option>
+        <option value="meter_i">ammeter - read an external current across a 0 V burden</option>
       </select></label>
-    <label>Drive slot <input id="m-slot" value="0"></label>
+    <label><span id="m-slotlabel">Drive slot</span> <input id="m-slot" value="0"></label>
     <label>Return slot <input id="m-ret" value="1">
-      <span class="hint">held at 0 V, enabled</span></label>
+      <span class="hint" id="m-rethint">held at 0 V, enabled</span></label>
   </div>
 
   <div class="grid">
-    <label><span id="m-vlabel">V set (V)</span> <input id="m-v" value="1.000">
+    <label id="m-vrow"><span id="m-vlabel">V set (V)</span> <input id="m-v" value="1.000">
       <span class="hint" id="m-vhint">what the drive channel holds</span></label>
-    <label>I limit (A) <input id="m-ilim" value="0.005"></label>
+    <label><span id="m-ilimlabel">I limit (A)</span> <input id="m-ilim" value="0.005">
+      <span class="hint" id="m-ilimhint">&nbsp;</span></label>
     <label>Buffer (s) <input id="m-win" value="60">
       <span class="hint" id="m-winhint">clamped to what the ring holds at the
         measured sample rate</span></label>
@@ -469,7 +478,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.db8448.js"></script>
+<script src="/a/app.7d18e0.js"></script>
 </body>
 </html>
 )HTMLTPL";

@@ -488,6 +488,15 @@ static void ctwebRoutes(WebServer &server) {
   server.on("/api/smu/safe", HTTP_POST, []() {
     if (!ctTokenOk()) { ctDeny(); return; }
     if (seqRunning()) seqAbort("safe requested over HTTP");
+
+    // THE LIVE PANEL HAS TO LET GO TOO, not just the hardware.  A safe-all
+    // took the outputs down and left the monitor still believing it was
+    // driving them - harmless while that was a word in a state line, and a
+    // false statement now that `driving` is a field a panel renders.  It
+    // says why rather than going quiet, because a mode that stopped on its
+    // own and one that was never started look identical otherwise.
+    if (monOn()) monRefuse("stopped: a safe-all was requested");
+
     linkSafeAll();
     gCtSrv->send(200, "application/json", "{\"safe\":true}");
   });
@@ -728,7 +737,7 @@ static void ctwebRoutes(WebServer &server) {
   // are already doing - and token-gated for anything that drives them, which
   // is the same line every other route here draws.
   server.on("/api/monitor", HTTP_GET, []() {
-    char b[256];
+    char b[768];      // the refusal text is part of the state, and it is long
     const int n = monStateJson(b, sizeof(b));
     ctSendJson(200, b, n, sizeof(b));
   });
@@ -751,7 +760,15 @@ static void ctwebRoutes(WebServer &server) {
     const uint8_t slot = (uint8_t)gCtSrv->arg("slot").toInt();
     const uint8_t ret  = gCtSrv->hasArg("ret")
                        ? (uint8_t)gCtSrv->arg("ret").toInt() : (uint8_t)(slot ^ 1);
-    const uint8_t mode = (gCtSrv->arg("mode") == "i") ? MON_MODE_I : MON_MODE_V;
+    // THE OLD SPELLINGS STILL MEAN WHAT THEY MEANT.  `v` and `i` were the
+    // whole vocabulary before there was anything to meter, and a saved
+    // bookmark or a script holding one of them is asking for the same mode
+    // it always got.
+    const String ms = gCtSrv->arg("mode");
+    const uint8_t mode = (ms == "i")       ? MON_MODE_I
+                       : (ms == "meter_v") ? MON_MODE_METER_V
+                       : (ms == "meter_i") ? MON_MODE_METER_I
+                                           : MON_MODE_V;
     const float   v    = gCtSrv->arg("v").toFloat();
     const float   ilim = gCtSrv->arg("ilim").toFloat();
     const uint32_t win = gCtSrv->hasArg("window_s")
@@ -773,7 +790,12 @@ static void ctwebRoutes(WebServer &server) {
                      "{\"err\":\"a requested slot is not in the inventory\"}");
         return;
       }
-      if (isnan(v) || v < GATE_V_MIN || v > GATE_V_MAX) {
+      // A METER IS NOT ASKED WHAT TO FORCE, so `v` is not checked for one -
+      // it is not read either.  Checking a field the mode ignores would
+      // refuse a request for a value that was never going to be used, which
+      // teaches the caller a rule that is not true.
+      if (!MON_MODE_IS_METER(mode) &&
+          (isnan(v) || v < GATE_V_MIN || v > GATE_V_MAX)) {
         char e[96];
         snprintf(e, sizeof(e), "{\"err\":\"v=%.4f outside %.1f..%.1f\"}",
                  (double)v, (double)GATE_V_MIN, (double)GATE_V_MAX);
@@ -800,7 +822,7 @@ static void ctwebRoutes(WebServer &server) {
       return;
     }
 
-    char b[256];
+    char b[768];
     const int n = monStateJson(b, sizeof(b));
     ctSendJson(200, b, n, sizeof(b));
   });

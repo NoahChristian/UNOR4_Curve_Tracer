@@ -416,7 +416,10 @@ const CLASSES = {
  * TWO AXES, BECAUSE V AND I SHARE NO SCALE. A volt and a milliamp drawn
  * against one axis means one of them is a flat line at zero.
  */
-const monState = { seq: 0, pts: [], on: false, period: 0, blocked: false };
+const monState = {
+  seq: 0, pts: [], on: false, period: 0, blocked: false,
+  mode: 'force_v', slot: 0, ret: 1,
+};
 
 function monDraw() {
   const host = $('monchart');
@@ -515,10 +518,38 @@ function monDraw() {
   host.appendChild(svg);
 
   const last = pts[pts.length - 1];
-  $('mon-read').textContent =
-    `V ${fmtSI(last.v, 'V', 4)}   I ${fmtSI(last.i, 'A', 4)}` +
-    `   return ${fmtSI(last.i2, 'A', 4)}` +
-    `   ${pts.length} samples over ${Math.abs(xlo).toFixed(0)} s`;
+  const tail = `   ${pts.length} samples over ${Math.abs(xlo).toFixed(0)} s`;
+
+  // `null` FROM THE BOARD MEANS THAT CHANNEL WAS NOT READ, and it has to
+  // read as that rather than as a measured zero - which is the whole reason
+  // the board stopped sending zeros for it.
+  const n2 = (x) => x !== null && x !== undefined;
+  const f2 = (x, u, d) => (n2(x) ? fmtSI(x, u, d) : 'not read');
+
+  // THE SAME FOUR NUMBERS MEAN FOUR DIFFERENT THINGS, so the readout names
+  // them per mode rather than printing V and I and leaving the reader to
+  // work out which card was driving. The pair that is a CHECK rather than a
+  // result - the two currents of an ammeter, which must be equal and
+  // opposite - is shown as the residual, because nobody subtracts two
+  // nine-digit numbers by eye.
+  if (monState.mode === 'meter_v') {
+    $('mon-read').textContent =
+      `slot ${monState.slot} ${fmtSI(last.v, 'V', 6)}` +
+      `   slot ${monState.ret} ${f2(last.v2, 'V', 6)}` +
+      (n2(last.v2) ? `   difference ${fmtSI(last.v - last.v2, 'V', 6)}` : '') +
+      `   loading ${fmtSI(last.i, 'A', 3)} / ${f2(last.i2, 'A', 3)}` +
+      tail;
+  } else if (monState.mode === 'meter_i') {
+    $('mon-read').textContent =
+      `I ${fmtSI(last.i, 'A', 6)}   other end ${f2(last.i2, 'A', 6)}` +
+      (n2(last.i2) ? `   residual ${fmtSI(last.i + last.i2, 'A', 3)}` : '') +
+      `   burden ${fmtSI(last.v, 'V', 4)} / ${f2(last.v2, 'V', 4)}` +
+      tail;
+  } else {
+    $('mon-read').textContent =
+      `V ${fmtSI(last.v, 'V', 4)}   I ${fmtSI(last.i, 'A', 4)}` +
+      `   return ${f2(last.i2, 'A', 4)}` + tail;
+  }
 }
 
 async function monPoll() {
@@ -527,6 +558,9 @@ async function monPoll() {
     monState.on = !!st.on;
     monState.period = st.period_ms || 0;
     monState.blocked = !!st.blocked;
+    monState.mode = st.mode || 'force_v';
+    monState.slot = st.slot | 0;
+    monState.ret = st.ret | 0;
 
     $('btn-mon').textContent = st.on ? 'Stop' : 'Start';
 
@@ -538,7 +572,18 @@ async function monPoll() {
     let s = st.on ? `${st.mode} on slot ${st.slot}, return ${st.ret}` : 'off';
     if (st.on) {
       const iReg = st.limited_by === 'current';
-      if (st.mode === 'force_i') {
+      if (st.arming) {
+        s += ' - reading the open terminals before closing the burden';
+      } else if (st.mode === 'meter_v') {
+        // NOT "idle" AND NOT "regulating". A voltmeter is working hard and
+        // driving nothing, and there is no third word for that, so the line
+        // says what is true of the hardware instead of naming a loop.
+        s += ' - nothing driven, reading what is there';
+      } else if (st.mode === 'meter_i') {
+        s += iReg
+          ? ' - AT THE LIMIT, so this is the limit and not the source'
+          : ', burden closed at 0 V';
+      } else if (st.mode === 'force_i') {
         s += iReg
           ? ', regulating current'
           : ' - sitting at the rail, the set current was never reached';
@@ -547,7 +592,13 @@ async function monPoll() {
           ? ' - at the current limit, so V is NOT what was asked for'
           : ', regulating voltage';
       }
+    } else if (st.why) {
+      // A REFUSAL OUTLIVES THE REQUEST THAT CAUSED IT. The ammeter's
+      // admission test runs a sample after the button was pressed, so by the
+      // time it refuses, the response that said "accepted" is long gone.
+      s = 'refused';
     }
+    if (st.why) note('mon-note', st.why, st.on ? '' : 'bad');
     if (st.period_ms) {
       s += `, ${(st.period_ms / 1000).toFixed(2)} s/sample`;
       $('m-winhint').textContent =
@@ -557,10 +608,31 @@ async function monPoll() {
     if (st.blocked) s = `held off - run ${state.liveRunId || ''} owns the outputs`;
     $('mon-state').textContent = s;
 
-    if (!st.on) { monState.pts = []; monState.seq = 0; monDraw(); return; }
+    if (!st.on) {
+      // A REFUSED ARM LEAVES ITS EVIDENCE ON SCREEN. The open-terminal sample
+      // that caused the refusal is the one worth looking at, and it is still
+      // in the board's ring - clearing the chart here would throw away the
+      // only picture of why the mode would not start.
+      if (!st.why) { monState.pts = []; monState.seq = 0; }
+      monDraw();
+      return;
+    }
 
     const d = await getJson(`/api/monitor/data?from=${monState.seq}`);
     const rows = d.s || [];
+
+    // THE RING RESTARTED UNDER US, which the board says by reporting a
+    // sequence number lower than one we have already seen. It happens on a
+    // slot change and on a mode change, and both mean the samples in hand
+    // are of a different circuit than the ones arriving. Detected from the
+    // sequence rather than from whichever edit we think caused it, so a new
+    // reason to reset the ring needs no matching change here.
+    if (d.seq < monState.seq) {
+      monState.pts = [];
+      monState.seq = 0;
+      monDraw();
+      return;
+    }
     if (d.from > monState.seq && monState.pts.length) {
       // We fell behind past a wrap; what is in hand no longer joins what is
       // arriving. Drop it rather than draw a line across the gap.
@@ -596,19 +668,76 @@ async function monApply(on) {
          `monitor refused: HTTP ${r.status}` +
          (r.data && r.data.err ? ' - ' + r.data.err : ''), 'bad');
   } else {
-    note('mon-note', on ? 'driving' : 'outputs released', '');
+    // "DRIVING" IS THE WRONG WORD FOR HALF OF THESE MODES and the panel has
+    // to be the one place that never gets it wrong: the whole claim a meter
+    // makes is that this instrument is not the thing moving the node.
+    const m = $('m-mode').value;
+    note('mon-note',
+         !on ? 'outputs released'
+         : m === 'meter_v' ? 'reading; nothing is driven'
+         : m === 'meter_i' ? 'reading the open terminals before closing'
+         : 'driving', '');
   }
   monPoll();
 }
 
+// WHAT EACH FIELD MEANS IN THIS MODE, AND WHICH FIELDS THIS MODE DOES NOT
+// HAVE. A form that offers a setpoint to a meter invites a number the
+// instrument never reads, which is the shape of a wrong result nobody can
+// trace - the same reason the measurement form hides the fields a class does
+// not use.
+const MON_MODES = {
+  v: {
+    vshow: true,
+    vlabel: 'V set (V)',
+    vhint: 'what the drive channel holds',
+    slot: 'Drive slot',
+    ret: 'held at 0 V, enabled',
+    ilim: 'I limit (A)',
+    ilimhint: 'reaching this means the voltage is no longer what you asked',
+  },
+  i: {
+    vshow: true,
+    vlabel: 'V rail (V)',
+    vhint: 'parked here so the current loop takes control and regulates at '
+         + 'the limit below. Set it past where the DUT will sit; if the '
+         + 'output stays here, the limit was never reached',
+    slot: 'Drive slot',
+    ret: 'held at 0 V, enabled',
+    ilim: 'I set (A)',
+    ilimhint: 'the current the limit loop regulates at, set to about '
+            + '0.6 uA per code and measured to about 6.5 nA - believe the '
+            + 'reading, not this',
+  },
+  meter_v: {
+    vshow: false,
+    slot: 'Probe slot',
+    ret: 'second probe; both only listen, neither is enabled',
+    ilim: 'I limit (A)',
+    ilimhint: 'unused while nothing is driven; it is what the cards would '
+            + 'come up on',
+  },
+  meter_i: {
+    vshow: false,
+    slot: 'Burden slot',
+    ret: 'the other end of the burden; both close at 0 V',
+    ilim: 'I limit (A)',
+    ilimhint: 'set it above the current you expect: a card at its limit is '
+            + 'reporting the limit, not the source',
+  },
+};
+
 function monModeShow() {
-  const i = $('m-mode').value === 'i';
-  $('m-vlabel').textContent = i ? 'V rail (V)' : 'V set (V)';
-  $('m-vhint').textContent = i
-    ? 'parked here so the current loop takes control and regulates at the '
-    + 'limit below. Set it past where the DUT will sit; if the output stays '
-    + 'here, the limit was never reached'
-    : 'what the drive channel holds';
+  const M = MON_MODES[$('m-mode').value] || MON_MODES.v;
+  $('m-vrow').style.display = M.vshow ? '' : 'none';
+  if (M.vshow) {
+    $('m-vlabel').textContent = M.vlabel;
+    $('m-vhint').textContent = M.vhint;
+  }
+  $('m-slotlabel').textContent = M.slot;
+  $('m-rethint').textContent = M.ret;
+  $('m-ilimlabel').textContent = M.ilim;
+  $('m-ilimhint').textContent = M.ilimhint;
 }
 
 function classOf() {
