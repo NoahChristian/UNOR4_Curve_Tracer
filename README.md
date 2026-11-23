@@ -1,12 +1,22 @@
 # CurveTracer
 
-A web-driven multi-channel source-measure instrument using the (no longer in production) Linear Tech (later Analog Devices) EasySMU (DC2591A) board over I2C. Takes 1-8 boards to run as a embedded source measurement unit SMU "engine" to run curves on passive and active devices. The units are slow but fairly precise.
+A web-driven multi-channel source-measure instrument using the (no longer in
+production) Linear Tech (later Analog Devices) EasySMU (DC2591A) board over the
+Inter-Integrated Circuit (I2C) bus. Takes 1-8 boards and runs them as an
+embedded source-measure unit (SMU) "engine" to run curves on passive and active
+devices. The units are slow but fairly precise.
 
-Transistor curve families, op-amp open-loop DC gain and PSRR, low-frequency
-noise, temperature effects, and DUT converter linearity — from one measurement engine, slowly, with
-stated limits on what the hardware can honestly claim. This can also be applied to sensors (environmental, chemical, biological, etc).
+Transistor curve families, op-amp open-loop direct current (DC) gain and
+power-supply rejection ratio (PSRR), low-frequency noise, temperature effects,
+and device under test (DUT) converter linearity — from one measurement engine,
+slowly, with stated limits on what the hardware can honestly claim. This can
+also be applied to sensors (environmental, chemical, biological, etc).
 
-## Sample output from  measured family
+Every abbreviation is expanded the first time this file uses it. The full list,
+and the checker that holds the documentation to it, are in
+[`acronyms.md`](acronyms.md).
+
+## Sample output from a measured family
 
 A BD139 in common emitter, five V_BE steps, 21 V_CE points per curve on a
 piecewise grid — dense below 0.6 V so the saturation knee is sampled, coarse
@@ -15,7 +25,8 @@ above it. Run 85 on this bench, 105 rows, verdict `clean`, 55 s, record 4.
 ![I_C against V_CE, five curves by V_BE](docs/curvefamily-bd139-run85.png)
 
 **That is the instrument's own chart, not a drawing of it** — the control page
-renders the stored run as inline SVG with no charting library, and this is a
+renders the stored run as inline Scalable Vector Graphics (SVG) with no
+charting library, and this is a
 capture of that. So the figure cannot disagree with the firmware: it *is* the
 firmware's output.
 
@@ -66,7 +77,7 @@ Three things in it are instrument behavior rather than device behavior:
   waits proportionally longer after the points that dissipated more, which is
   what keeps the top curve from carrying its own heating into the next one. There are still some artifacts here - the bumps in the line are from self-heating, but they are randomized in sample order to mitigate this. If it was a linear sweep, they would have an upslope.
 
-## This acts more like an SMU than than a curve tracer
+## This acts more like an SMU than a curve tracer
 
 A traditional curve tracer was originally an analog system that drove waveforms into devices, whether they were vacuum tubes, transistors, etc. They are mostly phased out - kept alive in university settings and isolated production (a recent video from Texas Instruments has one spotlit in the background, for example).
 An SMU can run as a curve tracer but has more programmability - and more complexity. The cost can be very high as well. Many low-cost surrogates such as a Digilent have limited resolution, they need a resistor to limit current (which also limits accuracy) and need the resistor to be chosen based on the power needed. This board solves the latter, and is a much simpler/lower cost system than a dedicated SMU. 
@@ -86,7 +97,11 @@ a relaxation spectrum with the same engine that draws a family.
 **Precision is what makes a response repeatable. Accuracy is what makes it
 comparable — across domains, across operators, across instruments.** A
 measurement can have either without the other, and most of this project's
-results currently have the first and not the second. The shortfall here is a stable reference (which is reasonably stable on the board) and a calibration standard. Calibration as a mechanism with date and traceability are put into each SMU board in their EEPROM.
+results currently have the first and not the second. The shortfall here is a
+stable reference (which is reasonably stable on the board) and a calibration
+standard. Calibration as a mechanism with date and traceability are put into
+each SMU board in their electrically erasable programmable read-only memory
+(EEPROM).
 
 For some measurements the shape, and not the absolutely accurate value, are important. **Time constants come from the
 SHAPE of a curve, so every scale error cancels**: a 10% error in the current
@@ -165,8 +180,8 @@ the 7-curve run whose clamped top curves sag under 0.4 V.
 An EasySMU channel is a ±12 V / 40 mA voltage source with independently
 programmable source and sink current limits, plus two 24-bit converters reading
 its output voltage and current. Up to eight boards stack on one I2C bus via an
-LTC4316 address translator, whose DIP switch is **read only at power-on** — a
-switch moved while powered still answers at its old slot.
+LTC4316 address translator, whose dual in-line package (DIP) switch is **read
+only at power-on** — a switch moved while powered still answers at its old slot.
 
 Measured against what it costs: about 2.16 µV of voltage resolution and 6.54 nA
 of current resolution, with a 685 µV source step. The measurement path is roughly
@@ -178,7 +193,8 @@ Add in a power supply class, a voltmeter class, and a current meter class.
 
 ## Details
 
-Please look at document Details.MD to see more details on the mechanisms of interaction of the various subsystems.
+Please look at document `Details.md` to see more details on the mechanisms of
+interaction of the various subsystems.
 
 ## Repository layout
 
@@ -263,8 +279,9 @@ and that path is the library's, not this repository's.** Read as a path into
 this tree it is an invitation to go write the tool — which is a 76 kB program,
 so what gets written instead is a plausible 400-line imitation of it. That
 happened here, and the imitation's output differed from the real tool's in
-exactly one byte per compressed stream: Python's `zlib` stamps the gzip OS
-field `0x0a` (NTFS) where the real tool writes `0xff` (unknown). The ETag could
+exactly one byte per compressed stream: Python's `zlib` stamps the gzip
+operating system (OS) field `0x0a`, New Technology File System (NTFS), where
+the real tool writes `0xff` (unknown). The ETag could
 not catch it, because the ETag hashes the **source**, not the compressed bytes;
 `--check` catches it, which is the reason to run `--check` rather than to
 compare sizes and conclude.
@@ -302,7 +319,8 @@ preamble lines and stops, which is a successful read rather than an error.
 
 This instrument is two processors with two independently flashed images that
 must agree about one link protocol, so each has its own identity and its own
-`appid` token. The RA4M1 answers `W?` on the link or on its USB console, and
+`appid` token. The RA4M1 answers `W?` on the link or on its Universal Serial
+Bus (USB) console, and
 the host relays it:
 
 ```
@@ -318,18 +336,21 @@ reset      pin or unknown
 ```
 
 Those middle four are things **only that half knows** — it owns the I2C bus,
-the calibration records and every code/SI conversion. The host cannot answer
+the calibration records and every conversion between raw codes and the
+International System of Units (SI). The host cannot answer
 them about the slave without asking.
 
 `reset` comes from `RSTSR0`/`RSTSR1` and carries five causes the ESP32 has no
-equivalent for — RAM parity, RAM ECC, bus slave and master errors, and
-stack-pointer error. `pin or unknown` is the honest answer for a pin reset,
-which this part has no flag for and which is the common case: both the OTA path
+equivalent for — random-access memory (RAM) parity, RAM error-correcting code
+(ECC), bus slave and master errors, and stack-pointer error. `pin or unknown`
+is the honest answer for a pin reset, which this part has no flag for and which
+is the common case: both the over-the-air (OTA) path
 and the board's button reset it that way.
 
 **The slave has no `previous` field, and the host has a `slave` field instead.**
 That asymmetry is measured, not an oversight: every reset on the RA4M1 runs the
-resident bootloader at `0x0000` first, and it owns the low SRAM a retained
+resident bootloader at `0x0000` first, and it owns the low static
+random-access memory (SRAM) a retained
 record needs, so that half can say why it restarted but never how its last run
 ended. The host survives those resets and already detects every one of them, so
 it keeps the record:
@@ -339,7 +360,8 @@ slave      3 reboot(s) seen; last after 412 s up, outputs ARMED 0x01, host near 
 ```
 
 `outputs` there is the slave's own `e` echo rather than what the host
-commanded, because a reset does not reach the SMU boards — their DACs hold, so
+commanded, because a reset does not reach the SMU boards — their
+digital-to-analog converters (DACs) hold, so
 a slave that went while outputs were live left a DUT biased with nobody
 watching. Full reasoning and the three checks that established it:
 [`docs/slave-history-2026-11-22.md`](docs/slave-history-2026-11-22.md).
@@ -351,7 +373,8 @@ there" stopped being answerable by remembering what you last uploaded.
 The host **relays verbatim and does not re-render**. A relay that reformats a
 report is a second emitter whose conformance nobody checks. It is cached from
 discovery rather than fetched per request, because a request-time fetch means
-a synchronous wait inside an HTTP handler for a reply whose format has no
+a synchronous wait inside a Hypertext Transfer Protocol (HTTP) handler for a
+reply whose format has no
 terminator; discovery already runs at boot and on every detected slave
 reboot, which are exactly the moments the answer can change.
 
@@ -383,7 +406,8 @@ failure this bench keeps paying for.
 over bytes already in RAM: no flash read, no partition walk, no hashing on the
 request path. That rule is not local taste — the format was implemented three
 times by hand elsewhere before a shared core existed, and all three
-independently put I/O on the request path, one of them a 31 KB flash CRC on
+independently put I/O on the request path, one of them a 31 KB flash cyclic
+redundancy check (CRC) on
 every call to an ungated endpoint. The bug was not in any of the three; it was
 in there being three.
 
@@ -404,7 +428,7 @@ says why this boot happened and `previous` says where the last run was, but
 both describe a single boot, and an image that panics every forty minutes looks
 identical to a healthy one in every report taken between the panics.
 
-So each app partition carries its own counters, in NVS:
+So each app partition carries its own counters, in non-volatile storage (NVS):
 
 ```
 GET  /api/ota/slots                        ungated; it is a readback
@@ -419,7 +443,8 @@ POST /api/ota/slots?token=&clear=yes       fresh baseline
    "boots":1,"reverts":0,"ledger_off":0,"ends":{"software":1}}]}
 ```
 
-**In NVS and not in the RTC memory `health.h` uses**, because the two answer
+**In NVS and not in the real-time clock (RTC) memory `health.h` uses**, because
+the two answer
 different questions and each storage is right for its own. The slave reboot
 count is "reboots since the rail came up", and RTC memory dying with the rail
 is what makes that true for free. This one is "how has this image behaved since
@@ -523,7 +548,8 @@ column *count* cannot tell them apart, since both are 17 wide for two cards
 and the orders differ. `/api/run?fmt=json` reshapes both into one
 `ch:[{card,vcmd,v,i}]` form, so the chart never branches on a version.
 
-`record` is the meta/CSV format; `dut` and `dut_ver` are the device package,
+`record` is the format of the metadata and of the comma-separated values (CSV)
+rows; `dut` and `dut_ver` are the device package,
 and the two move independently. **A record with no `schema` key is version
 0** — the fixed-width transistor-shaped CSV written before 2026-11-22 — so
 absence needs no heuristic. Reasoning, and where this is going, in
@@ -664,7 +690,8 @@ seen to fire has not been tested. Stage by stage, with what each one deleted:
 
 ## Diode class — `mclass=4`
 
-Two-terminal I against V: a diode, an LED, a junction, a varistor. The curve
+Two-terminal I against V: a diode, a light-emitting diode (LED), a junction, a
+varistor. The curve
 class with the family removed, so it needs no new engine — one V axis, current
 as the result, and it inherits the ordering policy and the piecewise grid.
 That grid matters more here than on a transistor family, because the
@@ -751,9 +778,11 @@ python tools/runclass.py . curvetracer.local fam.csv \
 The MATLAB version takes name/value pairs rather than `k=v` strings and
 returns the rows as a **table** plus the run's `meta` — a numeric vector for a
 list field such as `vbe` becomes the comma text the board parses. It needs
-`webread`/`webwrite` (R2014b+) and the JVM for the HMAC; no toolboxes.
+`webread`/`webwrite` (R2014b+) and the Java virtual machine (JVM) for the
+hash-based message authentication code (HMAC); no toolboxes.
 
-Both derive the API token from `tools/.apiseed` and the board's own MAC, send
+Both derive the application programming interface (API) token from
+`tools/.apiseed` and the board's own media access control (MAC) address, send
 it **in the request body** rather than the query string (a query string
 reaches server logs, shell history and the `Referer` header), and never print
 it.
@@ -824,16 +853,17 @@ came back **better** than the plan assumed.
 |---|---|---|
 | 1 | Factory cal in either EEPROM region? | **No.** All 256 bytes of both read `0xFF`, so calibration had to be created rather than read. Both boards now carry a v2 record. |
 | 2 | Does the group read work? | **Yes, and at half the cost budgeted** — 153 ms for four converters with 7 ms of window skew, against a planned ~310 ms. One flush pass starts every conversion in parallel, so a group costs one conversion plus I2C traffic. Eight boards would add only flush traffic. |
-| 3 | Where does the voltage ADC tap, relative to the 10 Ω shunt? | **Not before it**, settled by shorting the output: a pre-shunt tap predicts 396 mV at 39.6 mA and the reading is 5.08 mV, rejecting the hypothesis by 77×. The 200 mV-at-20 mA series error does not exist. |
+| 3 | Where does the voltage analog-to-digital converter (ADC) tap, relative to the 10 Ω shunt? | **Not before it**, settled by shorting the output: a pre-shunt tap predicts 396 mV at 39.6 mA and the reading is 5.08 mV, rejecting the hypothesis by 77×. The 200 mV-at-20 mA series error does not exist. |
 | 4 | What does a disabled output actually do? | **+2.76518 V and +2.77173 V**, confirming the manual to three digits. The impedance half is **still open**, so the pull current is inherited from "~50 kΩ" and not measured — which is why the word "safe" never appears for a merely disabled output. |
-| 5 | Noise floor, and converter die temperature? | **Floor: ~21 µV RMS on V and ~50 nA RMS on I** over 0.0016–3 Hz. The estimate quoted from memory was 6–10 µV, so this is the one answer that came back worse. **Die temperature is unavailable** and parked. |
+| 5 | Noise floor, and converter die temperature? | **Floor: ~21 µV root mean square (RMS) on V and ~50 nA RMS on I** over 0.0016–3 Hz. The estimate quoted from memory was 6–10 µV, so this is the one answer that came back worse. **Die temperature is unavailable** and parked. |
 
 The scorecard with every number and the file that closes each is in
 [`docs/README.md`](docs/README.md).
 
 **Question 5's gap is the one that still costs something.** Die temperature is
 how instrument drift gets separated from DUT drift, and without it a sweep's
-drift figure is unattributable. Every config byte carrying the IM bit stalls
+drift figure is unattributable. Every config byte carrying the internal
+temperature sensor (IM) bit stalls
 the converter, and `0x0C` is a documented valid temperature mode — so an
 invalid combination does not explain it, and the PENDING stays open rather than
 being estimated away.
@@ -868,8 +898,8 @@ being estimated away.
 - `ADC_TIMEOUT_MS` is 400 — generous against a ~131 ms conversion, chosen to
   avoid a false timeout rather than from a measurement.
 - Slot presence is inferred from the EEPROM or DAC answering, because a
-  converter mid-conversion NAKs and so one absent ping is not proof of an absent
-  part.
+  converter mid-conversion answers not acknowledged (NAK), so one absent ping
+  is not proof of an absent part.
 - Nothing yet verifies that a board's DIP switch matches the slot the firmware
   believes it is addressing. Two boards set to the same slot would alias.
 - **A current converter once stopped acknowledging and did not recover inside

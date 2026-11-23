@@ -1,11 +1,16 @@
 # CurveTracer architecture
 
 A web-driven multi-channel source-measure instrument built on one Arduino UNO R4
-WiFi driving two or more EasySMU (DC2591A) boards over I2C.
+WiFi driving two or more EasySMU (DC2591A) boards over the Inter-Integrated
+Circuit (I2C) bus.
+
+Every abbreviation is expanded the first time this file uses it; the full list
+is in [`acronyms.md`](acronyms.md).
 
 **Current state: running instrument.** Both halves are written and flashed,
 both are updatable over the air, and all five measurement classes have run on
-hardware. Both boards carry calibration in their own EEPROMs. Runs are stored
+hardware. Each board carries calibration in an electrically erasable
+programmable read-only memory (EEPROM) of its own. Runs are stored
 on LittleFS at record version 4, and the sequencer executes a step list it
 builds from the plan rather than branching on the measurement class.
 
@@ -19,8 +24,8 @@ Measured values live in `docs/` beside the captures they came from.
 Current measurement is the product. One channel forces a bias (a transistor's
 base, an op amp's supply, a converter's input) while another measures the
 resulting current and voltage. One engine serves transistor curve families,
-op-amp open-loop DC gain and PSRR, low-frequency noise, and DUT converter
-linearity.
+op-amp open-loop direct current (DC) gain and power-supply rejection ratio
+(PSRR), low-frequency noise, and device under test (DUT) converter linearity.
 
 It is slow by construction and that is accepted: roughly one settled point per
 second. The design spends that time on averaging and drift tracking rather than
@@ -31,11 +36,13 @@ planned, and to refuse to report numbers it cannot resolve.
 
 ## The hardware, as documented
 
-Per board: an LTC2655-H16 quad 16-bit DAC (4.096 V full scale, internal
+Per board: an LTC2655-H16 quad 16-bit digital-to-analog converter (DAC;
+4.096 V full scale, internal
 reference) with channel A the output voltage, B the source current limit, C the
 sink current limit, and D the LT1970A output enable used as one bit. An LT1970A
 output stage at a gain of 11 from DAC to output, set by an LT5400-3 matched
-network. Two separate LTC2485 24-bit delta-sigma ADCs, both differential against
+network. Two separate LTC2485 24-bit delta-sigma analog-to-digital converters
+(ADCs), both differential against
 an LTC6655-3.3 reference.
 
 | Quantity | Value | Source |
@@ -53,7 +60,7 @@ an LTC6655-3.3 reference.
 | Conversion time | 131–132 ms | **measured**, `docs/phase0-2026-11-21.md` §3 |
 | Conversion time | 157.2 / 160.3 / 163.5 ms min/typ/max | datasheet, 1X 50 Hz |
 | Group read, 4 converters | 153 ms, 7 ms window skew | **measured**, `docs/phase0-2026-11-21.md` §3 |
-| Noise floor, 0.0016–3 Hz | ~21 µV RMS V, ~50 nA RMS I | **measured**, `docs/noise-floor-2026-11-22.md` |
+| Noise floor, 0.0016–3 Hz | ~21 µV root mean square (RMS) V, ~50 nA RMS I | **measured**, `docs/noise-floor-2026-11-22.md` |
 | Series resistance, output path | ≤ 0.086 Ω, two-wire | **measured**, `docs/envelope-2026-11-21.md` §4b |
 | Disabled-output voltage | +2.76518 V / +2.77173 V | **measured**, `docs/phase0-2026-11-21.md` §5 |
 | Disabled-output impedance | ~50 kΩ | demo manual; **unmeasured** |
@@ -74,7 +81,8 @@ here is measure-limited and drift-limited, never DAC-code-limited. That asymmetr
 is the single most important fact about this hardware.
 
 Up to eight boards share one bus through an LTC4316 address translator, its mask
-set by a 3-way DIP switch that is **read only at power-on**.
+set by a 3-way dual in-line package (DIP) switch that is **read only at
+power-on**.
 
 ## Decision log
 
@@ -86,7 +94,7 @@ alone and misunderstood.
 
 | # | Decision | Why | Enforced at |
 |---|---|---|---|
-| 1 | ESP32-S3 is the host; the RA4M1 owns the I2C bus, the EasySMU driver and the code↔SI conversion | Native web serving measured ~7× faster with ~10× the free RAM in a sibling project on this bench. The conversion belongs where the per-board calibration is read from, which is the I2C side. | `esp32/esp32_host/`, `ra4m1/` split |
+| 1 | ESP32-S3 is the host; the RA4M1 owns the I2C bus, the EasySMU driver and the conversion between raw codes and the International System of Units (SI) | Native web serving measured ~7× faster with ~10× the free random-access memory (RAM) in a sibling project on this bench. The conversion belongs where the per-board calibration is read from, which is the I2C side. | `esp32/esp32_host/`, `ra4m1/` split |
 | 2 | **SI values cross the link, not only raw codes** | Per-board cal lives in each board's own EEPROM, on the bus the RA4M1 owns. Converting there uses cal where it is read instead of shipping it across the link to be used on the far side. A sibling project on this bench makes the opposite choice for good reasons of its own; this is not an oversight in either. | link verbs; `smucal.h` |
 | 3 | Readings carry **both** the raw code and the SI value | ~8 bytes per reading buys back the one real advantage of a codes-only link: historical runs stay recalibratable, because the codes they were derived from are still in the record. | `points.csv` columns |
 | 4 | `smucal.h` is one header compiled into **both** chips | The RA4M1 applies it to readings; the host uses it only to predict code ranges for gates. Two copies of a transform that must agree is a failure mode already paid for on this bench. Do not let this become two files. | shared include |
@@ -107,7 +115,7 @@ alone and misunderstood.
 | 19 | `tag` on a step is **opaque to the engine** | The wrapper stamps each step and the engine copies it into the row without interpreting it, which is the seam that keeps the engine type-blind while the chart can still label a thermal run's three phases. | `CtStep.tag` → `RunRow.curve` |
 | 20 | A measurement may move a setpoint only in **closed form** | `CT_SERVO_HOLD_POWER` is the one place a reading feeds back into a command: a named law, one binding, and a clamp the engine gate verified. It cannot add a row, remove a row, or leave the envelope. An open-ended feedback rule would make every gate advisory. | `CtServo`; `gateEngine()` |
 | 21 | The run directory carries `steps.json` — what was executed, beside the plan it came from | A plan is an intent and a step list is the thing that ran; after a wrapper change the two differ, and only the second explains a stored row. Written as its own file because the meta record is read, patched and rewritten through four buffers, where a short read writes a truncation back in silence. | `runstoreOpen()`; `GET /api/run/steps` |
-| 22 | Per-OTA-slot reset counts live in **NVS**, and the cause is charged to the slot that was running **before** this boot | The rollback window was a timer with no evidence behind it: nothing could say whether a freshly flashed image restarts more than the one it replaced. `esp_reset_reason()` describes how the *previous* run ended, and after an OTA or a revert that run was in the other slot — so attributing by the running slot would credit every new image with its predecessor's last restart, on exactly the boot anyone reads this for. | `slotstat.h`; `GET /api/ota/slots` |
+| 22 | Per-slot reset counts for each over-the-air (OTA) image slot live in **non-volatile storage (NVS)**, and the cause is charged to the slot that was running **before** this boot | The rollback window was a timer with no evidence behind it: nothing could say whether a freshly flashed image restarts more than the one it replaced. `esp_reset_reason()` describes how the *previous* run ended, and after an OTA or a revert that run was in the other slot — so attributing by the running slot would credit every new image with its predecessor's last restart, on exactly the boot anyone reads this for. | `slotstat.h`; `GET /api/ota/slots` |
 
 ## Things that are easy to break
 

@@ -1,0 +1,126 @@
+# Terms used in this repository
+
+**Abbreviations are expanded on first use in each file and then used in short
+form.** The file is the unit, not the repository, because a reader opens one
+file. This list is the place a term can be looked up when that fails, and it is
+also what `tools/acrocheck.py` reads:
+
+```
+python tools/acrocheck.py                       every tracked .md
+python tools/acrocheck.py --list                undefined terms, with counts
+python tools/acrocheck.py --first-use README.md ARCHITECTURE.md
+python tools/acrocheck.py --selftest            26 cases, both directions
+```
+
+The default check asks only *is this term defined anywhere a reader can reach*,
+which is a fact about this file rather than a judgment about prose. Whether a
+document expands a term at its own first use is the stricter `--first-use`
+question, and it is asked of `README.md` and `ARCHITECTURE.md` only — not of
+every dated capture under `docs/`, where the convention is to leave a measured
+result as it was written.
+
+Identifiers as they appear in code are not in scope and never will be:
+`ADC_TIMEOUT_MS` is a name, not a word. Neither are part and register numbers —
+`LTC2485`, `RSTSR0`, `BD139` — which the checker exempts by pattern.
+
+## Measurement and electronics
+
+| Term | Expansion |
+|---|---|
+| `ADC` | analog-to-digital converter |
+| `BJT` | bipolar junction transistor |
+| `CMRR` | common-mode rejection ratio |
+| `DAC` | digital-to-analog converter |
+| `DC` | direct current; here, a steady bias rather than a waveform |
+| `DNL` | differential nonlinearity, the step-to-step error of a converter |
+| `DUT` | device under test |
+| `INL` | integral nonlinearity, the end-to-end error of a converter |
+| `LED` | light-emitting diode |
+| `LSB` | least significant bit; as a unit, one code of a converter |
+| `MSB` | most significant bit |
+| `PSRR` | power-supply rejection ratio |
+| `RC` | resistor-capacitor, as in an RC time constant |
+| `RMS` | root mean square (every noise figure here says which kind it is) |
+| `SI` | International System of Units (volts, amps, seconds, ohms) |
+| `SMU` | source-measure unit: a supply that measures what it delivers |
+
+## Parts, buses and boards
+
+| Term | Expansion |
+|---|---|
+| `CDC` | communications device class, the USB class a serial port uses |
+| `DIP` | dual in-line package; here, the slot-address switch |
+| `EEPROM` | electrically erasable programmable read-only memory |
+| `FIFO` | first in, first out |
+| `I2C` | Inter-Integrated Circuit, the two-wire bus the boards share |
+| `MCU` | microcontroller unit |
+| `NAK` | not acknowledged, an I2C slave declining a byte |
+| `NACK` | the same thing, spelled as the datasheets spell it |
+| `PCB` | printed circuit board |
+| `RAM` | random-access memory |
+| `ROM` | read-only memory |
+| `RTC` | real-time clock |
+| `SRAM` | static random-access memory |
+| `UART` | universal asynchronous receiver-transmitter |
+| `USB` | Universal Serial Bus |
+
+## Converter configuration bits
+
+Named as the LTC2485 datasheet names them, and tabulated in
+[`docs/converter-command-sets.md`](docs/converter-command-sets.md).
+
+| Term | Expansion |
+|---|---|
+| `FA` | the 60 Hz rejection bit |
+| `FB` | the 50 Hz rejection bit |
+| `IM` | internal temperature sensor (as the conversion input) |
+| `SPD` | speed: double rate, by disabling offset auto-calibration |
+
+## Firmware, storage and the link
+
+| Term | Expansion |
+|---|---|
+| `CRC` | cyclic redundancy check |
+| `ECC` | error-correcting code |
+| `NVS` | non-volatile storage, the ESP32's key-value area in flash |
+| `OTA` | over-the-air, an update pushed over WiFi rather than over USB |
+| `XOR` | exclusive or |
+
+## Workstation side and the web interface
+
+| Term | Expansion |
+|---|---|
+| `API` | application programming interface |
+| `CSV` | comma-separated values |
+| `HMAC` | hash-based message authentication code |
+| `HTTP` | Hypertext Transfer Protocol |
+| `JVM` | Java virtual machine |
+| `MAC` | media access control; a MAC address identifies a network interface |
+| `NTFS` | New Technology File System, the Windows file system |
+| `OS` | operating system |
+| `SVG` | Scalable Vector Graphics |
+| `SYN` | the TCP connection-opening packet |
+| `TCP` | Transmission Control Protocol |
+
+## Names and units — defined here, not expanded in prose
+
+A product name is not an abbreviation, and expanding one reads as a mistake:
+nobody writes "the Matrix Laboratory (MATLAB) script". A unit is the same, and
+the useful thing about these two is the factor, not the word. So they are
+defined here and `--first-use` does not ask the documents to expand them.
+
+This section is the exemption. Anything moved into it stops being checked, so
+move a term here because it is a name or a unit — not because expanding it is
+inconvenient.
+
+| Term | Expansion |
+|---|---|
+| `AVR` | the 8-bit Atmel microcontroller family |
+| `KB` | kilobyte, 1024 bytes |
+| `MB` | megabyte, 1024 kilobytes |
+| `MATLAB` | the numerical computing environment |
+| `MIT` | the Massachusetts Institute of Technology license |
+| `PC` | personal computer; here, the workstation driving the instrument |
+| `SAM-BA` | SAM Boot Assistant, Atmel's bootloader protocol |
+| `SD` | Secure Digital, the removable card standard |
+| `UNO` | the Arduino UNO R4 WiFi board |
