@@ -11,6 +11,7 @@ written here.  This file holds only what is true of THIS board.
 
 #include "whoami.h"
 #include "otaweb.h"
+#include "slotstat.h"
 
 // health.h IS NOT INCLUDED HERE, and that is deliberate rather than an
 // oversight.  Its RTC_NOINIT globals are definitions, so a second
@@ -185,4 +186,28 @@ void whoamiReport(whoami_emit_fn emit, void *ctx, int major) {
 
   whoami_special(emit, ctx, "note.operator", kNotes,
                  sizeof(kNotes) / sizeof(kNotes[0]));
+
+  // HOW EACH IMAGE SLOT HAS BEHAVED - a block rather than a field, because it
+  // is one line per app partition and the count of them is a property of the
+  // partition table rather than of the schema.  A reader that has never heard
+  // of the tag skips exactly that many lines; see whoami_core.h.
+  //
+  // A BLOCK, ALSO, BECAUSE NOTHING IN IT MAY BE LOAD-BEARING, which is the
+  // rule for a special and is true here: `image` already says which slot is
+  // running and whether it is confirmed, and that is the field a reader acts
+  // on.  This is the history behind it, and no client has to parse it.
+  //
+  // `slots` WOULD HAVE BEEN THE WRONG NAME.  The relayed slave report uses
+  // that label for the number of SMU boards on the I2C bus, so a reader
+  // keying on it would find two unrelated meanings across the two halves of
+  // one instrument.
+  {
+    const char *lines[SLOTSTAT_MAX_SLOTS];
+    const uint8_t n = slotStatLineCount() > SLOTSTAT_MAX_SLOTS
+                        ? (uint8_t)SLOTSTAT_MAX_SLOTS : slotStatLineCount();
+    for (uint8_t i = 0; i < n; i++) lines[i] = slotStatLine(i);
+    // Built at boot, so reading them here is a pointer copy - the no-I/O-on-
+    // the-request-path rule at the top of this file still holds.
+    if (n) whoami_special(emit, ctx, "slot.resets", lines, n);
+  }
 }

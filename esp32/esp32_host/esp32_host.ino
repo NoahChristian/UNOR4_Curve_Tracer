@@ -43,6 +43,7 @@ told to roll back would never be told.
 #include "otaweb.h"
 #include "runstore.h"
 #include "slaveota.h"
+#include "slotstat.h"
 #include "sweep.h"
 #include "webstate.h"
 #include "wifiprov.h"
@@ -166,6 +167,13 @@ void setup(void) {
   // BEFORE WiFi.  See the header.
   otaBegin();
 
+  // AFTER otaBegin(), which is what resolves the running partition, and
+  // before whoamiBegin(), which reports the lines this builds.  It counts
+  // this boot against the running slot and charges the reset cause to
+  // whichever slot was running last - see slotstat.h, where that distinction
+  // is the whole design.
+  slotStatBegin();
+
   // AFTER healthBegin() and otaBegin(), because it takes the previous boot's
   // record and the running partition from both and then never reads either
   // again.  That ordering is the whole reason a report costs no I/O.
@@ -187,6 +195,15 @@ void setup(void) {
   }
   USBSerial.print("[host] ");
   USBSerial.println(whoamiAppid());
+
+  // ON THE CONSOLE TOO, because the one time this is worth reading is right
+  // after a reflash - and that is exactly when the board is on a USB cable
+  // with somebody watching rather than being asked over HTTP.
+  for (uint8_t i = 0; i < slotStatLineCount(); i++) {
+    USBSerial.print("[slot] ");
+    USBSerial.println(slotStatLine(i));
+  }
+
   if (otaPendingConfirm()) {
     USBSerial.print("[host] image UNCONFIRMED, reverting in ");
     USBSerial.print(otaConfirmRemainingMs() / 1000UL);

@@ -36,6 +36,12 @@
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 
+// For the reset-cause names, which used to be a switch here and are now one
+// table in slotstat.cpp.  The counters there need the same eleven causes under
+// stable indices, and two lists of the same eleven strings is how `reset` and
+// a per-slot count end up disagreeing about what killed the last run.
+#include "slotstat.h"
+
 // IT IS A LAYOUT VERSION, NOT JUST A PRESENCE MARKER, AND IT MUST BE BUMPED
 // WHENEVER THE RTC_NOINIT SET BELOW CHANGES.  The guard answers "is this
 // memory ours"; it cannot answer "does it still mean what it meant", and
@@ -140,20 +146,12 @@ static const char *healthStageName(uint8_t s) {
 static uint32_t gHealthLoopMaxUs = 0;
 static uint32_t gHealthLoopMarkUs = 0;
 
+// The same eleven names this always emitted, now read from the one table
+// rather than from a switch of its own.  The mapping moved rather than
+// changed: every string here is byte-identical to what it was, because they
+// appear in `reset`, in every captured whoami report, and in the README.
 static const char *healthResetName(void) {
-  switch (esp_reset_reason()) {
-    case ESP_RST_POWERON:   return "poweron";
-    case ESP_RST_EXT:       return "external";
-    case ESP_RST_SW:        return "software";
-    case ESP_RST_PANIC:     return "panic";
-    case ESP_RST_INT_WDT:   return "int_wdt";
-    case ESP_RST_TASK_WDT:  return "task_wdt";
-    case ESP_RST_WDT:       return "other_wdt";
-    case ESP_RST_DEEPSLEEP: return "deepsleep";
-    case ESP_RST_BROWNOUT:  return "brownout";
-    case ESP_RST_SDIO:      return "sdio";
-    default:                return "unknown";
-  }
+  return slotStatCauseName(slotStatCauseNow());
 }
 
 // Call once, early in setup(), BEFORE anything starts a sweep.

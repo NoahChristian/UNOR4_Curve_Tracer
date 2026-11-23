@@ -10,6 +10,7 @@
 
 #include "hwtoken.h"
 #include "link.h"
+#include "slotstat.h"
 #include "sweep.h"
 
 static Preferences gPrefs;
@@ -79,6 +80,13 @@ void otaService(void) {
   // that are both available.
   linkSafeAll();
 
+  // COUNTED HERE BECAUSE THIS IS THE ONLY PLACE THAT KNOWS.  The reboot two
+  // statements below is an ESP.restart() like any other, so the next boot can
+  // only see `software` and could never tell a rollback from a deliberate
+  // reset.  The count is charged to the slot being abandoned - the image that
+  // failed to confirm - which is the one a reader is judging.
+  slotStatCountRevert();
+
   const esp_partition_t *target = esp_partition_find_first(
       ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, gRevertTo);
 
@@ -119,6 +127,45 @@ void otaRoutes(WebServer &server) {
       hwTokenImageMatchesBoard() ? "true" : "false",
       seqRunning() ? "true" : "false");
     srv->send(200, "application/json", b);
+  });
+
+  // PER-SLOT RESET COUNTS.  Ungated on the way out, for the same reason
+  // /api/sweep/defaults is: it is a readback of what the board already tells
+  // anyone who asks for its identity, and gating a diagnostic is how it stops
+  // being consulted.
+  //
+  // NOT FOLDED INTO /api/status, deliberately.  That response is polled every
+  // CTWEB_POLL_MS while a sweep runs and these numbers change only at boot -
+  // so it would be the same bytes a thousand times over, in the one response
+  // whose size is actually on a budget.
+  server.on("/api/ota/slots", HTTP_GET, [srv]() {
+    char b[640];
+    int n = snprintf(b, sizeof(b), "{\"running\":\"%s\",\"slots\":", gRunning);
+    if (n > 0 && (size_t)n < sizeof(b)) n += slotStatJson(b + n, sizeof(b) - n);
+    if (n > 0 && (size_t)n < sizeof(b)) n += snprintf(b + n, sizeof(b) - n, "}");
+    if (n < 0 || (size_t)n >= sizeof(b)) {
+      srv->send(500, "application/json", "{\"err\":\"truncated\"}");
+      return;
+    }
+    srv->send(200, "application/json", b);
+  });
+
+  // Clearing IS gated: it destroys evidence, which is the one thing in this
+  // pair that is not a read.
+  server.on("/api/ota/slots", HTTP_POST, [srv]() {
+    if (!tokenOk(*srv)) { srv->send(403, "application/json", "{\"err\":\"token\"}"); return; }
+    if (srv->arg("clear") != "yes") {
+      srv->send(400, "application/json",
+                "{\"err\":\"pass clear=yes; there is nothing else to set\"}");
+      return;
+    }
+    if (!slotStatClear()) {
+      srv->send(500, "application/json", "{\"err\":\"nvs write failed\"}");
+      return;
+    }
+    srv->send(200, "application/json",
+              "{\"cleared\":true,\"note\":\"the running slot restarts at one "
+              "boot, which is this one\"}");
   });
 
   server.on("/api/ota/confirm", HTTP_POST, [srv]() {
