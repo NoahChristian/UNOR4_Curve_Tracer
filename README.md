@@ -117,11 +117,14 @@ python tools/reduce_family.py \
     docs/curvefamily-bd139-knee-record4-2026-11-23.capture.csv 4.0
 
 curve vbe_cmd  vce       ic_mA     beta     ib_uA span (active)    clamped
-0     0.6000   4.3013    0.73202   128.3        5.62 ..    18.82   0
-1     0.6200   4.3012    1.65545   132.5       12.37 ..    40.20   0
-2     0.6400   4.3011    3.68633   137.0       26.43 ..    82.47   0
-3     0.6550   4.3010    6.79502   140.8       47.05 ..   141.46   0
-4     0.6700   4.3009    12.45412  144.1       82.18 ..   240.48   0
+0     0.6000   4.3013    0.73202   128.3        5.62 ..     5.81   0
+1     0.6200   4.3012    1.65545   132.5       12.37 ..    12.58   0
+2     0.6400   4.3011    3.68633   137.0       26.53 ..    27.20   0
+3     0.6550   4.3010    6.79502   140.8       47.25 ..    49.17   0
+4     0.6700   4.3009    12.45412  144.1       82.72 ..    89.27   0
+
+30 of 105 row(s) below V_CE = 0.400 V excluded from the span; beta is a
+single point and is not affected.
 ```
 
 and reproducible end to end:
@@ -157,14 +160,27 @@ instead of the piecewise 21. Beta comes back **129.0 / 132.4 / 137.0 / 140.2 /
 143.8** against run 85's **128.3 / 132.5 / 137.0 / 140.8 / 144.1** — agreement
 inside 0.5% on every curve, with no drift between two runs minutes apart.
 
-**The `ib_uA span` column is where the two differ, and it is the reduction
-rather than the device.** Run 84 reports curve 4 as `84.34 .. 91.99` µA and
-run 85 as `82.18 .. 240.48` µA. `reduce_family.py` drops the first point to
+The `ib_uA span` column agrees too — run 84's curve 4 reads `84.34 .. 91.99`
+µA against run 85's `82.72 .. 89.27`. **It did not, until the reduction was
+fixed.** `reduce_family.py` used to drop the first point of each curve to
 exclude the saturation corner, which is exactly right on an even grid where
-one point is in saturation — and wrong on a piecewise grid, where nine are.
-Base current in saturation is legitimately several times its active-region
-value, so it dominates a span meant to describe the active region. The beta
-figures are unaffected, being a single point near the requested V_CE.
+one point is in saturation and wrong on a piecewise grid, where nine are:
+run 85's curve 4 read `82.18 .. 240.48` µA, the 240 being a saturation base
+current reported as though it were an active-region one.
+
+It now excludes by voltage rather than by count, below `--vce-active`
+(default 0.4 V, the firmware's own `vce_low`), and says how many rows it
+dropped. Checked against all 15 committed family captures: **8 are unchanged
+and 7 move**, and the 7 are exactly those with more than one point below the
+knee — the piecewise runs, the warped-grid run, the dedicated knee family, and
+the 7-curve run whose clamped top curves sag under 0.4 V. Where the old rule
+was right it is a no-op.
+
+That last one is the case worth having. Run 29's curve 6 is clamped on 22 of
+its rows and never leaves saturation, and the old code reported its span as
+`2789.94 .. 3255.15` µA. It now reads `(none above 0.400 V)` — a sweep with no
+active region has no active-region span, and a marker is the honest answer
+where a number would be a confident one about nothing.
 
 ## Hardware
 
@@ -859,14 +875,6 @@ being estimated away.
 
 ## Rough edges
 
-- **`reduce_family.py`'s `ib_uA span` column is wrong on a piecewise grid.** It
-  drops `pts[1:]` to exclude the saturation corner, which assumes exactly one
-  point is in saturation — true on an even grid, false on a piecewise one with
-  nine points below the break. The span then reports saturation base current as
-  though it were active-region. The `beta` column is unaffected. A fix means
-  dropping by V_CE threshold rather than by count, which changes the column's
-  value for every capture already reduced, so it is a decision rather than an
-  edit.
 - **`seqEstimateMs()` undercounts a long-settle plan**, because `settle_ms` is
   charged twice — once by `SQ_ENABLE` so the first point has the same thermal
   history as the rest, then again by `SQ_SET` — and the estimate counts one.

@@ -124,9 +124,19 @@ the fix.
   figure and no watchdog fired, but it is three orders of magnitude above what
   the sequencer needs and the USB bridge task shares this core. Worth knowing
   before anything is added to the loop.
-- **`tools/reduce_family.py` drops only the first point** when reporting the
+- ~~**`tools/reduce_family.py` drops only the first point** when reporting the
   I_B span. That suits a 0 to 8 V family, where one point sits in saturation.
   It is not enough for a 0 to 1 V knee family, where several do, and the span
   it prints there is correspondingly wide - 16.65 to 20.14 uA on run 10's curve
   0 against 16.76 to 16.97 uA on run 2's. Not wrong, but it is measuring
-  something different from what the column heading claims.
+  something different from what the column heading claims.~~
+
+  **CLOSED 2026-11-23.** It now excludes by voltage rather than by count,
+  below `--vce-active` (default 0.4 V, the firmware's `vce_low`), and prints
+  how many rows that dropped. Run 10's curve 0 reads **16.65 to 16.82 uA**,
+  against run 2's 16.76 to 16.97 - the comparison this entry said was not
+  being made. Checked against all 15 committed family captures: 8 unchanged,
+  7 moved, and the 7 are exactly those with more than one point below the
+  knee, so the old rule's correct cases are a no-op. The diagnosis in this
+  entry was right in every particular and is left above rather than deleted,
+  because the example it names is what verified the fix.
