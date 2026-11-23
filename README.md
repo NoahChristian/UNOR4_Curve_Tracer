@@ -97,115 +97,74 @@ A BD139 in common emitter, five V_BE steps, 21 V_CE points per curve on a
 piecewise grid — dense below 0.6 V so the saturation knee is sampled, coarse
 above it. Run 85 on this bench, 105 rows, verdict `clean`, 55 s, record 4.
 
-```
- 12.96 mA |                                     4         4    4   4    4
-         |  4444   4    4    4   4    4    4        4
-         | 44
-         | 4
-         |
-         |
-         |
-         |  3333   3    3    3   3    3    3   3    3    3    3   3    3
-         | 3
-         |
-         |
-         | 22222   2    2    2   2    2    2   2    2    2    2   2    2
-         |
-         | 11111   1    1    1   1    1    1   1    1    1    1   1    1
-         | 00000   0    0    0   0    0    0   0    0    0    0   0    0
-         |0
-         |3
-         |4
- -1.61    +--------------------------------------------------------------
-           0.0 V                                                 8.0 V
+![I_C against V_CE, five curves by V_BE](docs/curvefamily-bd139-run85.png)
 
-curve  V_BE cmd   I_B mean    I_C at 4.0 V    beta
-  0     0.6000 V      6.39 uA     0.732 mA     114.6
-  1     0.6200 V     13.95 uA     1.655 mA     118.7
-  2     0.6400 V     29.78 uA     3.686 mA     123.8
-  3     0.6550 V     53.12 uA     6.795 mA     127.9
-  4     0.6700 V     94.14 uA    12.454 mA     132.3
-```
+**That is the instrument's own chart, not a drawing of it** — the control page
+renders the stored run as inline SVG with no charting library, and this is a
+capture of that. So the figure cannot disagree with the firmware: it *is* the
+firmware's output.
 
-The same rows with the window closed to the dense region, where the knee is:
+Dragging a box over the first few hundred millivolts zooms the chart, and the
+axis relabels itself to mV. That is the saturation knee, which is the part a
+piecewise grid exists to sample:
+
+![the saturation knee, V_CE in millivolts](docs/curvefamily-bd139-run85-knee.png)
+
+Reduced, from the capture committed beside the figures:
 
 ```
- 12.25 mA |                       4              4       4      4       4
-         |               4              4
-         |        4
-         |
-         |
-         |               3       3      3       3       3      3       3
-         |        3
-         |
-         |        2      2       2      2       2       2      2       2
-         |
-         |        1      1       1      1       1       1      1       1
-         |        0      0       0      0       0       0      0       0
-         |3
-         |4
- -1.61    +--------------------------------------------------------------
-           0.0 V                                                 0.6 V
+python tools/reduce_family.py \
+    docs/curvefamily-bd139-knee-record4-2026-11-23.capture.csv 4.0
+
+curve vbe_cmd  vce       ic_mA     beta     ib_uA span (active)    clamped
+0     0.6000   4.3013    0.73202   128.3        5.62 ..    18.82   0
+1     0.6200   4.3012    1.65545   132.5       12.37 ..    40.20   0
+2     0.6400   4.3011    3.68633   137.0       26.43 ..    82.47   0
+3     0.6550   4.3010    6.79502   140.8       47.05 ..   141.46   0
+4     0.6700   4.3009    12.45412  144.1       82.18 ..   240.48   0
 ```
 
-**The figure is generated, not drawn**, from the capture committed beside it —
-so it cannot drift away from the data, and a reader can reproduce it:
+and reproducible end to end:
 
 ```
 python tools/runclass.py . curvetracer.local fam.csv \
     mclass=0 vbe=0.60,0.62,0.64,0.655,0.67 \
     vce_min=0 vce_max=8 n_vce=21 vce_sweep=2 vce_break=0.6 vce_n_low=9 \
     ilim_c=0.020 ilim_b=0.002 p_max_w=0.300 cool_per_w_ms=600
-
-python tools/asciifam.py \
-    docs/curvefamily-bd139-knee-record4-2026-11-23.capture.csv --height 18
-python tools/asciifam.py \
-    docs/curvefamily-bd139-knee-record4-2026-11-23.capture.csv --xmax 0.65
 ```
 
-Three things in it are worth reading as instrument behavior rather than as
-device behavior:
+Three things in it are instrument behavior rather than device behavior:
 
-- **The bottom-left points are negative**, and they are real. At V_CE = 0 the
-  collector is below the base, the collector junction conducts, and current
-  runs *out* of the collector terminal. A tracer that clipped the axis at zero
-  would hide it.
-- **Beta rises monotonically with V_BE** across the five curves, 114.6 → 132.3
-  at V_CE = 4 V. That is the shape, and the shape is what this instrument is
-  good for; the absolute values carry the calibration state in
-  `meta.json`'s provenance bitmap.
-- **No row is marked `clamp`.** `asciifam.py` draws clamped points as `!`
-  instead of the curve's digit, because a clamped row is the instrument's
-  compliance limit and not the device's current — the same reason an overrange
-  sentinel is never clipped to a number. An earlier 7-curve run
-  (`curvefamily-bd139-7curve-run29-2026-11-22.capture.csv`) has 27 of them, and
-  rendering it shows what that looks like.
+- **The curves start below zero**, and that is real. At V_CE = 0 the collector
+  sits below the base, the collector junction conducts, and current runs *out*
+  of the collector terminal. A tracer that clipped the axis at zero would hide
+  it.
+- **Beta rises monotonically with V_BE**, 128.3 → 144.1 at V_CE ≈ 4 V. The
+  shape is what this instrument is good for; the absolute values carry their
+  calibration state in `meta.json`'s provenance bitmap, and the `clamped`
+  column being 0 across the board is what says no row is the compliance limit
+  rather than the device.
+- **`cool_per_w_ms=600`** is a power-scaled rest between points: the instrument
+  waits proportionally longer after the points that dissipated more, which is
+  what keeps the top curve from carrying its own heating into the next one.
 
-`cool_per_w_ms=600` is a power-scaled rest between points: the instrument waits
-proportionally longer after the points that dissipated more, which is what
-keeps the top curve from carrying its own heating into the next one.
-
-### The same device, six minutes earlier, does not give the same beta
+### The grid shape does not move the answer, and that was worth checking
 
 [`curvefamily-bd139-record4-2026-11-23.capture.csv`](docs/curvefamily-bd139-record4-2026-11-23.capture.csv)
-is run 84: the same device, the same five V_BE steps, the same compliance and
-rest, differing only in an evenly spaced 17-point grid instead of the piecewise
-21. It ran six minutes before run 85 and reports beta **127.2 → 140.7** where
-run 85 reports **114.6 → 132.3**.
+is run 84: the same device six minutes earlier, the same five V_BE steps, the
+same compliance and rest, differing only in an evenly spaced 17-point grid
+instead of the piecewise 21. Beta comes back **129.0 / 132.4 / 137.0 / 140.2 /
+143.8** against run 85's **128.3 / 132.5 / 137.0 / 140.8 / 144.1** — agreement
+inside 0.5% on every curve, with no drift between two runs minutes apart.
 
-The grid is not what moved. At the lowest curve, I_B went 5.46 → 6.39 µA
-(+17%) and I_C went 0.695 → 0.732 mA (+5.3%) — both *up* at the same commanded
-V_BE, which is what a warmer junction looks like, and I_B rising faster than
-I_C is what drops beta by 10%.
-
-**That is the measurement Phase 0's question 5 was supposed to make
-attributable, and cannot.** Without converter die temperature there is no way
-to say from the record how much of a drift like this is the DUT heating and how
-much is the instrument — which is why `docs/` reports time constants and shapes
-with confidence and absolute figures with their calibration state attached. Two
-families this far apart in beta and this close together in time are a good
-advertisement for taking the anchor series seriously and a bad one for quoting
-a beta to four digits.
+**The `ib_uA span` column is where the two differ, and it is the reduction
+rather than the device.** Run 84 reports curve 4 as `84.34 .. 91.99` µA and
+run 85 as `82.18 .. 240.48` µA. `reduce_family.py` drops the first point to
+exclude the saturation corner, which is exactly right on an even grid where
+one point is in saturation — and wrong on a piecewise grid, where nine are.
+Base current in saturation is legitimately several times its active-region
+value, so it dominates a span meant to describe the active region. The beta
+figures are unaffected, being a single point near the requested V_CE.
 
 ## Hardware
 
@@ -255,7 +214,6 @@ tools/               the workstation side; nothing here is required to measure
   slaveota.py slavetalk.py   update and talk to the RA4M1
   runclass.py runclass.m     drive a run from Python or MATLAB
   rowreader.py       reads EITHER row format; the one reader every tool uses
-  asciifam.py        renders a committed capture as the family figure below
   reduce_*.py fit*.py        reductions and fits, one per result in docs/
   probe_parse.py test_probe_parse.py   the probe's interpreter, and its tests
   writecal.py offstatefit.py tempco.py   calibration
@@ -901,6 +859,14 @@ being estimated away.
 
 ## Rough edges
 
+- **`reduce_family.py`'s `ib_uA span` column is wrong on a piecewise grid.** It
+  drops `pts[1:]` to exclude the saturation corner, which assumes exactly one
+  point is in saturation — true on an even grid, false on a piecewise one with
+  nine points below the break. The span then reports saturation base current as
+  though it were active-region. The `beta` column is unaffected. A fix means
+  dropping by V_CE threshold rather than by count, which changes the column's
+  value for every capture already reduced, so it is a decision rather than an
+  edit.
 - **`seqEstimateMs()` undercounts a long-settle plan**, because `settle_ms` is
   charged twice — once by `SQ_ENABLE` so the first point has the same thermal
   history as the rest, then again by `SQ_SET` — and the estimate counts one.
