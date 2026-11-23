@@ -140,6 +140,13 @@ static bool ctPlanFromArgs(CtPlan *p) {
       p->n_vbe = n;
     }
   }
+
+  // LAST, AND AFTER EVERYTHING IT READS.  The bindings are derived from the
+  // class, the two named slots and the compliance fields, so deriving them
+  // earlier would capture whatever those held before the caller's arguments
+  // landed - and the gates would then check a binding list that does not
+  // describe the plan about to run.
+  seqBindDerive(p);
   return true;
 }
 

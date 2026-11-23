@@ -258,6 +258,12 @@ static void seqPlanCompiled(CtPlan *p) {
   p->vce_break   = 0.5f;           // only consulted by the piecewise kinds
   p->vce_n_low   = 0;              // 0 means "half the points", filled at arm
   p->p_max_w     = 0.300f;
+
+  // A COMPILED PLAN IS A WHOLE PLAN, bindings included.  Without this the
+  // defaults readback serves an empty `bind` list - and anything that took
+  // the defaults and ran them without going through ctPlanFromArgs() would
+  // be refused for binding nothing, which is true but baffling.
+  seqBindDerive(p);
 }
 
 // The plan as a JSON object.  Moved here from runstore.cpp's meta writer so
@@ -294,8 +300,117 @@ int seqPlanJson(const CtPlan *p, char *b, size_t cap) {
   for (uint8_t i = 0; i < p->n_vbe && n > 0 && n < (int)cap; i++) {
     n += snprintf(b + n, cap - n, "%s%.4f", i ? "," : "", (double)p->vbe[i]);
   }
+
+  // WHICH CARD DID WHAT, recorded with the run rather than inferable from it.
+  // Without this a reader has to know that a diode plan's `slot_base` was the
+  // return and a curve plan's was a base - which is exactly the knowledge the
+  // binding table exists to stop being tribal.
+  if (n > 0 && n < (int)cap) n += snprintf(b + n, cap - n, "],\"bind\":[");
+  for (uint8_t i = 0; i < p->n_bind && n > 0 && n < (int)cap; i++) {
+    n += snprintf(b + n, cap - n,
+                  "%s{\"card\":%u,\"role\":\"%s\",\"ilim_a\":%.6f}",
+                  i ? "," : "", p->bind[i].card,
+                  seqRoleName(p->bind[i].role), (double)p->bind[i].ilim_a);
+  }
   if (n > 0 && n < (int)cap) n += snprintf(b + n, cap - n, "]}");
   return n;
+}
+
+/* ------------------------------------------------------------ bindings --- */
+
+const char *seqRoleName(uint8_t role) {
+  switch ((CtRole)role) {
+    case CT_ROLE_BASE:      return "base";
+    case CT_ROLE_COLLECTOR: return "collector";
+    case CT_ROLE_DRIVE:     return "drive";
+    case CT_ROLE_RETURN:    return "return";
+    case CT_ROLE_PEER:      return "peer";
+    default:                return "none";
+  }
+}
+
+const CtBind *seqBindOf(const CtPlan *p, uint8_t role) {
+  if (!p) return NULL;
+  for (uint8_t i = 0; i < p->n_bind && i < CT_MAX_BIND; i++) {
+    if (p->bind[i].role == role) return &p->bind[i];
+  }
+  return NULL;
+}
+
+uint8_t seqBindCard(const CtPlan *p, uint8_t role) {
+  const CtBind *b = seqBindOf(p, role);
+  return b ? b->card : 0xFF;
+}
+
+uint8_t seqBindMask(const CtPlan *p) {
+  uint8_t m = 0;
+  if (!p) return 0;
+  for (uint8_t i = 0; i < p->n_bind && i < CT_MAX_BIND; i++) {
+    if (p->bind[i].card < LINK_MAX_SLOTS) m |= (uint8_t)(1u << p->bind[i].card);
+  }
+  return m;
+}
+
+static void bindAdd(CtPlan *p, uint8_t card, uint8_t role, float ilim) {
+  if (p->n_bind >= CT_MAX_BIND) return;
+  p->bind[p->n_bind].card   = card;
+  p->bind[p->n_bind].role   = role;
+  p->bind[p->n_bind].ilim_a = ilim;
+  p->n_bind++;
+}
+
+// WHAT THE TWO NAMED SLOTS MEANT, SAID OUT LOUD.
+//
+// Every class already used them for something, and the something differed:
+// a curve family's `slot_base` really is a base, while a diode's is the
+// return path and a linearity run's two cards are peers tied to each other.
+// That knowledge was spread across the SQ_SET branches as a comment per
+// class; here it is one table, which is what makes the engine able to stop
+// caring.
+void seqBindDerive(CtPlan *p) {
+  if (!p) return;
+  p->n_bind = 0;
+
+  switch ((CtClass)p->mclass) {
+    case CT_CLASS_CURVE:
+    case CT_CLASS_THERMAL:
+      bindAdd(p, p->slot_base, CT_ROLE_BASE,      p->ilim_base_a);
+      bindAdd(p, p->slot_coll, CT_ROLE_COLLECTOR, p->ilim_coll_a);
+      break;
+
+    case CT_CLASS_DIODE:
+      // The driven end is the one the current measurement is about, which is
+      // why it inherits the collector's limit rather than the base's.
+      //
+      // ADDED slot_base FIRST EVEN THOUGH IT IS THE RETURN, because the row
+      // format's two column groups are bind[0] and bind[1] and they have
+      // always been slot_base then slot_coll. Deriving in role order instead
+      // would swap `vbe,ib` with `vce,ic` in every diode CSV - a change that
+      // alters no number, breaks every stored file, and announces itself
+      // nowhere. The ordering is a property of the RECORD, not of the roles.
+      bindAdd(p, p->slot_base, CT_ROLE_RETURN, p->ilim_base_a);
+      bindAdd(p, p->slot_coll, CT_ROLE_DRIVE,  p->ilim_coll_a);
+      break;
+
+    case CT_CLASS_NOISE:
+      // No DUT. One card sits at the measured voltage and the other at zero;
+      // both are read, and the pair of them IS the measurement.
+      bindAdd(p, p->slot_base, CT_ROLE_RETURN, p->ilim_base_a);
+      bindAdd(p, p->slot_coll, CT_ROLE_DRIVE,  p->ilim_coll_a);
+      break;
+
+    case CT_CLASS_SELFLIN:
+      // Tied to each other and driven together, so neither leads: PEER both,
+      // and the one limit they share is what bounds how hard they can fight.
+      bindAdd(p, p->slot_base, CT_ROLE_PEER, p->selflin_ilim_a);
+      bindAdd(p, p->slot_coll, CT_ROLE_PEER, p->selflin_ilim_a);
+      break;
+
+    default:
+      bindAdd(p, p->slot_base, CT_ROLE_BASE,      p->ilim_base_a);
+      bindAdd(p, p->slot_coll, CT_ROLE_COLLECTOR, p->ilim_coll_a);
+      break;
+  }
 }
 
 // WHAT WAS UNDER TEST, NOT WHICH CLASS RAN.  Two classes measure a bipolar
@@ -353,15 +468,32 @@ uint8_t seqGate(const CtPlan *p) {
   gWhy[0] = '\0';
   if (!p) { snprintf(gWhy, sizeof(gWhy), "no plan"); return G_SLOTS; }
 
-  if (p->slot_base >= LINK_MAX_SLOTS || p->slot_coll >= LINK_MAX_SLOTS) {
-    snprintf(gWhy, sizeof(gWhy), "slot out of range: base=%u coll=%u",
-             p->slot_base, p->slot_coll);
+  // GATED OVER THE BINDINGS, NOT OVER TWO NAMED FIELDS.  Every check below
+  // walks the list, so a plan binding one card or eight is checked the same
+  // way and nothing has to be added when the count changes.  That is the
+  // whole reason the list exists: a gate that enumerates cannot be the thing
+  // that forgot about the third one.
+  if (p->n_bind == 0 || p->n_bind > CT_MAX_BIND) {
+    snprintf(gWhy, sizeof(gWhy), "n_bind=%u, limit is 1..%d",
+             p->n_bind, CT_MAX_BIND);
     return G_SLOTS;
   }
-  if (p->slot_base == p->slot_coll) {
-    snprintf(gWhy, sizeof(gWhy), "base and collector are both slot %u",
-             p->slot_base);
-    return G_SAME_SLOT;
+  for (uint8_t i = 0; i < p->n_bind; i++) {
+    if (p->bind[i].card >= LINK_MAX_SLOTS) {
+      snprintf(gWhy, sizeof(gWhy), "binding %u names slot %u, limit is 0..%d",
+               i, p->bind[i].card, LINK_MAX_SLOTS - 1);
+      return G_SLOTS;
+    }
+    // A CARD BOUND TWICE IS TWO ROLES FIGHTING FOR ONE OUTPUT, and whichever
+    // setpoint is written second wins silently.
+    for (uint8_t k = 0; k < i; k++) {
+      if (p->bind[k].card == p->bind[i].card) {
+        snprintf(gWhy, sizeof(gWhy), "slot %u is bound as both %s and %s",
+                 p->bind[i].card, seqRoleName(p->bind[k].role),
+                 seqRoleName(p->bind[i].role));
+        return G_SAME_SLOT;
+      }
+    }
   }
 
   if (!linkUp()) {
@@ -370,19 +502,21 @@ uint8_t seqGate(const CtPlan *p) {
   }
 
   const uint8_t mask = linkSlotMask();
-  if (!(mask & (1u << p->slot_base)) || !(mask & (1u << p->slot_coll))) {
-    snprintf(gWhy, sizeof(gWhy),
-             "inventory mask 0x%02X does not hold both slot %u and slot %u",
-             mask, p->slot_base, p->slot_coll);
-    return G_SLOT_ABSENT;
+  for (uint8_t i = 0; i < p->n_bind; i++) {
+    if (!(mask & (1u << p->bind[i].card))) {
+      snprintf(gWhy, sizeof(gWhy),
+               "inventory mask 0x%02X does not hold slot %u, bound as %s",
+               mask, p->bind[i].card, seqRoleName(p->bind[i].role));
+      return G_SLOT_ABSENT;
+    }
   }
 
   // The cal self-check is a GATE, not a warning.  A record with a flipped bit
   // yields a curve that looks entirely reasonable and is wrong by a scale
   // factor; letting the run proceed produces data nobody can later identify
   // as bad.
-  for (uint8_t k = 0; k < 2; k++) {
-    const uint8_t s = k ? p->slot_coll : p->slot_base;
+  for (uint8_t i = 0; i < p->n_bind; i++) {
+    const uint8_t s = p->bind[i].card;
     if (!linkCalValid(s)) {
       snprintf(gWhy, sizeof(gWhy),
                "slot %u cal self-check returned 0x%04X", s, linkCalSelfCheck(s));
@@ -854,9 +988,43 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
 // The compliance limits are passed through unchanged, because this is a
 // setpoint change and not a limit change - dropping the limits here would make
 // the next point's first instants current-limited while they recovered.
+// Every bound card to zero volts at its own limit.  One helper rather than a
+// pair written out at four sites: the old code had to name both cards each
+// time, which is how a third card would have been forgotten at one of them.
+static void seqAllToZero(void) {
+  for (uint8_t i = 0; i < gPlan.n_bind && i < CT_MAX_BIND; i++) {
+    const CtBind *b = &gPlan.bind[i];
+    linkSetpoint(b->card, 0.0f, b->ilim_a, b->ilim_a);
+  }
+}
+
+static void seqAllEnable(bool on) {
+  for (uint8_t i = 0; i < gPlan.n_bind && i < CT_MAX_BIND; i++) {
+    linkEnable(gPlan.bind[i].card, on);
+  }
+}
+
+// Drive one bound card to a voltage AT ITS OWN LIMIT.  The limit is never
+// passed in, which is the point: it belongs to the card, so no caller can
+// hand one card another's compliance by writing the wrong field name.  That
+// was possible at every one of the five setpoint sites before this.
+static void seqDrive(uint8_t i, float volts) {
+  if (i >= gPlan.n_bind || i >= CT_MAX_BIND) return;
+  const CtBind *b = &gPlan.bind[i];
+  linkSetpoint(b->card, volts, b->ilim_a, b->ilim_a);
+}
+
+// The same, addressed by role.  Used where the roles in a plan are distinct;
+// cross-channel linearity binds two PEERs and has to walk the list instead,
+// because "the peer" is not a thing.
+static void seqDriveRole(uint8_t role, float volts) {
+  for (uint8_t i = 0; i < gPlan.n_bind && i < CT_MAX_BIND; i++) {
+    if (gPlan.bind[i].role == role) { seqDrive(i, volts); return; }
+  }
+}
+
 static void seqEnterCool(uint32_t now) {
-  linkSetpoint(gPlan.slot_base, 0.0f, gPlan.ilim_base_a, gPlan.ilim_base_a);
-  linkSetpoint(gPlan.slot_coll, 0.0f, gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+  seqAllToZero();
 
   // Fixed floor plus a term proportional to the power the DUT just put out.
   // gLastPowerW is zero before the first point of a run, so the first rest is
@@ -893,8 +1061,7 @@ void seqPanic(const char *why) {
   // Disable first, then safe-all, both NOW.  Not queued, not at the next
   // boundary.  Ordering matters: the enable register is the one write that
   // stops current flowing, so it goes before anything that moves a setpoint.
-  linkEnable(gPlan.slot_base, false);
-  linkEnable(gPlan.slot_coll, false);
+  seqAllEnable(false);
   linkSafeAll();
   runstoreClose(gRunId, CT_VERDICT_FAULTED, gRunWhy);
   gVerdict = CT_VERDICT_FAULTED;
@@ -942,16 +1109,14 @@ void seqPump(void) {
     case SQ_LIMITS:
       if ((int32_t)(now - gDueMs) < 0) break;
       // Limits before enable, and this is the ONLY edge into SQ_ENABLE.
-      linkSetpoint(gPlan.slot_base, 0.0f, gPlan.ilim_base_a, gPlan.ilim_base_a);
-      linkSetpoint(gPlan.slot_coll, 0.0f, gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+      seqAllToZero();
       gDueMs = now + 50UL;
       gPhase = SQ_ENABLE;
       break;
 
     case SQ_ENABLE:
       if ((int32_t)(now - gDueMs) < 0) break;
-      linkEnable(gPlan.slot_base, true);
-      linkEnable(gPlan.slot_coll, true);
+      seqAllEnable(true);
       gDueMs = now + gPlan.settle_ms;
       // The FIRST point gets a rest too, so it has the same thermal history
       // as every other one.  Without this the first point of each run is the
@@ -998,10 +1163,8 @@ void seqPump(void) {
         // hazard the form's own comment describes, with the polarity
         // reversed.  See docs/noise-floor-2026-11-22.md.
         gVbeNow = 0.0f;
-        linkSetpoint(gPlan.slot_base, gVbeNow,
-                     gPlan.ilim_base_a, gPlan.ilim_base_a);
-        linkSetpoint(gPlan.slot_coll, gPlan.noise_v,
-                     gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+        seqDriveRole(CT_ROLE_RETURN, gVbeNow);
+        seqDriveRole(CT_ROLE_DRIVE,  gPlan.noise_v);
         gDueMs = now + gPlan.settle_ms;
         gPhase = SQ_SETTLE;
         break;
@@ -1021,10 +1184,8 @@ void seqPump(void) {
         const float v = vceAt(&gPlan, gVisit, NULL);
         gVceNow = v;
         gVbeNow = 0.0f;     // the cathode, held
-        linkSetpoint(gPlan.slot_base, 0.0f,
-                     gPlan.ilim_base_a, gPlan.ilim_base_a);
-        linkSetpoint(gPlan.slot_coll, v,
-                     gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+        seqDriveRole(CT_ROLE_RETURN, 0.0f);
+        seqDriveRole(CT_ROLE_DRIVE,  v);
         gDueMs = now + gPlan.settle_ms;
         gPhase = SQ_SETTLE;
         break;
@@ -1042,10 +1203,9 @@ void seqPump(void) {
         const float v = vceAt(&gPlan, gVisit, NULL);
         gVceNow = v;
         gVbeNow = v;        // both channels, same node, same commanded volts
-        linkSetpoint(gPlan.slot_base, v,
-                     gPlan.selflin_ilim_a, gPlan.selflin_ilim_a);
-        linkSetpoint(gPlan.slot_coll, v,
-                     gPlan.selflin_ilim_a, gPlan.selflin_ilim_a);
+        // Every bound card, not two named ones: these are PEERs and neither
+        // leads, so there is nothing to address by role.
+        for (uint8_t i = 0; i < gPlan.n_bind; i++) seqDrive(i, v);
         gDueMs = now + gPlan.settle_ms;
         gPhase = SQ_SETTLE;
         break;
@@ -1056,10 +1216,8 @@ void seqPump(void) {
                                                  : gPlan.vce_low;
         gVceNow = vce;
         gVbeNow = gPlan.vbe[0];   // held all run; gCurve here is the phase
-        linkSetpoint(gPlan.slot_base, gPlan.vbe[0],
-                     gPlan.ilim_base_a, gPlan.ilim_base_a);
-        linkSetpoint(gPlan.slot_coll, vce,
-                     gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+        seqDriveRole(CT_ROLE_BASE,      gPlan.vbe[0]);
+        seqDriveRole(CT_ROLE_COLLECTOR, vce);
         gPhaseEndMs = now + gThPhaseMs[gCurve];
         gDueMs = now + gPlan.settle_ms;
         gPhase = SQ_SETTLE;
@@ -1068,10 +1226,8 @@ void seqPump(void) {
       uint32_t idx = 0;
       gVceNow = vceAt(&gPlan, gVisit, &idx);
       gVbeNow = gPlan.vbe[gCurve];
-      linkSetpoint(gPlan.slot_base, gPlan.vbe[gCurve],
-                   gPlan.ilim_base_a, gPlan.ilim_base_a);
-      linkSetpoint(gPlan.slot_coll, gVceNow,
-                   gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+      seqDriveRole(CT_ROLE_BASE,      gPlan.vbe[gCurve]);
+      seqDriveRole(CT_ROLE_COLLECTOR, gVceNow);
       gDueMs = now + gPlan.settle_ms;
       gPhase = SQ_SETTLE;
       break;
@@ -1084,7 +1240,11 @@ void seqPump(void) {
 
     case SQ_READ_REQ:
       gGroupSeqAt = linkGroupSeq();
-      linkReadGroup((uint8_t)((1u << gPlan.slot_base) | (1u << gPlan.slot_coll)));
+      // Every bound card in one group read. Still one flush pass and one
+      // collect pass whatever the count, because the group read is
+      // I2C-bandwidth-bound - which is what makes eight cards cost what two
+      // do, and why the binding list could grow without the read changing.
+      linkReadGroup(seqBindMask(&gPlan));
       gPhase = SQ_READ_WAIT;
       break;
 
@@ -1102,8 +1262,14 @@ void seqPump(void) {
       break;
 
     case SQ_RECORD: {
-      const LinkReading *b = linkReading(gPlan.slot_base);
-      const LinkReading *c = linkReading(gPlan.slot_coll);
+      // THE ROW'S TWO COLUMN GROUPS ARE THE FIRST TWO BOUND CARDS, in the
+      // order seqBindDerive() adds them - which is deliberately still
+      // slot_base then slot_coll, so the CSV is byte-identical to what this
+      // wrote before bindings existed. Generalizing the row to N cards is
+      // stage 3; doing it here would have changed the file format inside a
+      // change that was supposed to have no observable effect.
+      const LinkReading *b = linkReading(gPlan.bind[0].card);
+      const LinkReading *c = linkReading(gPlan.bind[1].card);
       if (!b || !c || !b->valid || !c->valid) {
         snprintf(gRunWhy, sizeof(gRunWhy),
                  "group terminated without both readings at point %u", gDone);
@@ -1146,8 +1312,7 @@ void seqPump(void) {
         } else if (c->amps > 1e-6f) {
           const float dv = 0.5f * (gThPowerTarget - gLastPowerW) / c->amps;
           gVceNow = fminf(GATE_V_MAX, fmaxf(gPlan.vce_low, gVceNow + dv));
-          linkSetpoint(gPlan.slot_coll, gVceNow,
-                       gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+          seqDriveRole(CT_ROLE_COLLECTOR, gVceNow);
         }
       }
 
@@ -1269,8 +1434,7 @@ void seqPump(void) {
       // Disable before anything else, always.  This is the write that stops
       // current; moving a setpoint first would briefly drive the DUT with the
       // run already over.
-      linkEnable(gPlan.slot_base, false);
-      linkEnable(gPlan.slot_coll, false);
+      seqAllEnable(false);
       gDueMs = now + 50UL;
       gPhase = SQ_SAFE_POST;
       break;
@@ -1312,7 +1476,7 @@ bool seqRunning(void) {
 
 bool seqOwns(uint8_t slot) {
   if (!gOwns) return false;
-  return slot == gPlan.slot_base || slot == gPlan.slot_coll;
+  return (seqBindMask(&gPlan) & (uint8_t)(1u << slot)) != 0;
 }
 
 const char *seqVerdictName(CtVerdict v) {

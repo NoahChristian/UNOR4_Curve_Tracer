@@ -126,7 +126,20 @@ uint32_t runstoreOpen(const CtPlan *p) {
   // package.  They move independently - see sweep.h - and the two together
   // are what let a parser written today read a record written by hardware
   // that does not exist yet, and an old record after the package moved on.
-  char buf[1024];
+  // STATIC AND 2 kB, FOR TWO SEPARATE REASONS.
+  //
+  // Size: a two-card record measured 869 B before the schema block (+45) and
+  // the binding table (+110 for two cards) landed on it, which put it level
+  // with the old 1024 cap. A record that overflows here is deleted and said
+  // out loud, so it would not have been silent - but it would have deleted
+  // every run. Eight bound cards add about 440 B more, which is what the
+  // headroom is for.
+  //
+  // Static: this is called from the loop task, whose stack is 8 kB, and
+  // runstoreClose() below already records a 3 kB automatic buffer overflowing
+  // it. A kilobyte was survivable; two on top of this function's other frames
+  // is not worth finding out about.
+  static char buf[2048];
   int n = snprintf(buf, sizeof(buf),
                    "{\"schema\":{\"record\":%u,\"dut\":\"%s\",\"dut_ver\":%u},"
                    "\"run_id\":%lu,\"verdict\":null,\"why\":\"\",\"plan\":",
@@ -144,8 +157,11 @@ uint32_t runstoreOpen(const CtPlan *p) {
   // cannot be re-derived against a later cal, which is the entire reason the
   // codes are stored; and the question "what constants produced these volts"
   // has no answer a year later.
-  for (uint8_t k = 0; k < 2 && n > 0 && n < (int)sizeof(buf); k++) {
-    const uint8_t s = k ? p->slot_coll : p->slot_base;
+  // Over the BINDINGS, so a plan using one card or eight stores the cal for
+  // exactly the cards it used. The old loop walked two named slots and would
+  // have recorded a two-card snapshot for an eight-card run.
+  for (uint8_t k = 0; k < p->n_bind && n > 0 && n < (int)sizeof(buf); k++) {
+    const uint8_t s = p->bind[k].card;
     const SmuCal *c = linkCal(s);
     if (!c) continue;
     n += snprintf(buf + n, sizeof(buf) - n,
@@ -220,7 +236,12 @@ bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {
   // produces a file that parses into the wrong value rather than failing.
   File f = LittleFS.open(path, FILE_READ);
   if (!f) return false;
-  static char buf[1024];
+  // MUST BE AT LEAST AS LARGE AS THE WRITER'S.  A short read here would
+  // truncate `tail` and write that truncation back as the whole file - the
+  // needle sits near the front, so strstr() would still succeed and the
+  // record would be silently replaced by a prefix of itself. Unlike the
+  // writer, nothing downstream would notice.
+  static char buf[2048];
   const size_t got = f.readBytes(buf, sizeof(buf) - 1);
   buf[got] = '\0';
   f.close();
@@ -234,10 +255,10 @@ bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {
   // one and overflowed the loop task's 8 KB stack.  `buf` above was already
   // static, which is what makes the rest standing out as stack so easy to
   // miss. Only ever reached from the loop task.
-  static char tail[1024];
+  static char tail[2048];
   snprintf(tail, sizeof(tail), "%s", at + strlen(needle));
 
-  static char head[1024];
+  static char head[2048];
   const size_t headLen = (size_t)(at - buf);
   if (headLen >= sizeof(head)) return false;
   memcpy(head, buf, headLen);
@@ -253,7 +274,7 @@ bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {
   // the run and says so; an overflow here just returns false, and the run
   // keeps `verdict:null` - which a reader is told means STILL RUNNING. A
   // finished run that reads as running forever is the quiet failure.
-  static char out[1536];
+  static char out[2560];
   int n = snprintf(out, sizeof(out), "%s\"verdict\":\"%s\",\"why\":\"%s\"%s",
                    head, seqVerdictName(verdict), why ? why : "", tail);
   if (n <= 0 || n >= (int)sizeof(out)) return false;

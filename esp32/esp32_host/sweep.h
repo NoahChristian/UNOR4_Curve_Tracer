@@ -184,6 +184,44 @@ typedef enum {
   CT_CLASS__COUNT
 } CtClass;
 
+// WHAT A CARD IS DOING IN THIS PLAN.
+//
+// A role, not a slot number, because two cards named `base` and `collector`
+// is a ceiling rather than a default: a diode has neither, a quad op-amp
+// wants four terminals, and eight cards holding eight independent stimuli
+// cannot be named at all.  The link layer was never the obstacle - `S <slot>`
+// and `R <slotmask>` have always been card-agnostic - so this is the plan
+// layer catching up with it.
+//
+// ROLES ARE THE ENGINE'S VOCABULARY AND DELIBERATELY SMALL.  They say what a
+// card does electrically, never what the part is: `DRIVE` and `RETURN` serve
+// a diode, a resistor and a capacitor alike, and the device's identity lives
+// one layer up in the record's `dut` field.
+typedef enum {
+  CT_ROLE_NONE = 0,
+  CT_ROLE_BASE,        // control terminal of a three-terminal part
+  CT_ROLE_COLLECTOR,   // the terminal whose current is the result
+  CT_ROLE_DRIVE,       // two-terminal: the driven end
+  CT_ROLE_RETURN,      // two-terminal: held at 0 V, the way home
+  CT_ROLE_PEER,        // tied to another card and driven with it
+  CT_ROLE__COUNT
+} CtRole;
+
+#define CT_MAX_BIND  8      // the link's LINK_MAX_SLOTS; one card per slot
+
+// One card's job and its own compliance.
+//
+// THE LIMIT LIVES HERE, PER CARD, and that is the part that does not scale
+// any other way.  Two plan-wide limits worked only while there were exactly
+// two cards with fixed roles; eight stimuli need eight limits, and a limit
+// that belongs to a card is one the engine can check without knowing which
+// class asked for it.
+typedef struct {
+  uint8_t card;        // slot number, as the inventory reports it
+  uint8_t role;        // CtRole
+  float   ilim_a;      // source and sink limit for this card
+} CtBind;
+
 // Thermal phases, stored in RunRow.curve so one run file holds all three.
 #define CT_TH_BASE   0    // low power, establishing the baseline
 #define CT_TH_STEP   1    // stimulus on
@@ -191,8 +229,22 @@ typedef enum {
 
 typedef struct {
   uint8_t  mclass;        // CtClass
+
+  // THE API'S SPELLING, NOT THE ENGINE'S.  These name two cards by the roles
+  // a bipolar transistor gave them, and they are kept because every stored
+  // run and every script says `slot_base=`/`slot_coll=`.  They are read ONCE,
+  // by seqBindDerive(), and nothing in the sequencer touches them again - it
+  // reads bind[] below.  See docs/architecture-channels-and-steps.md.
   uint8_t  slot_base;
   uint8_t  slot_coll;
+
+  // WHICH CARD DOES WHAT, which is what the engine actually runs on.  A card's
+  // job is a property of the plan rather than of its name, so a measurement
+  // needing one card or eight is the same machinery with a different list -
+  // and the pairs that used to be written out twice (set both, enable both,
+  // read both) became loops over this.
+  CtBind   bind[CT_MAX_BIND];
+  uint8_t  n_bind;
 
   float    vbe[SEQ_MAX_CURVES];
   uint8_t  n_vbe;
@@ -349,7 +401,30 @@ bool        seqDefaultsStored(void);     // true if they came from flash
 // The discipline is whoami's, which this bench already runs: a reader that
 // knows major N reads every N.xxx, and anything else is refused by name
 // rather than half-parsed.
-#define CT_RECORD_VERSION   1
+// 1 -> 2 when meta.json gained the `bind` table.  Additive, so a v1 reader
+// that ignores unknown keys still works - but the doc names "the binding
+// table arriving" as a bump, and a version that only moves on breaking
+// changes tells a reader nothing about what it can expect to find.
+#define CT_RECORD_VERSION   2
+
+// Fill bind[] from the plan's class and its two named slots.  Call after
+// parsing and before gating; the engine reads bind[] and nothing else.
+//
+// Derivation rather than caller-supplied bindings, for now: every existing
+// script and every stored plan speaks slot_base/slot_coll, and a flag day
+// would strand them.  A `bind=` argument joins this at stage 3.
+void        seqBindDerive(CtPlan *p);
+
+// The card doing a job, or 0xFF if nothing in this plan does it.  0xFF rather
+// than 0, because 0 IS A VALID SLOT and a missing role returning it would
+// quietly drive the wrong card.
+uint8_t     seqBindCard(const CtPlan *p, uint8_t role);
+const CtBind *seqBindOf(const CtPlan *p, uint8_t role);
+
+// Every bound card as a slotmask, for the group read.
+uint8_t     seqBindMask(const CtPlan *p);
+
+const char *seqRoleName(uint8_t role);
 
 // What was being measured, as a name rather than as an inference from
 // `mclass`.  DERIVED from the class today and caller-declared from stage 3;
