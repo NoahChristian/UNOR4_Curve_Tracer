@@ -27,6 +27,13 @@ tools/.apiseed
 captures/
 *.raw.txt
 
+# Editor and agent settings.  `.claude/settings.json` IS tracked - it is this
+# repository's own permission rules and belongs with it - while the .local.
+# one is personal overrides and is the file that collects machine-specific
+# paths and anything a session was told once.  Tracking the first and ignoring
+# the second is the whole distinction.
+.claude/settings.local.json
+
 __pycache__/
 *.pyc
 .vscode/
