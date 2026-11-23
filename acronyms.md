@@ -15,9 +15,9 @@ python tools/acrocheck.py --selftest            26 cases, both directions
 The default check asks only *is this term defined anywhere a reader can reach*,
 which is a fact about this file rather than a judgment about prose. Whether a
 document expands a term at its own first use is the stricter `--first-use`
-question, and it is asked of `README.md` and `ARCHITECTURE.md` only — not of
-every dated capture under `docs/`, where the convention is to leave a measured
-result as it was written.
+question, and it is asked of `README.md`, `ARCHITECTURE.md` and `Details.md`
+only — not of every dated capture under `docs/`, where the convention is to
+leave a measured result as it was written.
 
 ## The gate, and installing it in a fresh clone
 

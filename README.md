@@ -191,10 +191,15 @@ of current resolution, with a 685 µV source step. The measurement path is rough
 
 Add in a power supply class, a voltmeter class, and a current meter class.
 
-## Details
+## Details — how to actually do it
 
-Please look at document `Details.md` to see more details on the mechanisms of
-interaction of the various subsystems.
+This README is the summary. Everything operational lives in
+[`Details.md`](Details.md): what you need, hooking up the boards and setting
+their slots, building both halves, the first flash over Universal Serial Bus
+(USB) and why its step order matters, the application programming interface
+(API) token, calibration, deploying over the air afterwards,
+running a measurement from the page or from a script, getting the results off
+the board, the checks that need no hardware, and a troubleshooting table.
 
 ## Repository layout
 
@@ -241,50 +246,6 @@ docs/                measured results, raw captures kept beside the fits
 `shared/` is compiled into both chips. **Never copy a file out of it** — two
 copies of a transform that must agree is a failure mode already paid for on this
 bench.
-
-## Build
-
-**`--library shared` is mandatory** on every compile. The sketches include
-`<smucal.h>` and `<orderpolicy.h>`, and arduino-cli copies the sketch to a build
-directory, so a relative include out of the sketch folder does not resolve.
-Without the flag the build fails loudly, which is the right failure.
-
-```
-arduino-cli compile --fqbn "$(cat FQBN_RA4M1)" --library shared \
-    --output-dir build/probe ra4m1/ra4m1_probe
-arduino-cli upload  --fqbn "$(cat FQBN_RA4M1)" -p <PORT> \
-    --input-dir build/probe ra4m1/ra4m1_probe
-```
-
-When a `-D` flag is eventually needed, put every one of them in a **single**
-`compiler.cpp.extra_flags` string: a second `--build-property` with the same key
-silently replaces the first.
-
-### The web asset generator does not live in this repository
-
-`esp32/esp32_host/web/*` is compiled to the `page_*.h` and `asset_*.h` headers
-by `mkhtml.py`, which ships with the **HtmlTpl library** this firmware already
-depends on for `<HtmlTplPort.h>`. `tools/flashhost.py` resolves its path from
-`arduino-cli config get directories.user` and runs it before every compile,
-because arduino-cli has no pre-build hook. To run it by hand, from
-`esp32/esp32_host`:
-
-```
-python <libraries>/<htmltpl>/tools/mkhtml.py --src web --out . \
-    --registry ct_vars.h [--check]
-```
-
-**Each generated header's banner reads `Regenerate: python tools/mkhtml.py`,
-and that path is the library's, not this repository's.** Read as a path into
-this tree it is an invitation to go write the tool — which is a 76 kB program,
-so what gets written instead is a plausible 400-line imitation of it. That
-happened here, and the imitation's output differed from the real tool's in
-exactly one byte per compressed stream: Python's `zlib` stamps the gzip
-operating system (OS) field `0x0a`, New Technology File System (NTFS), where
-the real tool writes `0xff` (unknown). The ETag could
-not catch it, because the ETag hashes the **source**, not the compressed bytes;
-`--check` catches it, which is the reason to run `--check` rather than to
-compare sizes and conclude.
 
 ## Identity — `GET /api/whoami`
 
@@ -573,17 +534,9 @@ relationship to.
 A 404 there reads `no step list; record predates version 4`, which is a fact
 about the run rather than a failure of the request.
 
-`RUNSTORE_KEEP_RUNS` is **12**, rotated oldest-first by id when a run starts.
-The control page shows how many runs are held and how much of the partition
-they use, with a **Delete** button for the run on screen and **Erase all
-runs** beside the storage line. Both are token-gated and need an explicit
-confirm; erase-all skips a run in progress rather than refusing the whole
-call, and says how many it left.
-
-```
-POST /api/run/delete?id=<n>&confirm=yes&token=
-POST /api/runs/erase?confirm=yes&token=
-```
+`RUNSTORE_KEEP_RUNS` is **12**, rotated oldest-first by id when a run starts,
+so every run started evicts the oldest one held. Fetching, reducing and
+deleting runs: [`Details.md`](Details.md#getting-the-results-off-the-board).
 
 ## Live trace — a setpoint and a rolling buffer
 
@@ -715,11 +668,8 @@ the instrument its own knee.
 the plan every later plan starts from, in NVS, surviving reboots and OTA
 updates. **Restore built-in defaults** puts the compiled values back.
 
-```
-GET  /api/sweep/defaults                      ungated; it is a readback
-POST /api/sweep/defaults?token=               saves the posted plan
-POST /api/sweep/defaults?token=&clear=yes     back to compiled
-```
+The endpoints are in
+[`Details.md`](Details.md#from-the-web-page).
 
 It works by making `seqPlanDefaults()` return the saved plan, so everything
 that builds one inherits it — the web form, a dry run, `tools/runclass.py` —
@@ -757,91 +707,6 @@ The record is guarded by a magic, a CRC32 and `sizeof(CtPlan)`. **The size is
 the version:** add a field and the stored record stops matching, so the
 compiled defaults come back rather than the new field reading as whatever
 those bytes happened to be.
-
-## Driving a run from a script
-
-Two tools, deliberately mirroring each other — same arguments, same order of
-operations, same output file. Change what one sends and change the other.
-
-```
-python tools/runclass.py . curvetracer.local fam.csv \
-    mclass=0 vbe=0.60,0.62,0.64 vce_min=0 vce_max=8 n_vce=17 \
-    ilim_c=0.020 ilim_b=0.002 p_max_w=0.300
-```
-
-```matlab
-[T, meta, runId] = runclass('.', 'curvetracer.local', 'fam.csv', ...
-    'mclass', 0, 'vbe', [0.60 0.62 0.64], 'vce_min', 0, 'vce_max', 8, ...
-    'n_vce', 17, 'ilim_c', 0.020, 'ilim_b', 0.002, 'p_max_w', 0.300);
-```
-
-The MATLAB version takes name/value pairs rather than `k=v` strings and
-returns the rows as a **table** plus the run's `meta` — a numeric vector for a
-list field such as `vbe` becomes the comma text the board parses. It needs
-`webread`/`webwrite` (R2014b+) and the Java virtual machine (JVM) for the
-hash-based message authentication code (HMAC); no toolboxes.
-
-Both derive the application programming interface (API) token from
-`tools/.apiseed` and the board's own media access control (MAC) address, send
-it **in the request body** rather than the query string (a query string
-reaches server logs, shell history and the `Referer` header), and never print
-it.
-
-**The run belongs to the board, not the script.** `/api/sweep` returns a
-`run_id` and rows land in flash as they are measured, so killing either tool
-at any point loses nothing — the sweep continues and the web page or a later
-fetch will find it.
-
-A refused plan comes back with the gate's own words rather than a bare status:
-
-```
-start refused - HTTP 422: gate=dut_power  why=p_max_w not declared
-```
-
-**Every run you start rotates the oldest one out** once `RUNSTORE_KEEP_RUNS`
-is reached. Scripted runs are runs; a test loop will quietly evict real data.
-
-## Self-test, no hardware
-
-`ra4m1/ra4m1_selftest` exercises the pure logic of `shared/` on the real chip
-and touches no I2C — the SMU boards can be unplugged. It runs on reset and
-re-runs when sent any byte. There is **no host C compiler on this machine**, so
-this is how the shipping C gets tested; a Python reimplementation would test the
-reimplementation.
-
-```
-arduino-cli compile --fqbn "$(cat FQBN_RA4M1)" --library shared \
-    --output-dir build/selftest ra4m1/ra4m1_selftest
-arduino-cli upload  --fqbn "$(cat FQBN_RA4M1)" -p <PORT> \
-    --input-dir build/selftest ra4m1/ra4m1_selftest
-python tools/capture.py <PORT>
-```
-
-**Pass criterion is the last line reading `# RESULT pass`, not a case count.**
-The committed capture
-[`docs/selftest-2026-11-21.capture.txt`](docs/selftest-2026-11-21.capture.txt)
-ends `# 79 case(s), 0 failure(s)` — but that capture was taken against the
-sketch as it stood two commits earlier, and the v2 calibration record added
-cases to it afterward, so **79 is a historical figure and not the current
-count.** The run prints its own total; read it from the run.
-
-Several of those are negative cases, existing only to show the calibration
-self-check still rejects a scrambled record — a check that cannot be seen to
-fail has not been tested.
-
-The probe prints to USB serial at 115200 and stops. To interpret it:
-
-```
-python tools/probe_parse.py --port <PORT> --json docs/probe-<date>.json
-python tools/probe_parse.py capture.txt
-```
-
-Run the interpreter's own tests from inside `tools/` (it imports its sibling
-module, so the directory matters):
-
-```
-cd tools && python test_probe_parse.py
-```
 
 ## What Phase 0 asked, and what came back
 

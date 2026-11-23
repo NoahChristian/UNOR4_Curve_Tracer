@@ -110,6 +110,10 @@ NOT_ACRONYMS = {
     'VERSION', 'WORKING', 'WORST', 'WOULD', 'WRONG', 'ZERO',
     # words the sequencer and the record use in caps as plain words
     'ARM', 'DONE', 'IDLE', 'OFF',
+    # file names written bare in prose - "the README", not an abbreviation.
+    # ARCHITECTURE and MEMORY are longer than the candidate pattern allows and
+    # never reach here, which is why only this one needs naming.
+    'README',
 }
 
 
@@ -313,6 +317,25 @@ def run_first_use(root, paths):
     return 1 if findings else 0
 
 
+HUNK_RE = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@')
+
+
+def added_lines(diff):
+    """{path: set of 1-based line numbers this commit adds}, from a -U0 diff."""
+    out, path = {}, None
+    for line in diff.splitlines():
+        if line.startswith('+++ b/'):
+            path = line[6:]
+            out.setdefault(path, set())
+            continue
+        m = HUNK_RE.match(line)
+        if m and path:
+            start = int(m.group(1))
+            n = int(m.group(2)) if m.group(2) is not None else 1
+            out[path].update(range(start, start + n))
+    return out
+
+
 def run_staged(root):
     """Only the lines this commit ADDS, which is what a hook should judge.
 
@@ -320,27 +343,40 @@ def run_staged(root):
     make every commit carry an unrelated diff, and a hook like that is
     bypassed within a day.
 
-    Inline code spans are stripped; fenced blocks deliberately are NOT
-    tracked here, because a -U0 diff shows added lines without their
-    surroundings and a fence whose other half is unchanged would desync the
-    state and mask real prose.  Masking too much is a false clean.
+    BUT THE SCAN READS THE WHOLE STAGED FILE, not the diff hunks, and then
+    keeps only the findings that land on an added line.  That is the fix for
+    a disagreement this gate had with its own tree scan, found by it refusing
+    the commit that introduced Details.md: a -U0 diff shows added lines
+    without their surroundings, so a scan of the hunks alone cannot know it is
+    inside a fenced code block.  Every fenced example in that file -
+    `GET /api/runs`, `POST /api/run/delete`, the `AA:BB:CC:11:22:33` MAC
+    placeholder, `2 NOT CHECKED` - came back as an undefined term while
+    `acrocheck.py` with no arguments reported the same file clean.
+
+    The spelling checker beside this one meets the same problem and answers it
+    the other way, by not tracking fences and accepting the false positives.
+    That is the right trade THERE, where a missed British spelling is the
+    worse outcome.  Here the false positives land on every API example in
+    every document, which is the gate that cries wolf and gets bypassed.
+    Reading the staged blob costs one `git show` per changed file and removes
+    the trade entirely: correct fence state AND added lines only.
     """
     terms, _ = load_glossary(root)
     diff = _git(['git', 'diff', '--cached', '--diff-filter=ACM', '-U0'])
-    bad, path = [], '?'
-    for line in diff.splitlines():
-        if line.startswith('+++ b/'):
-            path = line[6:]
-            continue
-        if not line.startswith('+') or line.startswith('+++'):
-            continue
+    bad = []
+    for path, lines in sorted(added_lines(diff).items()):
         if path == GLOSSARY or os.path.basename(path) == 'acrocheck.py':
             continue
         if not path.lower().endswith(MD_SUFFIXES):
             continue
-        body = LINK_RE.sub('', SPAN_RE.sub('', line[1:]))
-        for term, _ in candidates(body, is_md=False):
-            if term not in terms and (path, term) not in bad:
+        # The INDEX version, not the working tree: that is what is being
+        # committed, and the two differ whenever a file was edited after
+        # `git add`.
+        staged = _git(['git', 'show', ':' + path])
+        for term, off in candidates(staged):
+            if term in terms:
+                continue
+            if line_of(staged, off) in lines and (path, term) not in bad:
                 bad.append((path, term))
     if bad:
         print('Define these in %s - they are in lines you are adding:\n'
@@ -387,6 +423,7 @@ CASES = [
     ('The PSRR and the PSRR again.', True),    # reported once, not twice
     ('A DUT and a PSRR.', True),               # two unknowns, both reported
     ('Plain prose with no terms at all.', False),
+    ('See the README for a summary.', False),   # a file name, not a term
 ]
 
 
