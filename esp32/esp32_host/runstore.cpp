@@ -44,9 +44,22 @@ uint32_t runstoreTotalBytes(void) {
   return (uint32_t)LittleFS.totalBytes();
 }
 
-const char *runstoreCsvHeader(void) {
-  return "seq,curve,visit,idx,t_ms,vbe_cmd,vce_cmd,vbe,ib,vce,ic,"
-         "vbe_code,ib_code,vce_code,ic_code,skew_ms,clamp\n";
+// NAMED BY CARD, NOT BY POSITION.  `c0_v` is slot 0's measured volts
+// whatever role it played, so a column joins straight to the `bind` table in
+// meta.json. Naming them c1_, c2_ by order would make two runs with the same
+// header mean different things, which is the failure the old transistor names
+// already had in a louder form.
+int runstoreCsvHeader(const CtPlan *p, char *b, size_t cap) {
+  if (!p || !b || !cap) return 0;
+  int n = snprintf(b, cap, "seq,curve,visit,idx,t_ms");
+  for (uint8_t k = 0; k < p->n_bind && n > 0 && n < (int)cap; k++) {
+    const unsigned c = p->bind[k].card;
+    n += snprintf(b + n, cap - n,
+                  ",c%u_vcmd,c%u_v,c%u_i,c%u_vcode,c%u_icode",
+                  c, c, c, c, c);
+  }
+  if (n > 0 && n < (int)cap) n += snprintf(b + n, cap - n, ",skew_ms,clamp\n");
+  return n;
 }
 
 /* ----------------------------------------------------------------- ids --- */
@@ -89,7 +102,12 @@ uint32_t runstoreOpen(const CtPlan *p) {
   runPath(id, "points.csv", path, sizeof(path));
   File f = LittleFS.open(path, FILE_WRITE);
   if (!f) return 0;
-  f.print(runstoreCsvHeader());
+  {
+    char hdr[320];
+    const int hn = runstoreCsvHeader(p, hdr, sizeof(hdr));
+    if (hn <= 0 || hn >= (int)sizeof(hdr)) { f.close(); return 0; }
+    f.write((const uint8_t *)hdr, (size_t)hn);
+  }
   f.close();
 
   // meta.json with verdict null.  NULL WHILE RUNNING, not "clean" or "ok":
@@ -206,15 +224,22 @@ bool runstoreRow(uint32_t runId, const RunRow *r) {
   // current channel resolves 6.5 nA.  Rounding a column below what the
   // hardware resolves discards real measurement, and doing it in the stored
   // file discards it permanently.
-  char buf[160];
-  int n = snprintf(buf, sizeof(buf),
-    "%u,%u,%u,%u,%lu,%.6f,%.6f,%.6f,%.9f,%.6f,%.9f,"
-    "%ld,%ld,%ld,%ld,%lu,%u\n",
-    r->seq, r->curve, r->visit, r->idx, (unsigned long)r->t_ms,
-    (double)r->vbe_cmd, (double)r->vce_cmd,
-    (double)r->vbe, (double)r->ib, (double)r->vce, (double)r->ic,
-    (long)r->vbe_code, (long)r->ib_code, (long)r->vce_code, (long)r->ic_code,
-    (unsigned long)r->skew_ms, r->clamp);
+  char buf[448];          // eight channels at ~50 B each, plus the common head
+  int n = snprintf(buf, sizeof(buf), "%u,%u,%u,%u,%lu",
+                   r->seq, r->curve, r->visit, r->idx,
+                   (unsigned long)r->t_ms);
+
+  for (uint8_t k = 0; k < r->n_ch && k < CT_MAX_BIND &&
+                      n > 0 && n < (int)sizeof(buf); k++) {
+    n += snprintf(buf + n, sizeof(buf) - n, ",%.6f,%.6f,%.9f,%ld,%ld",
+                  (double)r->v_cmd[k], (double)r->v[k], (double)r->i[k],
+                  (long)r->vcode[k], (long)r->icode[k]);
+  }
+
+  if (n > 0 && n < (int)sizeof(buf)) {
+    n += snprintf(buf + n, sizeof(buf) - n, ",%lu,%u\n",
+                  (unsigned long)r->skew_ms, r->clamp);
+  }
 
   if (n <= 0 || n >= (int)sizeof(buf)) { f.close(); return false; }
   f.write((const uint8_t *)buf, (size_t)n);

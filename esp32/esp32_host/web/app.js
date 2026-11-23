@@ -261,15 +261,72 @@ function el(name, attrs, text) {
  * `yunit: 'A'`; whether that reads mA or nA is the renderer's call, made
  * from the data on screen.
  */
+/* A ROW IS NOW N CHANNELS, ADDRESSED BY ROLE.
+ *
+ * Rows arrive as `ch:[{card,vcmd,v,i}, ...]` in the plan's binding order, so
+ * nothing here counts columns or knows how many cards a run used. A class
+ * asks for "the collector" and gets whichever card was bound to it.
+ *
+ * THE FALLBACK IS FOR RECORDS WRITTEN BEFORE BINDINGS EXISTED and still on
+ * the board. Those have no `bind` table, and in every class that ever ran,
+ * channel 0 was slot_base and channel 1 was slot_coll - so the mapping is
+ * not a guess, it is what the old engine did by construction.
+ */
+/* THE BINDING TABLE A PRE-BINDING RECORD WOULD HAVE HAD.
+ *
+ * Records written before record 3 have no `bind`, but they DO have
+ * `slot_base`, `slot_coll` and `mclass` - which is exactly what the firmware
+ * derived bindings from. So this reconstructs it rather than guessing, and
+ * the readout can name a legacy run's channels by role and by the card they
+ * really were.
+ *
+ * It said `ch0(c0)` before this, on a run whose channel 0 was card 1.
+ * Plausible and wrong.
+ *
+ * THIS IS A MIRROR OF seqBindDerive() AS IT STOOD AT RECORD 2, AND IT MUST
+ * NOT FOLLOW FUTURE CHANGES TO IT. It describes files already written, which
+ * cannot change; tracking the firmware would make it describe them wrongly.
+ */
+const LEGACY_ROLES = {
+  0: ['base', 'collector'],   // curve family
+  1: ['base', 'collector'],   // thermal
+  2: ['return', 'drive'],     // noise floor
+  3: ['peer', 'peer'],        // cross-channel linearity
+  4: ['return', 'drive'],     // diode
+};
+
+function effBind() {
+  const pl = state.plan;
+  if (!pl) return [];
+  if (Array.isArray(pl.bind) && pl.bind.length) return pl.bind;
+  const roles = LEGACY_ROLES[pl.mclass | 0] || ['base', 'collector'];
+  return [
+    { card: pl.slot_base, role: roles[0] },
+    { card: pl.slot_coll, role: roles[1] },
+  ];
+}
+
+function roleIx(role) {
+  const b = effBind();
+  for (let k = 0; k < b.length; k++) if (b[k].role === role) return k;
+  return 0;
+}
+
+function chOf(p, role) {
+  return (p && Array.isArray(p.ch)) ? p.ch[roleIx(role)] : null;
+}
+function chV(p, role) { const c = chOf(p, role); return c ? c.v : NaN; }
+function chI(p, role) { const c = chOf(p, role); return c ? c.i : NaN; }
+
 const CLASSES = {
   0: {
     key: 'curve', name: 'Curve family',
-    x: (p) => p.vce,  xname: 'V_CE', xunit: 'V',
+    x: (p) => chV(p, 'collector'),  xname: 'V_CE', xunit: 'V',
     // What the plan ASKED the x axis to span, so the note can say when the
     // device did not allow it. Omitted by the classes whose axis is time,
     // where there is nothing to fall short of.
     xcmd: (pl) => [pl.vce_min, pl.vce_max],
-    y: (p) => p.ic,   yname: 'I_C',  yunit: 'A',
+    y: (p) => chI(p, 'collector'),  yname: 'I_C',  yunit: 'A',
     group: (p) => p.c,
     glabel: (c, plan) => (plan && plan.vbe && plan.vbe[c] != null)
       ? `V_BE ${plan.vbe[c].toFixed(3)} V` : `curve ${c}`,
@@ -281,7 +338,7 @@ const CLASSES = {
   1: {
     key: 'thermal', name: 'Thermal step and relaxation',
     x: (p) => p.t / 1e3,  xname: 'time', xunit: 's',
-    y: (p) => p.ic,       yname: 'I_C',  yunit: 'A',
+    y: (p) => chI(p, 'collector'),  yname: 'I_C',  yunit: 'A',
     ynote: '   - the thermometer',
     group: (p) => p.c,
     glabel: (c) => ['baseline', 'stimulus on', 'relaxation'][c] || `phase ${c}`,
@@ -296,7 +353,7 @@ const CLASSES = {
   2: {
     key: 'noise', name: 'Instrument noise floor',
     x: (p) => p.t / 1e3,  xname: 'time', xunit: 's',
-    y: (p) => p.vce,      yname: 'V',    yunit: 'V',
+    y: (p) => chV(p, 'drive'),  yname: 'V',    yunit: 'V',
     group: () => 0,
     glabel: () => 'time record',
     blurb: 'Zero axes: one setpoint, N samples. This measures the '
@@ -309,9 +366,13 @@ const CLASSES = {
 
   3: {
     key: 'selflin', name: 'Cross-channel linearity',
-    x: (p) => p.vce,            xname: 'commanded', xunit: 'V',
+    // Both cards are PEERs, so neither can be addressed by role - the
+    // difference IS the measurement and it needs both channels by position.
+    x: (p) => (p.ch && p.ch[1] ? p.ch[1].v : NaN),
+    xname: 'commanded', xunit: 'V',
     xcmd: (pl) => [pl.vce_min, pl.vce_max],
-    y: (p) => (p.vbe - p.vce),  yname: 'channel A - channel B', yunit: 'V',
+    y: (p) => (p.ch && p.ch[0] && p.ch[1] ? p.ch[0].v - p.ch[1].v : NaN),
+    yname: 'channel A - channel B', yunit: 'V',
     group: () => 0,
     glabel: () => 'disagreement',
     blurb: 'Both channels are driven to the same voltage and both measure the '
@@ -328,8 +389,8 @@ const CLASSES = {
     // compliance limit takes over and the output sits wherever the device
     // puts it, so plotting what was asked for would draw a vertical wall at
     // the commanded volts and hide the limiting entirely.
-    x: (p) => p.vce,  xname: 'V_F',  xunit: 'V',
-    y: (p) => p.ic,   yname: 'I_F',  yunit: 'A',
+    x: (p) => chV(p, 'drive'),  xname: 'V_F',  xunit: 'V',
+    y: (p) => chI(p, 'drive'),  yname: 'I_F',  yunit: 'A',
     xcmd: (pl) => [pl.vce_min, pl.vce_max],
     group: () => 0,
     glabel: () => 'forward',
@@ -946,16 +1007,35 @@ function showReadout(p) {
   // happens not to plot - the row is the record, the chart is one reading of
   // it.
   const CL = classOf();
-  const beta = (p.ib !== 0) ? (p.ic / p.ib) : NaN;
+
+  // EVERY CHANNEL THE ROW HAS, NAMED BY ITS ROLE AND ITS CARD. It used to
+  // print four fixed quantities called Vbe/Ib/Vce/Ic whatever the run was,
+  // so a diode's return channel appeared as "Vbe" and an eight-card run
+  // could not have been shown at all.
+  const bind = effBind();
+  const chans = (p.ch || []).map((c, k) => {
+    const role = bind[k] ? bind[k].role : `ch${k}`;
+    const card = (c.card >= 0) ? c.card : (bind[k] ? bind[k].card : k);
+    return `${role}(c${card}) ${fmtSI(c.v, 'V', 4)} ${fmtSI(c.i, 'A', 3)}`;
+  }).join('   ');
+
+  // beta only where there IS a base and a collector; on anything else the
+  // ratio of two channels is a number with no name.
+  const bI = chI(p, 'base');
+  const cI = chI(p, 'collector');
+  const hasPair = bind.some((x) => x.role === 'base') &&
+                  bind.some((x) => x.role === 'collector');
+  const beta = (hasPair && bI) ? (cI / bI) : NaN;
+
+  const pw = chV(p, 'collector') * cI;
+
   r.textContent =
     `seq ${p.seq}  ${CL.glabel(p.c, state.plan)}` +
     `   ${CL.xname} ${fmtSI(CL.x(p), CL.xunit, 4)}` +
     `   ${CL.yname} ${fmtSI(CL.y(p), CL.yunit, 4)}` +
-    `  |  Vbe ${fmtSI(p.vbe, 'V', 4)}   Ib ${fmtSI(p.ib, 'A', 3)}` +
-    `   Vce ${fmtSI(p.vce, 'V', 4)}   Ic ${fmtSI(p.ic, 'A', 3)}` +
-    `   P ${fmtSI(p.vce * p.ic, 'W', 3)}` +
-    (isFinite(beta) && state.plan && !state.plan.mclass
-       ? `   Ic/Ib ${beta.toFixed(1)}` : '') +
+    `  |  ${chans}` +
+    (isFinite(pw) ? `   P ${fmtSI(pw, 'W', 3)}` : '') +
+    (isFinite(beta) ? `   Ic/Ib ${beta.toFixed(1)}` : '') +
     `   skew ${p.skew} ms   t ${(p.t / 1000).toFixed(1)} s` +
     (p.clamp ? '   CLAMPED' : '');
 }

@@ -37,15 +37,30 @@ measurement frozen against whatever constants were loaded that day.
 
 #define RUNSTORE_KEEP_RUNS         12
 
+// ONE ROW, N CHANNELS, IN BINDING ORDER.
+//
+// It carried exactly four measured quantities under transistor names -
+// `vbe, ib, vce, ic` - which was two things at once: a ceiling at two cards,
+// and a lie for every device that is not a transistor. A diode run filled
+// `vbe` and `ib` with its RETURN channel, which is worse than leaving them
+// empty because a reader cannot see it.
+//
+// Channel k here is bind[k] of the plan that produced the run, and the CSV
+// header names each by its CARD rather than its position, so a column joins
+// to the binding table in meta.json without anyone having to remember the
+// order.
 typedef struct {
   uint16_t seq;
   uint8_t  curve;
   uint16_t visit;
   uint16_t idx;
   uint32_t t_ms;
-  float    vbe_cmd, vce_cmd;
-  float    vbe, ib, vce, ic;
-  int32_t  vbe_code, ib_code, vce_code, ic_code;
+  uint8_t  n_ch;
+  float    v_cmd[CT_MAX_BIND];
+  float    v[CT_MAX_BIND];
+  float    i[CT_MAX_BIND];
+  int32_t  vcode[CT_MAX_BIND];
+  int32_t  icode[CT_MAX_BIND];
   uint32_t skew_ms;
   uint8_t  clamp;
 } RunRow;
@@ -69,7 +84,10 @@ bool     runstoreClose(uint32_t runId, CtVerdict verdict, const char *why);
 
 // The CSV header, so the file is self-describing and so the writer and the
 // reader cannot drift into disagreeing about column order.
-const char *runstoreCsvHeader(void);
+// The CSV header for a given plan.  NOT A CONSTANT ANY MORE: the columns
+// depend on how many cards the plan bound and which ones, which is the whole
+// point of stage 3.  Writes into the caller's buffer and returns its length.
+int runstoreCsvHeader(const CtPlan *p, char *b, size_t cap);
 
 uint16_t runstoreRunCount(void);
 bool     runstoreRunIdAt(uint16_t i, uint32_t *idOut);

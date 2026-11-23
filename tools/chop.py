@@ -19,17 +19,22 @@ device in hard saturation, which is a genuine corner rather than chop, and it
 would dominate a second difference.
 """
 
-import csv
+import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from rowreader import bjt_rows        # noqa: E402
 
 
 def chop(path):
+    # Through rowreader, so this reads a record-3 file as happily as the
+    # fixed-column ones it was written against. It used to take `vce` and
+    # `ic` straight out of a DictReader, and those columns stopped existing.
     curves = {}
-    with open(path, newline="") as fh:
-        for row in csv.DictReader(fh):
-            c = int(row["curve"])
-            curves.setdefault(c, []).append(
-                (float(row["vce"]), float(row["ic"]), float(row["vbe_cmd"])))
+    for row in bjt_rows(path):
+        c = row["curve"]
+        curves.setdefault(c, []).append(
+            (row["vce"], row["ic"], row["vbe_cmd"]))
     out = []
     for c in sorted(curves):
         pts = sorted(curves[c], key=lambda p: p[0])[1:]   # drop saturation

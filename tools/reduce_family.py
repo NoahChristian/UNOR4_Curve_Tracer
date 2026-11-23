@@ -20,24 +20,20 @@ so I_B there is legitimately several times its active-region value and would
 dominate a span that is trying to describe the active region.
 """
 
-import csv
+import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from rowreader import bjt_rows        # noqa: E402
 
 PATH = sys.argv[1]
 VCE_AT = float(sys.argv[2]) if len(sys.argv) > 2 else 4.0
 
+# Through rowreader, which reads both row formats; see tools/rowreader.py on
+# why the shape changed and why a column count cannot tell them apart.
 curves = {}
-with open(PATH, newline="") as fh:
-    for row in csv.DictReader(fh):
-        c = int(row["curve"])
-        curves.setdefault(c, []).append({
-            "vbe_cmd": float(row["vbe_cmd"]),
-            "vce": float(row["vce"]),
-            "vbe": float(row["vbe"]),
-            "ib": float(row["ib"]),
-            "ic": float(row["ic"]),
-            "clamp": int(row["clamp"]),
-        })
+for row in bjt_rows(PATH):
+    curves.setdefault(row["curve"], []).append(row)
 
 print("%-5s %-8s %-9s %-9s %-8s %-22s %s"
       % ("curve", "vbe_cmd", "vce", "ic_mA", "beta", "ib_uA span (active)",

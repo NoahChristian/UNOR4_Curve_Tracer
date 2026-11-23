@@ -285,6 +285,24 @@ read the rest before it starts:
 {"schema":{"record":1,"dut":"diode","dut_ver":1}, "run_id":70, ...}
 ```
 
+From **record 3**, `points.csv` names one column group per bound card instead
+of four fixed transistor-named ones, and `meta.json` carries the `bind` table
+that says what each card was:
+
+```
+seq,curve,visit,idx,t_ms,c1_vcmd,c1_v,c1_i,c1_vcode,c1_icode,
+                         c0_vcmd,c0_v,c0_i,c0_vcode,c0_icode,skew_ms,clamp
+
+"bind":[{"card":1,"role":"return","ilim_a":0.02},
+        {"card":0,"role":"drive","ilim_a":0.001}]
+```
+
+Columns are named by **card**, not position, so they join straight to `bind`.
+Use [`tools/rowreader.py`](tools/rowreader.py) to read either shape — a
+column *count* cannot tell them apart, since both are 17 wide for two cards
+and the orders differ. `/api/run?fmt=json` reshapes both into one
+`ch:[{card,vcmd,v,i}]` form, so the chart never branches on a version.
+
 `record` is the meta/CSV format; `dut` and `dut_ver` are the device package,
 and the two move independently. **A record with no `schema` key is version
 0** — the fixed-width transistor-shaped CSV written before 2026-11-22 — so

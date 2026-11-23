@@ -246,12 +246,43 @@ static void ctStreamRun(uint32_t id, bool asJson, uint16_t fromSeq) {
   bool first = true;
   bool header = true;
 
+  // Filled from the header line; see the comment where it is read.
+  bool legacy = false;
+  int  hdrCards[CT_MAX_BIND];
+  uint8_t hdrN = 0;
+  for (uint8_t k = 0; k < CT_MAX_BIND; k++) hdrCards[k] = -1;
+
   while (f.available()) {
     const int got = f.readBytesUntil('\n', line, sizeof(line) - 1);
     if (got <= 0) break;
     line[got] = '\0';
 
-    if (header) { header = false; if (!asJson) { /* keep it */ } else continue; }
+    // THE HEADER IS READ, NOT SKIPPED, because it is what says which shape
+    // this file is.  A record-3 file names one column group per card; a file
+    // written before it has fixed transistor columns in a DIFFERENT order -
+    // two commanded volts together, then four measurements, then four codes.
+    //
+    // Both happen to have 17 columns for two cards, so a parser that counted
+    // columns and did not look at names would read a legacy row as
+    // (vbe_cmd, vce_cmd, vbe, ib, vce) for channel 0 and plot it. Garbage
+    // that charts. The names are the only thing that tells them apart.
+    if (header) {
+      header = false;
+      if (!asJson) { /* keep it: the CSV is served verbatim */ }
+      else {
+        legacy = (strstr(line, "vbe_cmd") != NULL);
+        if (!legacy) {
+          const char *q = line;
+          while (hdrN < CT_MAX_BIND && (q = strstr(q, "_vcmd")) != NULL) {
+            const char *s = q;
+            while (s > line && s[-1] != ',') s--;
+            if (*s == 'c') hdrCards[hdrN++] = (int)strtol(s + 1, NULL, 10);
+            q += 5;
+          }
+        }
+        continue;
+      }
+    }
 
     if (!asJson) {
       if (outN + got + 1 >= sizeof(out)) {
@@ -264,31 +295,73 @@ static void ctStreamRun(uint32_t id, bool asJson, uint16_t fromSeq) {
       continue;
     }
 
-    // JSON: emit only the columns the chart needs, and only rows at or after
-    // fromSeq.  The CSV stays the complete record; this is a view of it.
-    unsigned seq = 0, curve = 0, visit = 0, idx = 0, clamp = 0;
-    unsigned long t_ms = 0, skew = 0;
-    double vbe_cmd = 0, vce_cmd = 0, vbe = 0, ib = 0, vce = 0, ic = 0;
-    long vbc = 0, ibc = 0, vcc = 0, icc = 0;
+    // JSON: a view of the CSV, reshaped into one channel array per row so the
+    // chart does not have to know how many cards a run used.
+    //
+    // COLUMN-COUNTED RATHER THAN sscanf'd AGAINST A FIXED FORMAT. The old
+    // parser demanded exactly 17 fields in one spelling, which is precisely
+    // what stops a record format from ever changing. This splits on commas
+    // and uses the count, so it reads BOTH shapes: the five-per-card layout
+    // written from record 3, and the fixed transistor columns written before
+    // it - which are still on this board and still have to render.
+    double f[8 + 5 * CT_MAX_BIND];
+    uint8_t nf = 0;
+    {
+      const char *q = line;
+      while (nf < (uint8_t)(sizeof(f) / sizeof(f[0]))) {
+        char *end = NULL;
+        f[nf++] = strtod(q, &end);
+        if (!end || end == q) { nf--; break; }
+        q = strchr(end, ',');
+        if (!q) break;
+        q++;
+      }
+    }
 
-    const int fields = sscanf(line,
-      "%u,%u,%u,%u,%lu,%lf,%lf,%lf,%lf,%lf,%lf,%ld,%ld,%ld,%ld,%lu,%u",
-      &seq, &curve, &visit, &idx, &t_ms, &vbe_cmd, &vce_cmd,
-      &vbe, &ib, &vce, &ic, &vbc, &ibc, &vcc, &icc, &skew, &clamp);
+    // Channel groups, gathered into one shape whichever layout this file is.
+    // The chart then needs no idea which, which is the whole reason the
+    // server reshapes rather than letting the browser branch on a version.
+    uint8_t nch = 0;
+    double  cv[CT_MAX_BIND], cvm[CT_MAX_BIND], ci[CT_MAX_BIND];
+    int     ccard[CT_MAX_BIND];
 
-    // A row that did not yield every column is SKIPPED, not partially used.
-    // The common cause is the last row of a run still being written, and half
-    // a row carries a current without the voltage it belongs with.
-    if (fields != 17) continue;
+    if (legacy) {
+      if (nf != 17) continue;
+      nch = 2;
+      cvm[0] = f[5];  cv[0] = f[7];  ci[0] = f[8];   ccard[0] = -1;
+      cvm[1] = f[6];  cv[1] = f[9];  ci[1] = f[10];  ccard[1] = -1;
+    } else {
+      // 5 common columns + 5 per card + 2 tail.
+      if (nf < 12 || ((nf - 7) % 5) != 0) continue;
+      nch = (uint8_t)((nf - 7) / 5);
+      if (nch > CT_MAX_BIND) continue;
+      for (uint8_t k = 0; k < nch; k++) {
+        const double *g = &f[5 + 5 * k];
+        cvm[k] = g[0]; cv[k] = g[1]; ci[k] = g[2];
+        ccard[k] = (k < hdrN) ? hdrCards[k] : -1;
+      }
+    }
+
+    const unsigned seq   = (unsigned)f[0];
+    const unsigned curve = (unsigned)f[1];
+    const unsigned long t_ms = (unsigned long)f[4];
+    const unsigned long skew = (unsigned long)f[nf - 2];
+    const unsigned clamp = (unsigned)f[nf - 1];
     if (seq < fromSeq) continue;
 
-    char row[224];
-    const int n = snprintf(row, sizeof(row),
-      "%s{\"seq\":%u,\"c\":%u,\"t\":%lu,\"vbe_cmd\":%.4f,\"vce_cmd\":%.4f,"
-      "\"vbe\":%.6f,\"ib\":%.9f,\"vce\":%.6f,\"ic\":%.9f,"
-      "\"skew\":%lu,\"clamp\":%u}",
-      first ? "" : ",", seq, curve, t_ms, vbe_cmd, vce_cmd,
-      vbe, ib, vce, ic, skew, clamp);
+    char row[128 + 72 * CT_MAX_BIND];
+    int n = snprintf(row, sizeof(row),
+                     "%s{\"seq\":%u,\"c\":%u,\"t\":%lu,\"skew\":%lu,"
+                     "\"clamp\":%u,\"ch\":[",
+                     first ? "" : ",", seq, curve, t_ms, skew, clamp);
+
+    for (uint8_t k = 0; k < nch && n > 0 && n < (int)sizeof(row); k++) {
+      n += snprintf(row + n, sizeof(row) - n,
+                    "%s{\"card\":%d,\"vcmd\":%.4f,\"v\":%.6f,\"i\":%.9f}",
+                    k ? "," : "", ccard[k], cvm[k], cv[k], ci[k]);
+    }
+    if (n > 0 && n < (int)sizeof(row)) n += snprintf(row + n, sizeof(row) - n,
+                                                     "]}");
     if (n <= 0 || n >= (int)sizeof(row)) continue;
     first = false;
 

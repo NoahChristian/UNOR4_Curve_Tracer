@@ -405,7 +405,12 @@ bool        seqDefaultsStored(void);     // true if they came from flash
 // that ignores unknown keys still works - but the doc names "the binding
 // table arriving" as a bump, and a version that only moves on breaking
 // changes tells a reader nothing about what it can expect to find.
-#define CT_RECORD_VERSION   2
+//
+// 2 -> 3 when points.csv stopped having fixed transistor-named columns and
+// started naming one group per bound card.  THIS ONE IS BREAKING: a reader
+// written against `vbe,ib,vce,ic` finds none of them. That is the point of
+// having the number.
+#define CT_RECORD_VERSION   3
 
 // Fill bind[] from the plan's class and its two named slots.  Call after
 // parsing and before gating; the engine reads bind[] and nothing else.
@@ -423,6 +428,10 @@ const CtBind *seqBindOf(const CtPlan *p, uint8_t role);
 
 // Every bound card as a slotmask, for the group read.
 uint8_t     seqBindMask(const CtPlan *p);
+
+// Which binding carries the result - the card whose current IS the
+// measurement.  By role, never by index.
+uint8_t     seqResultBind(const CtPlan *p);
 
 const char *seqRoleName(uint8_t role);
 

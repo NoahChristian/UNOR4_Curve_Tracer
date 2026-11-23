@@ -1004,6 +1004,22 @@ static void seqAllEnable(bool on) {
   }
 }
 
+// WHICH BOUND CARD CARRIES THE RESULT.  A COLLECTOR if the plan has one,
+// otherwise the DRIVE; failing both, the last card bound, because a plan
+// whose cards are all peers has no single answer and the last is as
+// defensible as any. Never a fixed index: that is the assumption this whole
+// refactor exists to remove.
+uint8_t seqResultBind(const CtPlan *p) {
+  if (!p || !p->n_bind) return 0;
+  for (uint8_t i = 0; i < p->n_bind; i++) {
+    if (p->bind[i].role == CT_ROLE_COLLECTOR) return i;
+  }
+  for (uint8_t i = 0; i < p->n_bind; i++) {
+    if (p->bind[i].role == CT_ROLE_DRIVE) return i;
+  }
+  return (uint8_t)(p->n_bind - 1);
+}
+
 // Drive one bound card to a voltage AT ITS OWN LIMIT.  The limit is never
 // passed in, which is the point: it belongs to the card, so no caller can
 // hand one card another's compliance by writing the wrong field name.  That
@@ -1262,14 +1278,18 @@ void seqPump(void) {
       break;
 
     case SQ_RECORD: {
-      // THE ROW'S TWO COLUMN GROUPS ARE THE FIRST TWO BOUND CARDS, in the
-      // order seqBindDerive() adds them - which is deliberately still
-      // slot_base then slot_coll, so the CSV is byte-identical to what this
-      // wrote before bindings existed. Generalizing the row to N cards is
-      // stage 3; doing it here would have changed the file format inside a
-      // change that was supposed to have no observable effect.
+      // THE RESULT CHANNEL, BY ROLE.  `c` is the card whose current IS the
+      // measurement - the collector of a transistor, the driven end of a
+      // diode - and everything below that judges the point uses it: the
+      // clamp flag, the dissipated power, the compliance panic, the thermal
+      // servo. It used to be "the second slot", which was true only because
+      // every class happened to order them that way.
+      //
+      // `b` is the other half of the pair those same judgments compare
+      // against, and remains the first bound card.
+      const uint8_t rix = seqResultBind(&gPlan);
       const LinkReading *b = linkReading(gPlan.bind[0].card);
-      const LinkReading *c = linkReading(gPlan.bind[1].card);
+      const LinkReading *c = linkReading(gPlan.bind[rix].card);
       if (!b || !c || !b->valid || !c->valid) {
         snprintf(gRunWhy, sizeof(gRunWhy),
                  "group terminated without both readings at point %u", gDone);
@@ -1325,16 +1345,23 @@ void seqPump(void) {
       row.visit     = gVisit;
       row.idx       = (uint16_t)idx;
       row.t_ms      = now - gStartMs;
-      row.vbe_cmd   = gVbeNow;
-      row.vce_cmd   = gVceNow;
-      row.vbe       = b->volts;
-      row.ib        = b->amps;
-      row.vce       = c->volts;
-      row.ic        = c->amps;
-      row.vbe_code  = b->vcode;
-      row.ib_code   = b->icode;
-      row.vce_code  = c->vcode;
-      row.ic_code   = c->icode;
+
+      // EVERY BOUND CARD, in binding order, matching the header written at
+      // run creation.  A card with no valid reading records zeros rather than
+      // being skipped: a row with fewer columns than its header is a row no
+      // parser can line up, and the `valid` flag it would be hiding is
+      // already visible as a reading that did not move.
+      row.n_ch = (gPlan.n_bind < CT_MAX_BIND) ? gPlan.n_bind : CT_MAX_BIND;
+      for (uint8_t k = 0; k < row.n_ch; k++) {
+        const LinkReading *rd = linkReading(gPlan.bind[k].card);
+        // The commanded voltage for this card, which only the engine knows:
+        // the result channel got gVceNow and everything else got gVbeNow.
+        row.v_cmd[k] = (k == rix) ? gVceNow : gVbeNow;
+        row.v[k]     = (rd && rd->valid) ? rd->volts : 0.0f;
+        row.i[k]     = (rd && rd->valid) ? rd->amps  : 0.0f;
+        row.vcode[k] = (rd && rd->valid) ? rd->vcode : 0;
+        row.icode[k] = (rd && rd->valid) ? rd->icode : 0;
+      }
       row.skew_ms   = (c->t1_ms >= b->t1_ms) ? (c->t1_ms - b->t1_ms)
                                              : (b->t1_ms - c->t1_ms);
       // A forced voltage the channel did not reach means the current limit is

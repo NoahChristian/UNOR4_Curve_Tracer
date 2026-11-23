@@ -203,14 +203,44 @@ behavior change, and every run from today is self-describing whether or not
 anything below is ever built. It gets cheaper the sooner it is done and more
 expensive with every run that accumulates without it.
 
-**Stage 2 - roles replace the two named slots.** `bound[8]`, role to card.
-This is what actually unblocks eight cards, and it is confined to the 4 files
-that mention `slot_base`/`slot_coll`.
+**Stage 2 - roles replace the two named slots. DONE.** `CtBind bind[8]`, each
+entry a card, a role and **its own compliance limit**. Derived from the class
+and the two named slots, which stay as the API's spelling so no script or
+stored plan is stranded; the engine reads the bindings and nothing else. The
+pairs that used to be written out twice - set both, enable both, read both -
+are loops, and the gates enumerate the list rather than checking two fields,
+so a plan binding one card or eight is checked the same way. Record 2.
 
-**Stage 3 - per-class payloads.** Class-specific fields move out of the flat
-struct into a versioned per-class blob, so a diode run stops recording
-`base_s`. The CSV header becomes binding-derived at the same time, because
-both are the same change seen from two ends.
+**Stage 3 - the row format. DONE, in its visible half.** `points.csv` names
+one column group per bound card (`c0_vcmd,c0_v,c0_i,c0_vcode,c0_icode`),
+**by card rather than by position**, so a column joins to the `bind` table.
+Record 3, and this one is breaking: a reader written against `vbe,ib,vce,ic`
+finds none of them.
+
+Three things fell out of it:
+
+- **The server reshapes both formats into one.** `/api/run?fmt=json` emits
+  `ch:[{card,vcmd,v,i}, ...]` whether the file is record 3 or older, so the
+  browser never branches on a version. The legacy branch is selected by
+  reading the HEADER, never by counting columns - both are 17 wide for two
+  cards, and the old layout puts its two commanded voltages together where
+  the new one interleaves them, so a counting parser produces numbers that
+  plot.
+- **`tools/rowreader.py`** is the one reader for both shapes; `chop.py` and
+  `reduce_family.py` go through it. Verified by running both against a
+  legacy file and a record-3 file: beta agreed at 131/133 across them.
+- **The browser reconstructs a binding table for pre-binding records** from
+  `slot_base`/`slot_coll`/`mclass`, mirroring `seqBindDerive()` *as it stood
+  at record 2*. It is deliberately frozen: it describes files already
+  written, which cannot change.
+
+**Stage 3's other half - per-class payloads - is NOT done, and is deferred
+rather than forgotten.** Moving class fields out of the flat `CtPlan` into a
+versioned per-class blob would change the saved-defaults NVS layout, every
+`k=v` the HTTP API accepts, and both script drivers - a flag day that buys
+internal tidiness and no record quality, because the record is already clean.
+The inert fields a diode run still stores in `meta.json` (`base_s`,
+`n_samples`) are a cosmetic cost in a file nothing parses by position.
 
 **Stage 4 - the step list**, with the static-extent rule intact and the gate
 split above.
