@@ -265,6 +265,10 @@ const CLASSES = {
   0: {
     key: 'curve', name: 'Curve family',
     x: (p) => p.vce,  xname: 'V_CE', xunit: 'V',
+    // What the plan ASKED the x axis to span, so the note can say when the
+    // device did not allow it. Omitted by the classes whose axis is time,
+    // where there is nothing to fall short of.
+    xcmd: (pl) => [pl.vce_min, pl.vce_max],
     y: (p) => p.ic,   yname: 'I_C',  yunit: 'A',
     group: (p) => p.c,
     glabel: (c, plan) => (plan && plan.vbe && plan.vbe[c] != null)
@@ -306,6 +310,7 @@ const CLASSES = {
   3: {
     key: 'selflin', name: 'Cross-channel linearity',
     x: (p) => p.vce,            xname: 'commanded', xunit: 'V',
+    xcmd: (pl) => [pl.vce_min, pl.vce_max],
     y: (p) => (p.vbe - p.vce),  yname: 'channel A - channel B', yunit: 'V',
     group: () => 0,
     glabel: () => 'disagreement',
@@ -325,6 +330,7 @@ const CLASSES = {
     // the commanded volts and hide the limiting entirely.
     x: (p) => p.vce,  xname: 'V_F',  xunit: 'V',
     y: (p) => p.ic,   yname: 'I_F',  yunit: 'A',
+    xcmd: (pl) => [pl.vce_min, pl.vce_max],
     group: () => 0,
     glabel: () => 'forward',
     blurb: 'Current against voltage for a two-terminal device. The cathode '
@@ -898,6 +904,33 @@ function draw() {
     msg += ` - ${clampedCount} compliance-limited, drawn dashed and dimmed;` +
            ' those are the current limiter holding, not the device';
   }
+
+  // COMMANDED AGAINST REACHED, WHENEVER THEY DIFFER.
+  //
+  // X is the MEASURED voltage for every class that has one, which is right -
+  // plotting the commanded value would draw a vertical wall at the setpoint
+  // and hide the limiting completely. But it has a failure of its own: when
+  // the limiter holds, the clamped points all stack at one x and the axis
+  // simply stops there, which reads as "the sweep started at -0.6 V" rather
+  // than "you asked for -2 V and the device would not go".
+  //
+  // Both framings are honest about the points and silent about the gap. Only
+  // naming both ranges says what actually happened. Found from a diode scan
+  // commanded -2..2 V whose axis ran -0.65..2 and looked like a drawing bug.
+  const cmd = (CL.xcmd && state.plan) ? CL.xcmd(state.plan) : null;
+  if (cmd && shown.length && isFinite(cmd[0]) && isFinite(cmd[1])) {
+    const lo = Math.min(...shown.map((p) => CL.x(p)));
+    const hi = Math.max(...shown.map((p) => CL.x(p)));
+
+    // Generous enough that converter noise and the 0.685 mV source step never
+    // trip it; small enough that a real clamp always does.
+    const slack = Math.max(0.02, 0.01 * Math.abs(cmd[1] - cmd[0]));
+    if (lo - cmd[0] > slack || cmd[1] - hi > slack) {
+      msg += ` - commanded ${cmd[0].toFixed(3)} to ${cmd[1].toFixed(3)} ` +
+             `${CL.xunit}, reached ${lo.toFixed(3)} to ${hi.toFixed(3)}` +
+             `; the axis is what the device allowed, not what was asked`;
+    }
+  }
   if (!showClamped && pts.length !== shown.length) {
     msg += ` - ${pts.length - shown.length} clamped point(s) hidden`;
   }
@@ -994,6 +1027,15 @@ function showClass() {
   const CL = classOf();
   el.textContent = CL.name + ' - ' + CL.blurb;
   el.className = 'note ok';
+
+  // THE HEADING NAMES THE AXES TOO, OR IT NAMES THE WRONG TERMINALS.  It was
+  // static markup reading "I_C against V_CE", which is right for one of five
+  // classes: a diode chart was titled with a transistor's terminals while its
+  // own axis labels said V_F and I_F. Caught by looking at the rendered page
+  // rather than at the API, which had been serving the correct axis names all
+  // along - the heading is the one piece of this view no response carries.
+  const h = $('chart-title');
+  if (h) h.textContent = `${CL.yname} against ${CL.xname}`;
 }
 
 /* Bytes as something a person reads at a glance.  kB and MB as powers of two,

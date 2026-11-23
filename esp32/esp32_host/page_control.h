@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "8b2773c1"
-#define PAGE_CONTROL_BYTES 19590
+#define PAGE_CONTROL_BUILD "5edc9a0e"
+#define PAGE_CONTROL_BYTES 19822
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -79,7 +79,10 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 <section class="panel" id="chartpanel">
   <div class="panelhead">
-    <h2>I<sub>C</sub> against V<sub>CE</sub></h2>
+    <!-- Filled by showClass() from the loaded run's own class, so it names
+         that class's terminals rather than the curve family's. The markup
+         value is only what shows before a run is selected. -->
+    <h2 id="chart-title">I<sub>C</sub> against V<sub>CE</sub></h2>
     <div class="chartctl">
       <label><input type="checkbox" id="opt-points"> points</label>
       <label><input type="checkbox" id="opt-clamped" checked> show clamped</label>
@@ -454,7 +457,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.cdab74.js"></script>
+<script src="/a/app.763800.js"></script>
 </body>
 </html>
 )HTMLTPL";

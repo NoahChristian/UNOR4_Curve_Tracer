@@ -58,7 +58,10 @@
 
 <section class="panel" id="chartpanel">
   <div class="panelhead">
-    <h2>I<sub>C</sub> against V<sub>CE</sub></h2>
+    <!-- Filled by showClass() from the loaded run's own class, so it names
+         that class's terminals rather than the curve family's. The markup
+         value is only what shows before a run is selected. -->
+    <h2 id="chart-title">I<sub>C</sub> against V<sub>CE</sub></h2>
     <div class="chartctl">
       <label><input type="checkbox" id="opt-points"> points</label>
       <label><input type="checkbox" id="opt-clamped" checked> show clamped</label>
