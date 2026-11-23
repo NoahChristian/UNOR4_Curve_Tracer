@@ -306,13 +306,25 @@ policy and no anchors, so storing it beside real runs would put a file in
 from ARM to DONE; starting one stands the monitor down and drops its setpoint,
 and a setpoint posted while a sweep runs returns `409` naming the owning run.
 
-Two modes, and only one is what it looks like. **Force V** is literal. **Force
-I is not a current source** — the LT1970A cannot be told a current. The
-voltage parks at a rail and the compliance limit becomes the operating point,
-so the current is the set value *only while the part is actually limiting*. If
-the DUT never draws enough, the output sits at the rail and the current is
-whatever it passes there. The state line says `NOT in compliance` rather than
-showing the number that was typed in.
+**Two modes, one circuit, and the only difference is which loop is in
+control.** A current source is a voltage source whose feedback servos the
+output until the sensed current matches a setpoint, which is exactly what the
+LT1970A's limit does — so force-I is real current forcing, not an
+approximation of it. Force V parks the voltage loop in control with the limit
+unreached; force I parks the voltage at a rail past where the DUT will sit so
+the current loop takes control and regulates at the limit.
+
+What needs reporting is **which loop won**, and `limited_by` says so for both
+modes without inverting: `force V, limited_by current` means the voltage is
+not what was asked for (the compliance case, and the bad one), while `force I,
+limited_by current` means the current is (the good one). `force I, limited_by
+voltage` means the DUT never drew enough, the output is still at the rail, and
+the set current was never delivered.
+
+The one place this hardware really is weaker at forcing current than voltage
+is **resolution, not the loop**: the limit DAC is ~0.627 µA/code and is not
+trusted below 1 mA (hence `GATE_ILIM_MIN_A`), while current is *measured* at
+6.5 nA/code. Force coarse, measure fine — and believe the measurement.
 
 ## Diode class — `mclass=4`
 

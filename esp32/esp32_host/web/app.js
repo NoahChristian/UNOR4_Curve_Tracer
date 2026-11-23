@@ -463,14 +463,23 @@ async function monPoll() {
 
     $('btn-mon').textContent = st.on ? 'Stop' : 'Start';
 
-    // THE HONEST PART OF force_i. A set current only means anything while the
-    // part is actually limiting; if the output is still sitting at the rail
-    // it was commanded to, the limit was never reached and the number in the
-    // box is fiction. Said here rather than left for the reader to infer.
+    // WHICH LOOP IS IN CONTROL, which is the whole statement for both modes.
+    // Force V and force I are the same circuit with the roles swapped: one
+    // loop regulates, the other sits at its limit. The same reading is the
+    // good case in one mode and the failure in the other, so the judgment is
+    // made here rather than baked into the field name.
     let s = st.on ? `${st.mode} on slot ${st.slot}, return ${st.ret}` : 'off';
-    if (st.on && st.mode === 'force_i') {
-      s += st.in_compliance ? ', in compliance'
-                            : ' - NOT in compliance, the set current is not';
+    if (st.on) {
+      const iReg = st.limited_by === 'current';
+      if (st.mode === 'force_i') {
+        s += iReg
+          ? ', regulating current'
+          : ' - sitting at the rail, the set current was never reached';
+      } else {
+        s += iReg
+          ? ' - at the current limit, so V is NOT what was asked for'
+          : ', regulating voltage';
+      }
     }
     if (st.period_ms) {
       s += `, ${(st.period_ms / 1000).toFixed(2)} s/sample`;
@@ -529,8 +538,9 @@ function monModeShow() {
   const i = $('m-mode').value === 'i';
   $('m-vlabel').textContent = i ? 'V rail (V)' : 'V set (V)';
   $('m-vhint').textContent = i
-    ? 'parked here; the limit below becomes the operating point. Set it well '
-    + 'past where the DUT will sit, and watch for "NOT in compliance"'
+    ? 'parked here so the current loop takes control and regulates at the '
+    + 'limit below. Set it past where the DUT will sit; if the output stays '
+    + 'here, the limit was never reached'
     : 'what the drive channel holds';
 }
 

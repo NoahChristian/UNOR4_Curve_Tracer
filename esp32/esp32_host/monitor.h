@@ -22,25 +22,44 @@ than this would, so a second reader would only add I2C traffic and skew its
 timing.  Yielding is checked on every pass rather than latched at start,
 because a sweep can begin while this is live.
 
-TWO MODES, AND ONLY ONE OF THEM IS WHAT IT LOOKS LIKE.
+TWO MODES, ONE CIRCUIT, AND THE ONLY DIFFERENCE IS WHICH LOOP IS IN CONTROL.
 
-  * FORCE V is literal.  The channel is a voltage source; it is told a
-    voltage and a compliance limit, and it holds that voltage until the
-    current would exceed the limit.
-  * FORCE I IS NOT A CURRENT SOURCE.  The LT1970A cannot be told a current.
-    What happens instead is that the voltage is parked at a rail far past
-    where the DUT will sit, and the COMPLIANCE LIMIT becomes the operating
-    point.  The current is then the set value only while the part is actually
-    limiting.
+A current source is a voltage source whose feedback servos the output until
+the sensed current matches a setpoint, and that is precisely what the
+LT1970A's limit does.  So force-I here is not an approximation of current
+forcing - while the current loop has control the part IS regulating current.
+Force V and force I are the same hardware with the roles swapped:
 
-That second mode's honest failure is the important one.  If the DUT never
-draws enough to reach the limit, the output simply sits at the rail and the
-current is whatever the DUT passes at the rail voltage - which may be nothing
-like the number in the box.  THE ONE TEST THAT DETECTS IT is whether the
-measured voltage is still near the commanded rail: if it is, the limit was
-never reached and the "set current" is fiction.  So every sample carries
-whether it was in compliance, and the reported mode says `force_i (NOT in
-compliance)` rather than quietly showing the number that was typed in.
+  * FORCE V - the voltage loop regulates, the current limit sits unreached.
+  * FORCE I - park the voltage at a rail past where the DUT will sit, so the
+    current loop takes control and regulates at the limit.
+
+WHAT ACTUALLY NEEDS REPORTING IS WHICH LOOP WON, and `limited_by` says so for
+both modes with no inversion:
+
+  * force V, limited_by current - the current limit took over, so the voltage
+    is NOT what was asked for.  This is "in compliance" in the instrument
+    sense, and it is the bad case.
+  * force I, limited_by current - the current loop is regulating, so the
+    current IS what was asked for.  This is the good case.
+  * force I, limited_by voltage - the DUT never drew enough to reach the
+    limit, so the output is sitting at the rail and the current is whatever
+    the DUT passes there.  The set current was never delivered.
+
+ONE FIELD RATHER THAN A FLAG CALLED `in_compliance`, which this carried first
+and which was backwards: in instrument usage being in compliance means having
+HIT the limit on the other quantity, so in force-I mode it names the failure,
+while the flag here was true on success.  A boolean whose name means the
+opposite of its value to anyone who knows the convention is worse than no
+flag.
+
+WHERE THIS HARDWARE IS GENUINELY WEAKER AT FORCING CURRENT THAN AT FORCING
+VOLTAGE, and it is not the loop: it is the resolution of the thing being set.
+The limit DAC is about 0.627 uA per code and its calibration is not trusted
+below 1 mA, which is why GATE_ILIM_MIN_A exists.  Current is MEASURED at
+6.5 nA per code.  So a forced current is set roughly a hundred times more
+coarsely than it is read back - force coarse, measure fine - and the measured
+value is the one to believe.
  **************************************************************************/
 #pragma once
 
@@ -53,8 +72,8 @@ compliance)` rather than quietly showing the number that was typed in.
 // the ceiling is RAM rather than a guess about what anyone wants to see.
 #define MON_CAP        1024
 
-// How far from the commanded rail the output has to sit before force-I mode
-// will claim the current is the set one.  The same 50 mV the plan's
+// How far the output has to sit from its commanded voltage before the
+// current loop is judged to have taken control.  The same 50 mV the plan's
 // compliance rule uses, for the same reason and deliberately not a second
 // number that could drift away from it.
 #define MON_COMPLY_V   0.050f
@@ -82,7 +101,7 @@ static uint32_t  gMonDue   = 0;
 static bool      gMonWait  = false;  // a group read is outstanding
 static uint32_t  gMonPerMs = 0;      // measured, not assumed
 static uint32_t  gMonLastMs = 0;
-static bool      gMonComply = false;
+static bool      gMonIReg = false;    // the current loop has control
 
 static void monReset(void) {
   gMonHead = 0;
@@ -176,11 +195,11 @@ static void monPump(void) {
       s->v2 = (b && b->valid) ? b->volts : NAN;
       s->i2 = (b && b->valid) ? b->amps  : NAN;
 
-      // In compliance means the output has been PULLED OFF its commanded
-      // voltage by the limit.  Still sitting at the command means the limit
-      // was never reached - see the header on why that matters only in
-      // force-I mode, where it decides whether the set current is real.
-      gMonComply = fabsf(a->volts - gMonV) >= MON_COMPLY_V;
+      // Pulled off its commanded voltage means the CURRENT loop took over;
+      // still sitting at the command means the voltage loop still has it.
+      // Which of those is the good case depends on the mode, and the header
+      // sets out both - this records the fact, not the judgment.
+      gMonIReg = fabsf(a->volts - gMonV) >= MON_COMPLY_V;
 
       if (gMonLastMs) gMonPerMs = now - gMonLastMs;
       gMonLastMs = now;
@@ -214,14 +233,14 @@ static int monStateJson(char *b, size_t cap) {
   return snprintf(b, cap,
       "{\"on\":%s,\"slot\":%u,\"ret\":%u,\"mode\":\"%s\",\"v\":%.6f,"
       "\"ilim\":%.6f,\"window_s\":%lu,\"period_ms\":%lu,\"cap\":%d,"
-      "\"have\":%u,\"window_n\":%u,\"seq\":%lu,\"in_compliance\":%s,"
+      "\"have\":%u,\"window_n\":%u,\"seq\":%lu,\"limited_by\":\"%s\","
       "\"held_s\":%.1f,\"blocked\":%s}",
       gMonOn ? "true" : "false", gMonSlot, gMonRet,
       gMonMode == MON_MODE_I ? "force_i" : "force_v",
       (double)gMonV, (double)gMonIlim,
       (unsigned long)gMonWinS, (unsigned long)gMonPerMs, MON_CAP,
       have, win, (unsigned long)gMonSeq,
-      gMonComply ? "true" : "false",
+      gMonIReg ? "current" : "voltage",
       gMonPerMs ? (double)(MON_CAP * gMonPerMs) / 1000.0 : 0.0,
       seqRunning() ? "true" : "false");
 }

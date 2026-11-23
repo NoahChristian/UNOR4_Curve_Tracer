@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "0d1e4aea"
-#define PAGE_CONTROL_BYTES 19573
+#define PAGE_CONTROL_BUILD "8b2773c1"
+#define PAGE_CONTROL_BYTES 19590
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -137,8 +137,8 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
   <div class="grid">
     <label>Mode
       <select id="m-mode">
-        <option value="v" selected>force V - set the voltage</option>
-        <option value="i">force I - limit becomes the operating point</option>
+        <option value="v" selected>force V - the voltage loop regulates</option>
+        <option value="i">force I - the current loop regulates at the limit</option>
       </select></label>
     <label>Drive slot <input id="m-slot" value="0"></label>
     <label>Return slot <input id="m-ret" value="1">
@@ -454,7 +454,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.daa4c3.js"></script>
+<script src="/a/app.cdab74.js"></script>
 </body>
 </html>
 )HTMLTPL";
