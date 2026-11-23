@@ -156,7 +156,7 @@ The board answers *what am I holding* without being probed for it:
 ```
 schema     1.0005
 speaks     1
-appid      curvetracer fw whoami2
+appid      curvetracer fw slave1
 project    CurveTracer
 board      arduino/esp32/esp32s3
 built      Nov 22 2026 13:19:54
@@ -166,6 +166,7 @@ hostname   curvetracer
 image      app0 (unconfirmed, reverts on its own)
 reset      software
 previous   last seen in http, sweep phase 0 at point 0 of run 0, up 0 s
+slave      no reboots seen since this host powered up
 special    2 note.operator
 ...
 ```
@@ -184,17 +185,41 @@ the host relays it:
 ```
 GET /api/whoami?dev=slave
 
-appid      curvetracer-io fw iowho1
+appid      curvetracer-io fw ioreset1
 board      arduino/renesas_uno/unor4wifi (RA4M1)
 slots      2
 slotmask   0x03
 outputs    safe
 lease      10000 ms
+reset      pin or unknown
 ```
 
-Those last four are things **only that half knows** — it owns the I2C bus,
+Those middle four are things **only that half knows** — it owns the I2C bus,
 the calibration records and every code/SI conversion. The host cannot answer
 them about the slave without asking.
+
+`reset` comes from `RSTSR0`/`RSTSR1` and carries five causes the ESP32 has no
+equivalent for — RAM parity, RAM ECC, bus slave and master errors, and
+stack-pointer error. `pin or unknown` is the honest answer for a pin reset,
+which this part has no flag for and which is the common case: both the OTA path
+and the board's button reset it that way.
+
+**The slave has no `previous` field, and the host has a `slave` field instead.**
+That asymmetry is measured, not an oversight: every reset on the RA4M1 runs the
+resident bootloader at `0x0000` first, and it owns the low SRAM a retained
+record needs, so that half can say why it restarted but never how its last run
+ended. The host survives those resets and already detects every one of them, so
+it keeps the record:
+
+```
+slave      3 reboot(s) seen; last after 412 s up, outputs ARMED 0x01, host near point 1844 of run 54
+```
+
+`outputs` there is the slave's own `e` echo rather than what the host
+commanded, because a reset does not reach the SMU boards — their DACs hold, so
+a slave that went while outputs were live left a DUT biased with nobody
+watching. Full reasoning and the three checks that established it:
+[`docs/slave-history-2026-11-22.md`](docs/slave-history-2026-11-22.md).
 
 **It matters most now that the RA4M1 can be reflashed over the air** (see
 [`docs/slave-ota.md`](docs/slave-ota.md)): "which I/O firmware is actually on
@@ -246,6 +271,68 @@ check that is about the device rather than about the source:
 curl -s http://curvetracer.local/api/whoami > report.txt
 python <whoami-spec>/tools/whoami_check.py report report.txt
 ```
+
+## Where runs are stored, and erasing them
+
+LittleFS on the ESP32-S3's own flash — the `spiffs` partition, **1.5 MB** — as
+`/runs/<id>/meta.json` and `/runs/<id>/points.csv`. Not an SD card, and not on
+the RA4M1, which stores nothing but each board's cal in its 24LC025.
+
+`RUNSTORE_KEEP_RUNS` is **12**, rotated oldest-first by id when a run starts.
+The control page shows how many runs are held and how much of the partition
+they use, with a **Delete** button for the run on screen and **Erase all
+runs** beside the storage line. Both are token-gated and need an explicit
+confirm; erase-all skips a run in progress rather than refusing the whole
+call, and says how many it left.
+
+```
+POST /api/run/delete?id=<n>&confirm=yes&token=
+POST /api/runs/erase?confirm=yes&token=
+```
+
+## Live trace — a setpoint and a rolling buffer
+
+`GET/POST /api/monitor`, and a chart above the measurement form. Apply a
+setpoint, watch V and I against time in a RAM ring (1024 samples, about 390 s
+at the measured ~380 ms per sample), with the buffer length in seconds
+adjustable and clamped to what the ring holds at the current rate.
+
+**Nothing it records is a run.** The ring is never written to flash. A trace
+with no plan behind it has no gates, no declared power ceiling, no ordering
+policy and no anchors, so storing it beside real runs would put a file in
+`/runs` that looks like a measurement and is not.
+
+**It yields to the sequencer, checked every pass.** A sweep owns the outputs
+from ARM to DONE; starting one stands the monitor down and drops its setpoint,
+and a setpoint posted while a sweep runs returns `409` naming the owning run.
+
+Two modes, and only one is what it looks like. **Force V** is literal. **Force
+I is not a current source** — the LT1970A cannot be told a current. The
+voltage parks at a rail and the compliance limit becomes the operating point,
+so the current is the set value *only while the part is actually limiting*. If
+the DUT never draws enough, the output sits at the rail and the current is
+whatever it passes there. The state line says `NOT in compliance` rather than
+showing the number that was typed in.
+
+## Diode class — `mclass=4`
+
+Two-terminal I against V: a diode, an LED, a junction, a varistor. The curve
+class with the family removed, so it needs no new engine — one V axis, current
+as the result, and it inherits the ordering policy and the piecewise grid.
+That grid matters more here than on a transistor family, because the
+interesting part of the curve is a few tens of millivolts wide.
+
+**The cathode returns through the second channel held at 0 V, not to ground.**
+A disabled channel on this hardware is not open — it pulls to about 2.76 V
+through roughly 50 kΩ, which across a junction is a bias nobody asked for. An
+enabled channel at 0 V is a stiff, known return, and it buys a check: both
+channels measure their own current, so the two must be equal and opposite.
+Any difference is current going somewhere neither one accounts for.
+
+Past the knee the compliance limit is the only thing setting the current — at
+60 mV per decade, 120 mV too far asks for a hundred times as much — so the
+gate refuses a return limit below the forward one, which would otherwise make
+the instrument its own knee.
 
 ## Self-test, no hardware
 

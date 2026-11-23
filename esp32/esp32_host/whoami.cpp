@@ -53,6 +53,23 @@ static char gImage[48];
 static char gPrevious[96];
 static char gReset[24];
 
+// THE ONE FIELD THAT IS NOT ASSEMBLED ONCE, AND WHY IT IS ALLOWED TO BE.
+// Every string above describes this image and is fixed for its lifetime.
+// This one describes the OTHER chip's history, which changes while this image
+// keeps running - that being the entire point of keeping it here.
+//
+// It is here because the RA4M1 cannot keep it.  Every reset on that chip runs
+// the resident bootloader at 0x0000 before the sketch, and that bootloader
+// owns the low SRAM a retained record would live in, so the slave can report
+// why it restarted but never how its last run ended.  This half survives
+// those resets, already detects every one of them, and has RTC_NOINIT memory
+// that outlives its own.  The observer answers what the subject cannot.
+//
+// NOT INJECTED INTO THE RELAYED SLAVE REPORT, deliberately.  That relay is
+// verbatim; a relay that adds a field is a second emitter whose conformance
+// nobody checks.  This is the host's own extra, about the link.
+static char gSlave[128];
+
 // `built` IS THIS FIRMWARE, not the core it was compiled against.  __DATE__
 // and __TIME__ expand in THIS translation unit, which is rebuilt whenever
 // the sketch is, so they cannot drift onto a prebuilt artifact's date - the
@@ -90,6 +107,8 @@ void whoamiBegin(const char *reset, const char *previous) {
   snprintf(gPrevious, sizeof(gPrevious), "%s",
            previous ? previous : "none recorded");
 
+  gSlave[0] = '\0';          // omitted entirely until somebody sets it
+
   buildBuilt();
   buildImage();
   buildUptime();
@@ -116,6 +135,13 @@ void whoamiBegin(const char *reset, const char *previous) {
 }
 
 const char *whoamiAppid(void) { return gAppid; }
+
+// COPIED, not borrowed, for the same reason `reset` and `previous` are: the
+// caller formats this from RTC_NOINIT values in a header that cannot be
+// included twice, so the string it hands over lives on its stack.
+void whoamiSetSlave(const char *line) {
+  snprintf(gSlave, sizeof(gSlave), "%s", line ? line : "");
+}
 
 // WHAT THE OPERATOR NEEDS TOLD AND THE SCHEMA NEVER DEFINED.  A counted
 // block: a reader that has never heard of this tag skips exactly two lines
@@ -155,6 +181,7 @@ void whoamiReport(whoami_emit_fn emit, void *ctx, int major) {
   whoami_field(emit, ctx, "image",    gImage);
   whoami_field(emit, ctx, "reset",    gReset);
   whoami_field(emit, ctx, "previous", gPrevious);
+  if (gSlave[0]) whoami_field(emit, ctx, "slave", gSlave);
 
   whoami_special(emit, ctx, "note.operator", kNotes,
                  sizeof(kNotes) / sizeof(kNotes[0]));

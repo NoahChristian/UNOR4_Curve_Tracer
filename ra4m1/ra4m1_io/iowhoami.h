@@ -34,8 +34,16 @@ report is rendered straight to the asking stream rather than assembled.
 #include <Arduino.h>
 #include <whoami_core.h>
 
+#include "ioreset.h"
+
+// THE REPOSITORY IS THE SOURCE OF THIS, NOT THE COMMAND LINE.  It arrived as
+// a -D on one invocation that nothing recorded, so the documented compile
+// produced an image reporting a different `fw` than the one on the board and
+// no file in here said what the right answer was.  A build id that cannot be
+// reproduced from the tree identifies nothing.  The override is kept for a
+// one-off test build; the default is what ships.
 #ifndef IO_BUILD_ID
-#define IO_BUILD_ID "dev"
+#define IO_BUILD_ID "ioreset1"
 #endif
 
 // Registered separately from the host's `curvetracer`; see the header.
@@ -43,12 +51,61 @@ report is rendered straight to the asking stream rather than assembled.
 #define IOWHO_PROJECT "CurveTracer I/O"
 #define IOWHO_BOARD   "arduino/renesas_uno/unor4wifi (RA4M1)"
 
+// A short write is not an error here, it is the normal case, and `println`
+// discards the fact.  _SerialUSB::write() breaks out of its own loop and
+// returns the count so far whenever tud_cdc_write() cannot take more, so the
+// tail of a line is dropped with nothing returning false anywhere.  Honor the
+// return value and retry the remainder.
+//
+// BOUNDED, BECAUSE THIS RUNS UNDER A 2 s WATCHDOG.  Giving up after 20 ms a
+// line caps the whole report near 280 ms even if the console is wedged, which
+// is the right trade: a truncated diagnostic beats a reset that takes the
+// outputs down mid-sweep to finish printing one.
+#define IOWHO_PUT_TMO_MS 20UL
+
+static void iowhoPut(Print *p, const char *s, size_t n) {
+  size_t off = 0;
+  uint32_t t0 = millis();
+  while (off < n) {
+    const size_t w = p->write((const uint8_t *)s + off, n - off);
+    if (w) {
+      off += w;
+      t0 = millis();
+      continue;
+    }
+    if ((uint32_t)(millis() - t0) >= IOWHO_PUT_TMO_MS) return;
+    p->flush();
+  }
+}
+
 // The emit seam: one finished line to whatever stream asked.  The core never
 // learns which, which is what lets the same report go to the link and to the
 // USB console without a second code path.
 static void iowhoEmit(void *ctx, const char *line) {
   Print *p = (Print *)ctx;
-  p->println(line);
+
+  // Exactly the bytes println() would have written, so the host's capture and
+  // every stored report stay byte-comparable with the ones taken before this.
+  iowhoPut(p, line, strlen(line));
+  iowhoPut(p, "\r\n", 2);
+
+  // FLUSH PER LINE, BECAUSE THE WHOLE REPORT NO LONGER FITS IN ONE BUFFER.
+  // The core's USB CDC transmit FIFO is 256 bytes (CFG_TUD_CDC_TX_BUFSIZE in
+  // the variant's tusb_config.h).  At twelve fields the report was ~290 bytes
+  // and got through only because the PC was draining it as it went; adding
+  // `reset` and `previous` took it to ~400 and it outran the drain, which
+  // arrives as lines spliced into each other and whole fields missing rather
+  // than as any kind of error.  Flushing each line keeps at most one line in
+  // flight, so the burst size stops mattering.
+  //
+  // IT COST NOTHING TO FIND AND WOULD HAVE COST A LOT TO MISS.  The link and
+  // the host's HTTP relay were carrying the same report perfectly throughout,
+  // so every production path said this was fine; only tools/slavetalk.py,
+  // which is the documented way to verify this half with no host firmware at
+  // all, could see it.  On a HardwareSerial this waits for the shift register
+  // instead - about 3 ms for the whole report at 115200, and only when
+  // somebody asked for one.
+  p->flush();
 }
 
 // Preformatted; the core does no time arithmetic.
@@ -108,4 +165,20 @@ static void iowhoReport(Print *out, int major) {
 
   snprintf(b, sizeof(b), "%lu ms", (unsigned long)IO_LINK_TIMEOUT_MS);
   whoami_field(iowhoEmit, (void *)out, "lease", b);
+
+  // WHY THIS BOOT HAPPENED, LAST, AFTER PRESENT STATE.  The fields above are
+  // what this board is doing now; this one is how it got here, which is the
+  // host's order as well.
+  //
+  // THERE IS NO `previous` HERE AND THAT IS DELIBERATE.  The host reports
+  // one; this half cannot, because every reset on this chip runs the resident
+  // bootloader first and it owns the RAM a retained record would need.
+  // ioreset.h records what was built, measured and removed, and the host's
+  // `slave` field is where the question went instead.  Emitting an empty or
+  // always-"unknown" `previous` to match the host would be worse than the
+  // field's absence: a reader comparing two reports learns something from a
+  // missing field and nothing from a present one that never says anything.
+  char why[96];
+  ioResetText(why, sizeof(why));
+  whoami_field(iowhoEmit, (void *)out, "reset", why);
 }

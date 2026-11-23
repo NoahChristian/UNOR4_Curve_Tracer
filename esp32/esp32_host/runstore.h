@@ -54,6 +54,11 @@ bool     runstoreBegin(void);
 bool     runstoreReady(void);
 uint32_t runstoreFreeBytes(void);
 
+// The filesystem's size, so a reader can say "532 kB of 1.5 MB" rather than
+// a free figure with nothing to measure it against.  Free alone cannot tell
+// a nearly empty board from a nearly full one.
+uint32_t runstoreTotalBytes(void);
+
 // Creates /runs/<id>/ and writes meta.json with verdict null.  Returns the
 // run id, or 0 on failure.  A run id is a wall-clock-free monotonic counter
 // kept in NVS, so ids do not collide across reboots and do not imply a time

@@ -149,3 +149,14 @@ bool     linkTakeSlaveReboot(void);
 
 // The slave's last log line, for the diagnostics page.  Not parsed.
 const char *linkLastNote(void);
+
+// WHAT THE SLAVE SAYS IS LIVE, AND HOW LONG IT HAS BEEN UP.  Both come from
+// the slave's own lines - the `e` echo and `p`'s millis() - rather than from
+// what this side commanded, and both exist because THE SLAVE CANNOT KEEP ITS
+// OWN HISTORY.  Every reset on that chip runs the resident bootloader at
+// 0x0000 first, which owns the low SRAM any retained record would live in, so
+// the RA4M1 can report why it restarted but never how its last run ended.
+// This half survives those resets and therefore answers it instead; see
+// health.h for where the record is kept.
+uint8_t  linkEnableMask(void);
+uint32_t linkSlaveUptimeMs(void);   // the slave's millis() at its last ping

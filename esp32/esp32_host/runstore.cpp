@@ -39,6 +39,11 @@ uint32_t runstoreFreeBytes(void) {
   return (total > used) ? (uint32_t)(total - used) : 0;
 }
 
+uint32_t runstoreTotalBytes(void) {
+  if (!gReady) return 0;
+  return (uint32_t)LittleFS.totalBytes();
+}
+
 const char *runstoreCsvHeader(void) {
   return "seq,curve,visit,idx,t_ms,vbe_cmd,vce_cmd,vbe,ib,vce,ic,"
          "vbe_code,ib_code,vce_code,ic_code,skew_ms,clamp\n";

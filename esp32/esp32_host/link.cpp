@@ -52,6 +52,7 @@ static bool     gGroupTmo    = false;
 
 static uint32_t gSlaveMs     = 0;    // the slave's own millis(), from `p`
 static bool     gRebootFlag  = false;
+static uint8_t  gEnMask      = 0;    // from `e` echoes; see onEnable()
 
 static char     gNote[96];
 
@@ -130,6 +131,21 @@ static void onPing(char *cur) {
   // it is emitted while the host may not yet be listening.
   if (gSlaveMs && ms + 1000UL < gSlaveMs) gRebootFlag = true;
   gSlaveMs = ms;
+}
+
+// THE SLAVE'S WORD FOR WHAT IS LIVE, NOT THE HOST'S INTENT.  `e` is the
+// slave's echo of a state it has already written to channel D, so tracking it
+// here records what the hardware is doing rather than what was asked for -
+// which is the whole difference when the question is what the DUT saw.  This
+// echo used to be dropped; it is kept now because the slave cannot remember
+// its own history across a reset (see ioboot.h in the RA4M1 sketch) and this
+// is the half that can.
+static void onEnable(char *cur) {
+  int32_t slot = 0, on = 0;
+  if (!tokI32(&cur, &slot) || !slotOk(slot)) return;
+  if (!tokI32(&cur, &on)) return;
+  if (on) gEnMask |= (uint8_t)(1u << (uint8_t)slot);
+  else    gEnMask &= (uint8_t)~(1u << (uint8_t)slot);
 }
 
 static void onInventory(char *cur) {
@@ -292,8 +308,8 @@ static void handleLine(char *s) {
   else if (!strcmp(verb, "r"))  onReading(cur);
   else if (!strcmp(verb, "rr")) onGroupEnd(cur);
   else if (!strcmp(verb, "!"))  onNote(cur);
-  else if (!strcmp(verb, "e"))  { /* enable echo; nothing to keep yet */ }
-  else if (!strcmp(verb, "x"))  { /* safe acknowledged */ }
+  else if (!strcmp(verb, "e"))  onEnable(cur);
+  else if (!strcmp(verb, "x"))  gEnMask = 0;
   // Anything else is dropped in silence.  Answering an unrecognized line
   // would have the two sides generating traffic at each other.
 }
@@ -492,3 +508,6 @@ bool linkTakeSlaveReboot(void) {
 }
 
 const char *linkLastNote(void) { return gNote; }
+
+uint8_t  linkEnableMask(void)    { return gEnMask; }
+uint32_t linkSlaveUptimeMs(void) { return gSlaveMs; }

@@ -36,6 +36,43 @@ TWO SAFETY PROPERTIES ARE STRUCTURAL, NOT COMMENTED:
 #define SEQ_MAX_CURVES   8
 #define SEQ_MAX_VCE    128
 
+// THE INSTRUMENT'S DECLARED ENVELOPE.  In the header rather than beside the
+// gate that first used them, because they now have a second user: a manual
+// setpoint applied from the live monitor must be held to the SAME limits as a
+// planned one. The DUT does not know which route the volts arrived by, and a
+// second copy of these numbers would make the gates advisory the first time
+// one of the two was edited.
+//
+// The compliance window is what the hardware can actually do. Below 1 mA the
+// limit DAC is uncalibrated and the limit is not trustworthy; above 40 mA is
+// past the part. DUT power is NOT loosened by this - p_max_w is a separate
+// gate with no default that passes.
+#define GATE_ILIM_MIN_A     0.001f
+#define GATE_ILIM_MAX_A     0.040f
+
+// The source range.  WAS +-11 V, WHICH WAS A GUESS; this is the measured
+// figure.  See docs/envelope-2026-11-21.md.
+//
+// The output compresses softly rather than clipping, so "the range" is where
+// it still follows its setpoint, not where it stops moving.  Measured as the
+// last commanded point staying within 5 mV of the linear fit:
+//
+//     slot 0   +13.300 V   -12.900 V     (stops moving at +13.744 / -13.089)
+//     slot 1   +13.200 V   -12.800 V     (stops moving at +13.661 / -12.990)
+//
+// The NEGATIVE side binds, at -12.800 V, so +-12.5 V leaves 300 mV on the
+// worst corner of the two boards on this bench. Kept symmetric although the
+// positive side would allow +13.0: the gate applies to both channels and
+// either polarity, slot roles change between plans, and a curve family gains
+// nothing from asymmetric headroom.
+//
+// Margin is still wanted even though the clamp flag already marks any point
+// whose setpoint was not reached - a third board could be worse than these
+// two, and compression is gradual enough that data near the limit is subtly
+// wrong rather than obviously missing.
+#define GATE_V_MIN         -12.5f
+#define GATE_V_MAX          12.5f
+
 typedef enum {
   SQ_IDLE = 0, SQ_ARM, SQ_SAFE_PRE, SQ_LIMITS, SQ_ENABLE,
   SQ_SET, SQ_SETTLE, SQ_READ_REQ, SQ_READ_WAIT, SQ_RECORD, SQ_ADVANCE,
@@ -120,6 +157,29 @@ typedef enum {
   // Reporting this as INL would be reporting half a measurement under the name
   // of a whole one.
   CT_CLASS_SELFLIN,
+
+  // A two-terminal I-V: forward and reverse characteristic of a diode, an
+  // LED, a junction, a varistor - anything with two leads and no control
+  // terminal.  It is the curve class with the family removed, which is why it
+  // needs no new engine: one V axis, current as the result.
+  //
+  // THE CATHODE RETURNS THROUGH THE SECOND CHANNEL HELD AT 0 V, NOT TO
+  // GROUND, and that is the whole design decision here.  A disabled channel
+  // on this hardware is not open - it pulls to about 2.76 V through roughly
+  // 50 kOhm - so leaving the far end on a disabled output would put an
+  // uncontrolled ~55 uA source across the DUT.  An ENABLED channel commanded
+  // to 0 V is a stiff, known return instead.
+  //
+  // It buys a free check as well: both channels measure their own current, so
+  // the two readings must be equal and opposite.  Any difference is current
+  // going somewhere neither channel accounts for - a leakage path, a probe,
+  // or a wiring mistake - and that is visible per point rather than inferred
+  // at the end.
+  //
+  // ADDED AT THE END OF THIS ENUM DELIBERATELY.  `mclass` crosses HTTP as an
+  // integer and is stored in every run's meta.json, so inserting a class in
+  // the middle would silently relabel every run already on the board.
+  CT_CLASS_DIODE,
 
   CT_CLASS__COUNT
 } CtClass;

@@ -48,6 +48,7 @@ told to roll back would never be told.
 #include "wifiprov.h"
 
 #include "ct_vars.h"
+#include "monitor.h"
 #include "ctweb.h"
 
 // NO secrets.h, AND THAT IS THE POINT.  WiFi credentials live in NVS and are
@@ -175,6 +176,14 @@ void setup(void) {
     char prev[96];
     healthPreviousSummary(prev, sizeof(prev));
     whoamiBegin(healthResetName(), prev);
+
+    // The slave's count survives THIS chip's resets too, so it has to be
+    // published at boot rather than only when the next reboot is detected.
+    // Without this a host restart would hide every slave reboot it had
+    // already recorded until one more happened.
+    char sl[128];
+    healthSlaveSummary(sl, sizeof(sl));
+    whoamiSetSlave(sl);
   }
   USBSerial.print("[host] ");
   USBSerial.println(whoamiAppid());
@@ -305,6 +314,13 @@ void loop(void) {
   healthStage(HEALTH_STAGE_MDNS); mdnsOnce();
   healthStage(HEALTH_STAGE_LINK); linkPump();
   healthStage(HEALTH_STAGE_SEQ);  seqPump();
+
+  // AFTER seqPump(), AND THAT ORDER IS THE INTERLOCK.  monPump() stands down
+  // whenever seqRunning() is true, so running it second means it sees the
+  // sequencer's state from this same pass rather than the previous one - the
+  // pass a sweep starts on is exactly when a stale answer would let both
+  // drive the link at once.
+  monPump();
   healthStage(HEALTH_STAGE_TAIL);
 
   // Record where the sweep is, every pass, into memory that survives a reset.
@@ -321,6 +337,18 @@ void loop(void) {
   // facts, which is worse than failing against none.
   if (linkTakeSlaveReboot()) {
     USBSerial.println("[host] slave rebooted; re-reading inventory and cal");
+
+    // RECORD BEFORE RE-SEEDING.  linkSafeAll() clears the enable mask and the
+    // next ping overwrites the uptime, so both have to be read on this side
+    // of those two calls - after them they describe the run that just
+    // started, not the one that ended.
+    healthSlaveRebooted(linkSlaveUptimeMs(), linkEnableMask());
+    {
+      char s[128];
+      healthSlaveSummary(s, sizeof(s));
+      whoamiSetSlave(s);
+    }
+
     linkSafeAll();
     linkRequestInventory();
   }

@@ -68,6 +68,7 @@
       <span class="hint">drag a box to zoom, double-click to reset</span>
       <select id="sel-run"><option value="">(live)</option></select>
       <button id="btn-csv">CSV</button>
+      <button id="btn-del" type="button" disabled>Delete</button>
     </div>
   </div>
 
@@ -82,6 +83,60 @@
        from the loaded run's own mclass, never from the form - so it describes
        the run on screen rather than the one about to be started. -->
   <p class="note" id="class-note">no run selected</p>
+
+  <!-- WHERE THE DATA IS, SAID ON THE PAGE RATHER THAN IN THE README.  Runs
+       live in LittleFS on this board's own flash, as /runs/id/meta.json and
+       /runs/id/points.csv, and rotate oldest-first once the kept count is
+       reached. Somebody looking at a full board wants that here, not in a
+       document they would have to know exists.
+
+       Free alone cannot tell a nearly empty board from a nearly full one, so
+       the total is shown beside it. -->
+  <p class="note" id="storage">
+    <span id="storage-txt">storage: &hellip;</span>
+    <button id="btn-erase" type="button" class="link">Erase all runs</button>
+  </p>
+</section>
+
+<!-- =========================== live trace ============================ -->
+<!-- NOT A RUN, AND THE PANEL SAYS SO.  Nothing here is stored: the ring is
+     in RAM and is overwritten continuously. A trace with no plan behind it
+     has no gates, no declared power ceiling, no ordering policy and no
+     anchors, so writing it into /runs would put a file there that looks like
+     a measurement and is not. This is for looking; a result needs a plan. -->
+<section class="panel" id="monpanel">
+  <div class="panelhead">
+    <h2>Live trace</h2>
+    <div class="chartctl">
+      <span class="hint" id="mon-state">off</span>
+      <button id="btn-mon" type="button">Start</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <label>Mode
+      <select id="m-mode">
+        <option value="v" selected>force V - set the voltage</option>
+        <option value="i">force I - limit becomes the operating point</option>
+      </select></label>
+    <label>Drive slot <input id="m-slot" value="0"></label>
+    <label>Return slot <input id="m-ret" value="1">
+      <span class="hint">held at 0 V, enabled</span></label>
+  </div>
+
+  <div class="grid">
+    <label><span id="m-vlabel">V set (V)</span> <input id="m-v" value="1.000">
+      <span class="hint" id="m-vhint">what the drive channel holds</span></label>
+    <label>I limit (A) <input id="m-ilim" value="0.005"></label>
+    <label>Buffer (s) <input id="m-win" value="60">
+      <span class="hint" id="m-winhint">clamped to what the ring holds at the
+        measured sample rate</span></label>
+  </div>
+
+  <div id="monchart" class="chart chart-small" role="img"
+       aria-label="Voltage and current against time"></div>
+  <p class="readout" id="mon-read">&nbsp;</p>
+  <p class="note" id="mon-note">&nbsp;</p>
 </section>
 
 <section class="panel">
@@ -117,6 +172,7 @@
         <option value="1">thermal - step and relaxation</option>
         <option value="2">noise floor - the instrument itself</option>
         <option value="3">cross-channel linearity</option>
+        <option value="4">diode - I against V, two terminals</option>
       </select></label>
   </div>
 
@@ -133,7 +189,45 @@
     </div>
   </fieldset>
 
-  <fieldset class="fs cls cls-0">
+  <!-- ============================== diode ============================ -->
+  <!-- Its own bias and limits fieldsets rather than the family's, because the
+       family's say V_BE, I_C and I_B - terminals a two-terminal device does
+       not have. It SHARES the grid-shape and thermal-rest fieldsets below,
+       which are about where points go and how long to rest, and are the same
+       question whatever is wired up. A label naming the wrong terminal is a
+       wiring instruction, and this class is the one most likely to be run by
+       somebody who has just moved the leads. -->
+  <fieldset class="fs cls cls-4" hidden>
+    <legend>Bias - what is applied across the device</legend>
+    <div class="grid">
+      <label>V forward min (V) <input id="f-d-vmin" value="0"></label>
+      <label>V forward max (V) <input id="f-d-vmax" value="0.9">
+        <span class="hint">a silicon junction is past its knee by about
+          0.75 V; an LED wants 2-3 V, a Schottky about 0.5</span></label>
+      <label>Points <input id="f-d-n" value="61"></label>
+    </div>
+    <p class="hint">Anode to the forward channel, cathode to the return
+      channel - <strong>not</strong> to ground. The return is held at a real
+      0 V, because a disabled output pulls to about 2.76 V through 50
+      k&#8486;, which across a junction is a bias nobody asked for.</p>
+  </fieldset>
+
+  <fieldset class="fs cls cls-4" hidden>
+    <legend>Limits - what protects the device</legend>
+    <div class="grid">
+      <label>Forward current limit (A) <input id="f-d-ilim" value="0.005">
+        <span class="hint">past the knee this is the only thing setting the
+          current: at 60 mV per decade, 120 mV too far asks for 100 times as
+          much</span></label>
+      <label>Return limit (A) <input id="f-d-ilimr" value="0.020">
+        <span class="hint">must be at or above the forward limit, or the
+          return channel limits first and the knee you measure is the
+          instrument's</span></label>
+      <label>P<sub>max</sub> (W) <input id="f-d-pmax" value="0.050"></label>
+    </div>
+  </fieldset>
+
+  <fieldset class="fs cls cls-0 cls-4">
     <legend>Grid shape - where the points go</legend>
     <div class="grid">
       <label>V<sub>CE</sub> sweep
@@ -167,7 +261,7 @@
     </div>
   </fieldset>
 
-  <fieldset class="fs cls cls-0">
+  <fieldset class="fs cls cls-0 cls-4">
     <legend>Thermal rests - what controls DUT temperature</legend>
     <div class="grid">
       <label>Cool at 0 V (ms) <input id="f-cool" value="0">

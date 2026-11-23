@@ -31,31 +31,11 @@
 // default that passes, so a plan reaching 40 mA at 12.5 V must declare the
 // 0.5 W it implies. The compliance gate's job is only to refuse what the
 // hardware cannot do.
-#define GATE_ILIM_MIN_A     0.001f
-#define GATE_ILIM_MAX_A     0.040f
-
-// The source range.  WAS +-11 V, WHICH WAS A GUESS; this is the measured
-// figure.  See docs/envelope-2026-11-21.md.
 //
-// The output compresses softly rather than clipping, so "the range" is where
-// it still follows its setpoint, not where it stops moving.  Measured as the
-// last commanded point staying within 5 mV of the linear fit:
-//
-//     slot 0   +13.300 V   -12.900 V     (stops moving at +13.744 / -13.089)
-//     slot 1   +13.200 V   -12.800 V     (stops moving at +13.661 / -12.990)
-//
-// The NEGATIVE side binds, at -12.800 V, so +-12.5 V leaves 300 mV on the
-// worst corner of the two boards on this bench. Kept symmetric although the
-// positive side would allow +13.0: the gate applies to both channels and
-// either polarity, slot roles change between plans, and a curve family gains
-// nothing from asymmetric headroom.
-//
-// Margin is still wanted even though the clamp flag already marks any point
-// whose setpoint was not reached - a third board could be worse than these
-// two, and compression is gradual enough that data near the limit is subtly
-// wrong rather than obviously missing.
-#define GATE_V_MIN         -12.5f
-#define GATE_V_MAX          12.5f
+// GATE_ILIM_MIN_A/MAX_A and GATE_V_MIN/MAX now live in sweep.h, because the
+// manual setpoint behind the live monitor has to be held to the same
+// envelope as a planned one. The reasoning that established those numbers
+// moved with them rather than being left behind here.
 
 #define GATE_SETTLE_MIN_MS   150UL   // below one conversion no window is clean
 
@@ -294,6 +274,35 @@ uint8_t seqGate(const CtPlan *p) {
     return 0;      // nothing else applies; no DUT, no power, no axis
   }
 
+  // A TWO-TERMINAL DEVICE HAS NO BASE, so the family gates would refuse it
+  // for having no V_BE axis - which is not a defect in a measurement that has
+  // one terminal pair.
+  // A two-terminal device has no base, so only the V_BE checks below are
+  // wrong for it.  EVERYTHING ELSE IN THE SHARED TAIL APPLIES UNCHANGED and
+  // is wanted: the compliance window, the declared power, the sweep-shape and
+  // piecewise rules, settle, point count, free flash.  Giving this class its
+  // own early return would have meant copying all of that, and a copied gate
+  // is one that stops matching the original the first time either moves.
+  if (p->mclass == CT_CLASS_DIODE) {
+    // THE ONE RELATION THAT IS GENUINELY NEW HERE.  The return channel
+    // carries the same current as the forward one, so a lower limit on it
+    // would quietly make the RETURN the limiting element - and the curve
+    // would then be of the instrument fighting itself, at a knee that is not
+    // the DUT's.  Both limits are already range-checked below; this is about
+    // which of the two binds first.
+    if (isnan(p->ilim_base_a) || isnan(p->ilim_coll_a) ||
+        p->ilim_base_a < p->ilim_coll_a) {
+      // Kept inside gWhy's 128 bytes.  The first version of this ran to 139
+      // and arrived truncated mid-word, which is a refusal that stops
+      // explaining itself at the point it was getting to the reason.
+      snprintf(gWhy, sizeof(gWhy),
+               "ilim_base_a=%.6f below ilim_coll_a=%.6f; the return carries "
+               "the same current and would limit first",
+               (double)p->ilim_base_a, (double)p->ilim_coll_a);
+      return G_ILIM_RANGE;
+    }
+  }
+
   // CROSS-CHANNEL LINEARITY, where the compliance IS the safety gate.  The two
   // outputs are tied together, so a generous limit is two amplifiers fighting
   // rather than headroom.  Capped hard and deliberately low.
@@ -325,7 +334,13 @@ uint8_t seqGate(const CtPlan *p) {
     return 0;      // no DUT, so no p_max and no compliance-power gate
   }
 
-  if (p->n_vbe == 0 || p->n_vbe > SEQ_MAX_CURVES) {
+  // The V_BE axis, which a two-terminal device does not have.  Skipped rather
+  // than satisfied with a dummy value: a diode plan carrying an invented
+  // vbe[0] would pass a gate that had checked nothing about it, and the run's
+  // own meta.json would then record a base bias that was never applied.
+  const bool hasBase = (p->mclass != CT_CLASS_DIODE);
+
+  if (hasBase && (p->n_vbe == 0 || p->n_vbe > SEQ_MAX_CURVES)) {
     snprintf(gWhy, sizeof(gWhy), "n_vbe=%u, limit is 1..%d",
              p->n_vbe, SEQ_MAX_CURVES);
     return G_N_CURVES;
@@ -336,7 +351,7 @@ uint8_t seqGate(const CtPlan *p) {
     return G_N_VCE;
   }
 
-  for (uint8_t i = 0; i < p->n_vbe; i++) {
+  for (uint8_t i = 0; hasBase && i < p->n_vbe; i++) {
     if (isnan(p->vbe[i]) || p->vbe[i] < GATE_V_MIN || p->vbe[i] > GATE_V_MAX) {
       snprintf(gWhy, sizeof(gWhy), "vbe[%u]=%.4f outside %.1f..%.1f V",
                i, (double)p->vbe[i], (double)GATE_V_MIN, (double)GATE_V_MAX);
@@ -485,6 +500,7 @@ uint32_t seqPlanPoints(const CtPlan *p) {
     case CT_CLASS_THERMAL: return seqThermalPoints(p);
     case CT_CLASS_NOISE:   return p->n_samples;
     case CT_CLASS_SELFLIN: return p->n_vce;
+    case CT_CLASS_DIODE:   return p->n_vce;
     default:               return (uint32_t)p->n_vbe * (uint32_t)p->n_vce;
   }
 }
@@ -811,6 +827,29 @@ void seqPump(void) {
         break;
       }
 
+      // ONE TERMINAL PAIR: drive the anode, hold the cathode at 0 V.
+      //
+      // The return channel is ENABLED and commanded to zero rather than left
+      // disabled, because a disabled output here is not open - it pulls to
+      // ~2.76 V through ~50 kOhm, which across a junction is a bias nobody
+      // asked for. See the class comment in sweep.h.
+      if (gPlan.mclass == CT_CLASS_DIODE) {
+        // vceAt(), so the ordering policy and the piecewise grid both apply
+        // unchanged.  Both matter more here than on a transistor family: the
+        // interesting part of a diode curve is a few tens of millivolts wide,
+        // so a dense low segment is what makes the knee resolvable at all.
+        const float v = vceAt(&gPlan, gVisit, NULL);
+        gVceNow = v;
+        gVbeNow = 0.0f;     // the cathode, held
+        linkSetpoint(gPlan.slot_base, 0.0f,
+                     gPlan.ilim_base_a, gPlan.ilim_base_a);
+        linkSetpoint(gPlan.slot_coll, v,
+                     gPlan.ilim_coll_a, gPlan.ilim_coll_a);
+        gDueMs = now + gPlan.settle_ms;
+        gPhase = SQ_SETTLE;
+        break;
+      }
+
       // BOTH CHANNELS TO THE SAME VOLTAGE.  Their outputs are tied together,
       // so commanding them apart would be commanding a short between two
       // amplifiers; the compliance bounds what their residual disagreement
@@ -1003,6 +1042,34 @@ void seqPump(void) {
         }
         break;
       }
+      // ONE AXIS, SO THE V_BE COUNT MUST NOT DECIDE WHEN THIS ENDS.
+      //
+      // These classes have no base: their whole extent is n_vce, which is
+      // exactly what seqPlanPoints() reports for them. The family path below
+      // ends on gCurve >= n_vbe, and a plan that never set n_vbe inherits the
+      // default - so a diode plan reporting 8 points ran 32 of them, writing
+      // four passes of the same sweep into one file. Found by running one and
+      // watching the progress line read 19/8.
+      //
+      // Cross-channel linearity was already relying on its form sending
+      // vbe=0 to make n_vbe land at 1. That worked and was never a stated
+      // property, so the same plan submitted by hand without a vbe field had
+      // the identical defect waiting. Terminating on the axis these classes
+      // actually have makes the engine agree with seqPlanPoints() by
+      // construction rather than by a convention held somewhere else.
+      if (gPlan.mclass == CT_CLASS_DIODE || gPlan.mclass == CT_CLASS_SELFLIN) {
+        gVisit++;
+        if (gVisit >= gPlan.n_vce) {
+          gVerdict = CT_VERDICT_CLEAN;
+          gPhase   = SQ_DISABLE;
+        } else if (gPlan.cool_ms) {
+          seqEnterCool(now);
+        } else {
+          gPhase = SQ_SET;
+        }
+        break;
+      }
+
       gVisit++;
       if (gVisit >= gPlan.n_vce) {
         gVisit = 0;

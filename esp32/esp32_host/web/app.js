@@ -316,7 +316,223 @@ const CLASSES = {
          + 'consistency and an absolute INL needs a reference the instrument '
          + 'does not have.',
   },
+
+  4: {
+    key: 'diode', name: 'Diode characteristic',
+    // The MEASURED voltage, not the commanded one. Past the knee the
+    // compliance limit takes over and the output sits wherever the device
+    // puts it, so plotting what was asked for would draw a vertical wall at
+    // the commanded volts and hide the limiting entirely.
+    x: (p) => p.vce,  xname: 'V_F',  xunit: 'V',
+    y: (p) => p.ic,   yname: 'I_F',  yunit: 'A',
+    group: () => 0,
+    glabel: () => 'forward',
+    blurb: 'Current against voltage for a two-terminal device. The cathode '
+         + 'returns through the second channel held at 0 V rather than to '
+         + 'ground, because a disabled output here is not open - it pulls to '
+         + 'about 2.76 V through 50 kOhm. Both channels measure their own '
+         + 'current, so the two should be equal and opposite; any difference '
+         + 'is current going somewhere neither one accounts for. Past the '
+         + 'knee the compliance limit is the only thing setting the current.',
+  },
 };
+
+/* ---------------------------------------------------------- live trace --- */
+/*
+ * A SECOND, SMALLER CHART RATHER THAN A FIFTH CLASS IN THE TABLE ABOVE.
+ * Everything there is a function of a stored run's rows, fetched from
+ * /api/run and keyed by mclass. This is neither: the samples come from a RAM
+ * ring over /api/monitor/data, there is no run id, and it has two Y axes
+ * where every class has one. Forcing it into CLASSES would have meant giving
+ * every entry a second axis that only this one uses.
+ *
+ * TWO AXES, BECAUSE V AND I SHARE NO SCALE. A volt and a milliamp drawn
+ * against one axis means one of them is a flat line at zero.
+ */
+const monState = { seq: 0, pts: [], on: false, period: 0, blocked: false };
+
+function monDraw() {
+  const host = $('monchart');
+  host.textContent = '';
+
+  const W = host.clientWidth || 800;
+  const H = host.clientHeight || 220;
+  const m = { l: 60, r: 60, t: 10, b: 28 };
+  const pw = Math.max(10, W - m.l - m.r);
+  const ph = Math.max(10, H - m.t - m.b);
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none' });
+
+  const pts = monState.pts;
+  if (pts.length < 2) {
+    svg.appendChild(el('text', {
+      x: W / 2, y: H / 2, fill: cssVar('--ink-dim'),
+      'text-anchor': 'middle', 'font-size': 13,
+    }, monState.on ? 'waiting for samples' : 'not running'));
+    host.appendChild(svg);
+    return;
+  }
+
+  // Time runs backwards from now, so the newest sample sits at the right edge
+  // and the trace scrolls rather than rescaling under the eye on every poll.
+  const tNow = pts[pts.length - 1].t;
+  const xs = pts.map((p) => (p.t - tNow) / 1000);
+  const xlo = Math.min(...xs), xhi = 0;
+
+  const vs = pts.map((p) => p.v);
+  const is = pts.map((p) => p.i);
+
+  // Padded so a dead-flat trace is a line across the middle rather than one
+  // sitting exactly on an axis, where it reads as missing.
+  const span = (a) => {
+    let lo = Math.min(...a), hi = Math.max(...a);
+    if (!(hi > lo)) { const d = Math.abs(hi) * 0.05 || 1e-9; lo -= d; hi += d; }
+    const pad = (hi - lo) * 0.08;
+    return [lo - pad, hi + pad];
+  };
+  const [vlo, vhi] = span(vs);
+  const [ilo, ihi] = span(is);
+
+  const vS = siScale(Math.max(Math.abs(vlo), Math.abs(vhi)));
+  const iS = siScale(Math.max(Math.abs(ilo), Math.abs(ihi)));
+
+  const X = (t) => m.l + ((t - xlo) / (xhi - xlo || 1)) * pw;
+  const YV = (v) => m.t + ph - ((v - vlo) / (vhi - vlo || 1)) * ph;
+  const YI = (i) => m.t + ph - ((i - ilo) / (ihi - ilo || 1)) * ph;
+
+  const rule = cssVar('--rule'), dim = cssVar('--ink-dim');
+
+  niceTicks(xlo, xhi, 6).forEach((t) => {
+    svg.appendChild(el('line', {
+      x1: X(t), y1: m.t, x2: X(t), y2: m.t + ph, stroke: rule,
+    }));
+    svg.appendChild(el('text', {
+      x: X(t), y: m.t + ph + 16, fill: dim, 'text-anchor': 'middle',
+      'font-size': 11,
+    }, t.toFixed(0) + 's'));
+  });
+
+  const VCOL = cssVar('--accent') || '#6cf';
+  const ICOL = cssVar('--warn') || '#f0b429';
+
+  niceTicks(vlo * vS.mul, vhi * vS.mul, 4).forEach((v) => {
+    svg.appendChild(el('text', {
+      x: m.l - 6, y: YV(v / vS.mul) + 4, fill: VCOL, 'text-anchor': 'end',
+      'font-size': 11,
+    }, String(v)));
+  });
+  niceTicks(ilo * iS.mul, ihi * iS.mul, 4).forEach((i) => {
+    svg.appendChild(el('text', {
+      x: m.l + pw + 6, y: YI(i / iS.mul) + 4, fill: ICOL, 'font-size': 11,
+    }, String(i)));
+  });
+
+  svg.appendChild(el('text', {
+    x: m.l - 6, y: m.t - 1, fill: VCOL, 'text-anchor': 'end', 'font-size': 11,
+  }, `V (${vS.prefix}V)`));
+  svg.appendChild(el('text', {
+    x: m.l + pw + 6, y: m.t - 1, fill: ICOL, 'font-size': 11,
+  }, `I (${iS.prefix}A)`));
+
+  const path = (vals, Y, col) => {
+    let d = '';
+    for (let k = 0; k < pts.length; k++) {
+      d += (k ? 'L' : 'M') + X(xs[k]).toFixed(1) + ' ' + Y(vals[k]).toFixed(1);
+    }
+    svg.appendChild(el('path', {
+      d, fill: 'none', stroke: col, 'stroke-width': 1.5,
+    }));
+  };
+  path(vs, YV, VCOL);
+  path(is, YI, ICOL);
+
+  host.appendChild(svg);
+
+  const last = pts[pts.length - 1];
+  $('mon-read').textContent =
+    `V ${fmtSI(last.v, 'V', 4)}   I ${fmtSI(last.i, 'A', 4)}` +
+    `   return ${fmtSI(last.i2, 'A', 4)}` +
+    `   ${pts.length} samples over ${Math.abs(xlo).toFixed(0)} s`;
+}
+
+async function monPoll() {
+  try {
+    const st = await getJson('/api/monitor');
+    monState.on = !!st.on;
+    monState.period = st.period_ms || 0;
+    monState.blocked = !!st.blocked;
+
+    $('btn-mon').textContent = st.on ? 'Stop' : 'Start';
+
+    // THE HONEST PART OF force_i. A set current only means anything while the
+    // part is actually limiting; if the output is still sitting at the rail
+    // it was commanded to, the limit was never reached and the number in the
+    // box is fiction. Said here rather than left for the reader to infer.
+    let s = st.on ? `${st.mode} on slot ${st.slot}, return ${st.ret}` : 'off';
+    if (st.on && st.mode === 'force_i') {
+      s += st.in_compliance ? ', in compliance'
+                            : ' - NOT in compliance, the set current is not';
+    }
+    if (st.period_ms) {
+      s += `, ${(st.period_ms / 1000).toFixed(2)} s/sample`;
+      $('m-winhint').textContent =
+        `the ring holds ${st.held_s.toFixed(0)} s at this rate` +
+        (st.window_n < st.cap ? `; showing ${st.window_n} samples` : '');
+    }
+    if (st.blocked) s = `held off - run ${state.liveRunId || ''} owns the outputs`;
+    $('mon-state').textContent = s;
+
+    if (!st.on) { monState.pts = []; monState.seq = 0; monDraw(); return; }
+
+    const d = await getJson(`/api/monitor/data?from=${monState.seq}`);
+    const rows = d.s || [];
+    if (d.from > monState.seq && monState.pts.length) {
+      // We fell behind past a wrap; what is in hand no longer joins what is
+      // arriving. Drop it rather than draw a line across the gap.
+      monState.pts = [];
+    }
+    for (const r of rows) {
+      monState.pts.push({ t: r[0], v: r[1], i: r[2], v2: r[3], i2: r[4] });
+    }
+    monState.seq = d.seq;
+
+    const keep = Math.max(2, (st.window_n | 0) || 2);
+    if (monState.pts.length > keep) monState.pts.splice(0, monState.pts.length - keep);
+    monDraw();
+  } catch (_) {
+    // A failed poll is not worth a banner; the next one either works or the
+    // state line stops updating, which is visible on its own.
+  }
+}
+
+async function monApply(on) {
+  const r = await post('/api/monitor', {
+    token: token(),
+    on: on ? '1' : '0',
+    slot: $('m-slot').value.trim(),
+    ret: $('m-ret').value.trim(),
+    mode: $('m-mode').value,
+    v: $('m-v').value.trim(),
+    ilim: $('m-ilim').value.trim(),
+    window_s: $('m-win').value.trim(),
+  });
+  if (!r.ok) {
+    note('mon-note',
+         `monitor refused: HTTP ${r.status}` +
+         (r.data && r.data.err ? ' - ' + r.data.err : ''), 'bad');
+  } else {
+    note('mon-note', on ? 'driving' : 'outputs released', '');
+  }
+  monPoll();
+}
+
+function monModeShow() {
+  const i = $('m-mode').value === 'i';
+  $('m-vlabel').textContent = i ? 'V rail (V)' : 'V set (V)';
+  $('m-vhint').textContent = i
+    ? 'parked here; the limit below becomes the operating point. Set it well '
+    + 'past where the DUT will sit, and watch for "NOT in compliance"'
+    : 'what the drive channel holds';
+}
 
 function classOf() {
   const mc = (state.plan && state.plan.mclass) | 0;
@@ -770,9 +986,57 @@ function showClass() {
   el.className = 'note ok';
 }
 
+/* Bytes as something a person reads at a glance.  kB and MB as powers of two,
+ * because the thing being described is a flash partition. */
+function fmtBytes(n) {
+  if (!isFinite(n) || n < 0) return '?';
+  if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MB';
+  if (n >= 1024) return Math.round(n / 1024) + ' kB';
+  return n + ' B';
+}
+
+/* A TWO-STEP CONFIRM RATHER THAN window.confirm().
+ *
+ * Two reasons, and the second is the one that decided it. A native dialog is
+ * modal to the whole browser, so it blocks every timer on the page including
+ * the poll that keeps the chart live - and anything driving this page for a
+ * test stops dead at it with no way through. The second: an in-page confirm
+ * can say WHAT is about to go, and "Erase 13 runs?" is a different question
+ * from "Are you sure?".
+ *
+ * It disarms on a timeout so a half-pressed destructive button does not sit
+ * armed indefinitely, waiting for an unrelated click to land on it. */
+function armConfirm(btn, label, onYes) {
+  if (btn._armed) {
+    clearTimeout(btn._armed);
+    btn._armed = 0;
+    btn.textContent = btn._idle;
+    btn.classList.remove('danger');
+    onYes();
+    return;
+  }
+  btn._idle = btn._idle || btn.textContent;
+  btn.textContent = label;
+  btn.classList.add('danger');
+  btn._armed = setTimeout(() => {
+    btn._armed = 0;
+    btn.textContent = btn._idle;
+    btn.classList.remove('danger');
+  }, 4000);
+}
+
 async function refreshRunList() {
   try {
     const d = await getJson('/api/runs');
+    if (typeof d.free === 'number') {
+      const t = d.total || 0;
+      const used = t ? t - d.free : 0;
+      $('storage-txt').textContent =
+        `storage: ${(d.runs || []).length} run(s) in LittleFS on this board` +
+        `, keeping the newest ${d.keep}` +
+        (t ? `, ${fmtBytes(used)} of ${fmtBytes(t)} used` : '') +
+        ` (${fmtBytes(d.free)} free)`;
+    }
     const sel = $('sel-run');
     const want = sel.value;
     sel.textContent = '';
@@ -937,6 +1201,29 @@ function planParams() {
     });
   }
 
+  // Diode.  It shares the grid-shape and thermal-rest controls with the curve
+  // family, so those read from the same inputs - sending them from anywhere
+  // else would make two forms for one set of fields.
+  //
+  // No `vbe` at all, deliberately: the gate skips the V_BE checks for this
+  // class, so a value sent here would be recorded in meta.json as a base bias
+  // that was never applied to anything.
+  if (mc === '4') {
+    return Object.assign(common, {
+      vce_min: $('f-d-vmin').value.trim(),
+      vce_max: $('f-d-vmax').value.trim(),
+      n_vce: $('f-d-n').value.trim(),
+      ilim_c: $('f-d-ilim').value.trim(),
+      ilim_b: $('f-d-ilimr').value.trim(),
+      p_max_w: $('f-d-pmax').value.trim(),
+      cool_ms: $('f-cool').value.trim(),
+      cool_per_w_ms: $('f-coolw').value.trim(),
+      vce_sweep: $('f-sweep').value,
+      vce_break: $('f-break').value.trim(),
+      vce_n_low: $('f-nlow').value.trim(),
+    });
+  }
+
   return Object.assign(common, {
     vbe: $('f-vbe').value.trim(),
     vce_min: $('f-vcemin').value.trim(),
@@ -960,6 +1247,23 @@ function wire() {
   // another class's form.
   $('f-mclass').addEventListener('change', showClassForm);
   showClassForm();
+
+  $('m-mode').addEventListener('change', monModeShow);
+  monModeShow();
+
+  $('btn-mon').addEventListener('click', () => monApply(!monState.on));
+
+  // Editing a field while it is running re-applies immediately, because the
+  // whole point of a live trace is to turn a knob and watch. Only while it is
+  // running: typing into a stopped form should not start driving an output.
+  ['m-v', 'm-ilim', 'm-win', 'm-mode'].forEach((id) => {
+    $(id).addEventListener('change', () => { if (monState.on) monApply(true); });
+  });
+
+  // Its own timer, not the sweep poll. The sweep polls every 2 s by the
+  // server's own instruction; a trace at that cadence is not a trace.
+  setInterval(monPoll, 1000);
+  monPoll();
 
   $('btn-dry').addEventListener('click', async () => {
     const r = await post('/api/sweep/dryrun', planParams());
@@ -1000,6 +1304,47 @@ function wire() {
          r.ok ? '' : 'bad');
   });
 
+  /* Delete the run on screen.  Enabled only for a stored run - "(live)" is
+   * not a run id, and the one in progress is refused by the server anyway. */
+  $('btn-del').addEventListener('click', () => {
+    const id = $('sel-run').value;
+    if (!id) return;
+    armConfirm($('btn-del'), `Delete run ${id}?`, async () => {
+      const r = await post('/api/run/delete',
+                           { token: token(), id, confirm: 'yes' });
+      if (r.ok) {
+        note('sweepnote', `run ${id} deleted`, '');
+        selectRun(0);
+      } else {
+        note('sweepnote',
+             `delete failed: HTTP ${r.status}` +
+             (r.data && r.data.err ? ' - ' + r.data.err : ''), 'bad');
+      }
+      refreshRunList();
+    });
+  });
+
+  $('btn-erase').addEventListener('click', () => {
+    const n = $('sel-run').options.length - 1;   // less the "(live)" entry
+    armConfirm($('btn-erase'),
+               `Erase ${n} run(s)? This cannot be undone`, async () => {
+      const r = await post('/api/runs/erase',
+                           { token: token(), confirm: 'yes' });
+      if (r.ok && r.data) {
+        note('sweepnote',
+             `erased ${r.data.erased} run(s)` +
+             (r.data.kept ? `, kept ${r.data.kept} in progress` : '') +
+             `, ${fmtBytes(r.data.free)} free`, '');
+        selectRun(0);
+      } else {
+        note('sweepnote',
+             `erase failed: HTTP ${r.status}` +
+             (r.data && r.data.err ? ' - ' + r.data.err : ''), 'bad');
+      }
+      refreshRunList();
+    });
+  });
+
   $('btn-safe').addEventListener('click', async () => {
     const r = await post('/api/smu/safe', { token: token() });
     note('sweepnote', r.ok ? 'outputs safe' : 'safe failed: HTTP ' + r.status,
@@ -1022,6 +1367,12 @@ function wire() {
 
   $('sel-run').addEventListener('change', (ev) => {
     const v = ev.target.value;
+
+    // Delete applies to a STORED run that was explicitly chosen.  "(live)"
+    // follows whatever is running, so there the button has no stable subject
+    // and the server would refuse a run in progress regardless.
+    $('btn-del').disabled = !v;
+
     if (!v) {
       state.following = true;
       if (state.liveRunId) selectRun(state.liveRunId);

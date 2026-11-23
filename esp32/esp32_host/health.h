@@ -36,7 +36,22 @@
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 
-#define HEALTH_MAGIC 0xC0FFEE11UL
+// IT IS A LAYOUT VERSION, NOT JUST A PRESENCE MARKER, AND IT MUST BE BUMPED
+// WHENEVER THE RTC_NOINIT SET BELOW CHANGES.  The guard answers "is this
+// memory ours"; it cannot answer "does it still mean what it meant", and
+// those come apart on exactly one boot: the first one after an OTA that added
+// a variable.  The old image left the magic matching, so the new image takes
+// the record-is-ours branch and reads words it never wrote.
+//
+// That is the same plausible-nonsense failure the guard exists to stop,
+// arriving through the guard itself.  Adding the slave reboot counters would
+// have had the first report after the update claim some arbitrary number of
+// slave reboots, with nothing marking it as unreliable.
+//
+// The cost of a bump is one boot reporting `previous` as "none recorded",
+// which is true: the record that existed was written to a different layout.
+// 0xC0FFEE11 -> 0xC0FFEE12 when the slave fields were added.
+#define HEALTH_MAGIC 0xC0FFEE12UL
 
 // Deliberately NOT static: RTC_NOINIT_ATTR on a static would still work, but
 // these are state of the whole image rather than of one translation unit.
@@ -66,6 +81,33 @@ RTC_NOINIT_ATTR uint8_t  gHealthStage;
 #define HEALTH_STAGE_LINK    5
 #define HEALTH_STAGE_SEQ     6
 #define HEALTH_STAGE_TAIL    7
+
+// THE SLAVE'S HISTORY, KEPT HERE BECAUSE THE SLAVE CANNOT KEEP IT.
+//
+// The RA4M1 can say why it restarted - its reset-status registers are in
+// silicon - but not how its last run ended, because that needs memory
+// outliving a reset and it has none available: every reset there runs the
+// resident bootloader at 0x0000 before the sketch, and that bootloader owns
+// the low SRAM a retained record would sit in.  Measured, not assumed: a
+// record in `.noinit` was read back empty after a plain reset button press
+// while the warm-start flag it was guarded by survived, which places the loss
+// in RAM rather than in the flag.
+//
+// So the observer answers it.  This half survives the slave's resets, already
+// detects every one of them from a millis() that went backwards, and keeps
+// this in the same RTC_NOINIT memory that outlives its own resets - so the
+// count is not lost when this chip restarts either.
+//
+// A POWER CYCLE CLEARS IT, and that is right: the count is "reboots since the
+// rail came up", which is the question worth asking.  Two boards that have
+// both been up for a week and differ by thirty slave reboots are not in the
+// same condition, and nothing else on this instrument would have said so.
+RTC_NOINIT_ATTR uint32_t gSlaveBoots;
+RTC_NOINIT_ATTR uint32_t gSlavePrevUpMs;   // its uptime at its last ping
+RTC_NOINIT_ATTR uint8_t  gSlavePrevEn;     // what IT said was live, not what
+                                           // this side had asked for
+RTC_NOINIT_ATTR uint16_t gSlavePrevPoint;
+RTC_NOINIT_ATTR uint32_t gSlavePrevRunId;
 
 // Snapshot of the above as it was on the PREVIOUS boot, taken once in
 // healthBegin() before the live copies start being overwritten.  Without this
@@ -122,6 +164,17 @@ static void healthBegin(void) {
   // is not ours and must not be reported as though it were.
   if (r == ESP_RST_POWERON || gHealthMagic != HEALTH_MAGIC) {
     gHealthPrevValid = false;
+
+    // The slave's count lives in the same unguarded memory, so it has to be
+    // initialized on exactly the same condition.  Leaving it out would let a
+    // cold boot report whatever those four words happened to hold as a reboot
+    // count, which is the failure HEALTH_MAGIC exists to prevent - one field
+    // short of covering everything it guards.
+    gSlaveBoots     = 0;
+    gSlavePrevUpMs  = 0;
+    gSlavePrevEn    = 0;
+    gSlavePrevPoint = 0;
+    gSlavePrevRunId = 0;
   } else {
     gHealthPrevValid = true;
     gHealthPrevPhase = gHealthPhase;
@@ -191,6 +244,56 @@ static void healthPreviousSummary(char *buf, size_t cap) {
            (unsigned)gHealthPrevPhase, (unsigned)gHealthPrevPoint,
            (unsigned long)gHealthPrevRunId,
            (unsigned long)(gHealthPrevUpMs / 1000UL));
+}
+
+// Call when linkTakeSlaveReboot() reports one.  `upMs` is the slave's own
+// millis() at its last ping and `enMask` what it last echoed as live, both
+// read before the link is re-seeded - after that they describe the new run.
+static void healthSlaveRebooted(uint32_t upMs, uint8_t enMask) {
+  gSlaveBoots++;
+  gSlavePrevUpMs  = upMs;
+  gSlavePrevEn    = enMask;
+
+  // THE HOST'S SWEEP POSITION WHEN IT NOTICED, WHICH IS NOT QUITE WHEN IT
+  // HAPPENED.  A reboot is detected at the next ping, up to LINK_PING_MS
+  // later, so this names where this side had got to rather than the exact
+  // point the slave died on.  Said plainly in the reported string too - a
+  // field that implies more precision than it has is worse than a coarser
+  // one that admits it.
+  gSlavePrevPoint = gHealthPoint;
+  gSlavePrevRunId = gHealthRunId;
+}
+
+// The slave's history as one line, for the whoami report.  Same buffer-and-
+// function seam as healthPreviousSummary(), for the same single-TU reason.
+static void healthSlaveSummary(char *buf, size_t cap) {
+  if (!buf || !cap) return;
+
+  // NO REBOOTS IS A RESULT, NOT A MISSING VALUE.  "none seen" and a field
+  // that is absent because nobody looked are different states, and only the
+  // first is worth reading.
+  if (!gSlaveBoots) {
+    snprintf(buf, cap, "no reboots seen since this host powered up");
+    return;
+  }
+
+  char outs[20];
+  if (gSlavePrevEn) {
+    // The one that is not merely diagnostic.  A reset does not reach the SMU
+    // boards: their DACs hold whatever they were last given, so a slave that
+    // went while outputs were live left a DUT biased with nobody watching
+    // until its setup() safed everything.  Nothing else records that.
+    snprintf(outs, sizeof(outs), "ARMED 0x%02X", (unsigned)gSlavePrevEn);
+  } else {
+    snprintf(outs, sizeof(outs), "safe");
+  }
+
+  snprintf(buf, cap,
+           "%lu reboot(s) seen; last after %lu s up, outputs %s, "
+           "host near point %u of run %lu",
+           (unsigned long)gSlaveBoots,
+           (unsigned long)(gSlavePrevUpMs / 1000UL), outs,
+           (unsigned)gSlavePrevPoint, (unsigned long)gSlavePrevRunId);
 }
 
 // Call from the sweep pump, every pass.  Cheap on purpose: six stores to RTC

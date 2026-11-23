@@ -886,6 +886,11 @@ static void pumpLink(void) {
 /* ----------------------------------------------------------------- main --- */
 
 void setup(void) {
+  // FIRST, BEFORE ANYTHING ELSE CAN CLEAR WHAT IT READS.  The reset-cause
+  // flags are sticky and have to be read before they are cleared.  Nothing
+  // here needs a peripheral, so there is no reason for it to be later.
+  ioResetBegin();
+
   // USB console first, so a board that cannot talk to its host can still say
   // why.  Bounded wait: nothing here depends on anyone being attached.
   Serial.begin(115200);

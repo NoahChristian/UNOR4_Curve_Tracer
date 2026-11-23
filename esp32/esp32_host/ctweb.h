@@ -493,8 +493,10 @@ static void ctwebRoutes(WebServer &server) {
       if (n <= 0 || n >= (int)sizeof(b)) break;
     }
     if (n > 0 && n < (int)sizeof(b)) {
-      n += snprintf(b + n, sizeof(b) - n, "],\"keep\":%d,\"free\":%lu}",
-                    RUNSTORE_KEEP_RUNS, (unsigned long)runstoreFreeBytes());
+      n += snprintf(b + n, sizeof(b) - n,
+                    "],\"keep\":%d,\"free\":%lu,\"total\":%lu}",
+                    RUNSTORE_KEEP_RUNS, (unsigned long)runstoreFreeBytes(),
+                    (unsigned long)runstoreTotalBytes());
     }
     ctSendJson(200, b, n, sizeof(b));
   });
@@ -548,5 +550,130 @@ static void ctwebRoutes(WebServer &server) {
     const bool ok = runstoreRemove(id);
     gCtSrv->send(ok ? 200 : 404, "application/json",
                  ok ? "{\"deleted\":true}" : "{\"err\":\"no such run\"}");
+  });
+
+  // ERASE EVERY STORED RUN.  Same token and the same explicit confirm=yes as
+  // the single delete, because this is the same action applied wholesale and
+  // a wholesale version of a guarded action does not get to be less guarded.
+  //
+  // IDS ARE COLLECTED BEFORE ANY REMOVAL, not walked while deleting.  The
+  // index is rebuilt by a directory listing, so removing during the walk
+  // moves the ground under it and skips entries - the kind of loop that
+  // appears to work because the leftovers look like the run in progress.
+  //
+  // A run in progress is SKIPPED, not refused.  Refusing the whole call over
+  // one live run would mean the button does nothing at the exact moment
+  // somebody is trying to free space, and the reply says how many it left.
+  // THE LIVE TRACE.  Ungated for reading - it is a view of what the outputs
+  // are already doing - and token-gated for anything that drives them, which
+  // is the same line every other route here draws.
+  server.on("/api/monitor", HTTP_GET, []() {
+    char b[256];
+    const int n = monStateJson(b, sizeof(b));
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
+  // Samples only, so the poll that keeps a chart moving is not also dragging
+  // the state block along behind it every time.
+  server.on("/api/monitor/data", HTTP_GET, []() {
+    static char b[8192];      // static: 8 kB does not belong on a task stack
+    const uint32_t from = gCtSrv->hasArg("from")
+                        ? (uint32_t)strtoul(gCtSrv->arg("from").c_str(), NULL, 10)
+                        : 0UL;
+    const int n = monSamplesJson(b, sizeof(b), from);
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
+  server.on("/api/monitor", HTTP_POST, []() {
+    if (!ctTokenOk()) { ctDeny(); return; }
+
+    const bool on = (gCtSrv->arg("on") != "0");
+    const uint8_t slot = (uint8_t)gCtSrv->arg("slot").toInt();
+    const uint8_t ret  = gCtSrv->hasArg("ret")
+                       ? (uint8_t)gCtSrv->arg("ret").toInt() : (uint8_t)(slot ^ 1);
+    const uint8_t mode = (gCtSrv->arg("mode") == "i") ? MON_MODE_I : MON_MODE_V;
+    const float   v    = gCtSrv->arg("v").toFloat();
+    const float   ilim = gCtSrv->arg("ilim").toFloat();
+    const uint32_t win = gCtSrv->hasArg("window_s")
+                       ? (uint32_t)gCtSrv->arg("window_s").toInt() : 60UL;
+
+    if (on) {
+      // THE SAME WINDOW AND COMPLIANCE LIMITS THE PLAN GATES USE.  A manual
+      // setpoint that could reach somewhere a planned one is refused would
+      // make the gates advisory - the DUT does not know which route the
+      // volts arrived by.
+      if (slot == ret || slot >= LINK_MAX_SLOTS || ret >= LINK_MAX_SLOTS) {
+        gCtSrv->send(400, "application/json",
+                     "{\"err\":\"slot and ret must differ and be 0..7\"}");
+        return;
+      }
+      const uint8_t mask = linkSlotMask();
+      if (!(mask & (1u << slot)) || !(mask & (1u << ret))) {
+        gCtSrv->send(400, "application/json",
+                     "{\"err\":\"a requested slot is not in the inventory\"}");
+        return;
+      }
+      if (isnan(v) || v < GATE_V_MIN || v > GATE_V_MAX) {
+        char e[96];
+        snprintf(e, sizeof(e), "{\"err\":\"v=%.4f outside %.1f..%.1f\"}",
+                 (double)v, (double)GATE_V_MIN, (double)GATE_V_MAX);
+        gCtSrv->send(400, "application/json", e);
+        return;
+      }
+      if (isnan(ilim) || ilim < GATE_ILIM_MIN_A || ilim > GATE_ILIM_MAX_A) {
+        char e[112];
+        snprintf(e, sizeof(e),
+                 "{\"err\":\"ilim=%.6f outside %.3f..%.3f\"}",
+                 (double)ilim, (double)GATE_ILIM_MIN_A,
+                 (double)GATE_ILIM_MAX_A);
+        gCtSrv->send(400, "application/json", e);
+        return;
+      }
+    }
+
+    if (!monSet(on, slot, ret, mode, v, ilim, win)) {
+      char e[96];
+      snprintf(e, sizeof(e),
+               "{\"err\":\"run %lu owns the outputs\"}",
+               (unsigned long)seqRunId());
+      gCtSrv->send(409, "application/json", e);
+      return;
+    }
+
+    char b[256];
+    const int n = monStateJson(b, sizeof(b));
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
+  server.on("/api/runs/erase", HTTP_POST, []() {
+    if (!ctTokenOk()) { ctDeny(); return; }
+    if (gCtSrv->arg("confirm") != "yes") {
+      gCtSrv->send(400, "application/json",
+                   "{\"err\":\"confirm=yes required\"}");
+      return;
+    }
+
+    uint32_t ids[RUNSTORE_KEEP_RUNS + 4];
+    uint16_t n = 0;
+    const uint16_t cnt = runstoreRunCount();
+    for (uint16_t i = 0; i < cnt && n < (uint16_t)(sizeof(ids) / sizeof(ids[0]));
+         i++) {
+      uint32_t id = 0;
+      if (runstoreRunIdAt(i, &id)) ids[n++] = id;
+    }
+
+    uint16_t gone = 0, kept = 0;
+    for (uint16_t i = 0; i < n; i++) {
+      if (seqRunning() && ids[i] == seqRunId()) { kept++; continue; }
+      if (runstoreRemove(ids[i])) gone++;
+    }
+
+    char b[128];
+    snprintf(b, sizeof(b),
+             "{\"erased\":%u,\"kept\":%u,\"free\":%lu,\"total\":%lu}",
+             (unsigned)gone, (unsigned)kept,
+             (unsigned long)runstoreFreeBytes(),
+             (unsigned long)runstoreTotalBytes());
+    gCtSrv->send(200, "application/json", b);
   });
 }

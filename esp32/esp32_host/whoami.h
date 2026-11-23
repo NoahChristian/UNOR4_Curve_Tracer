@@ -51,3 +51,9 @@ void whoamiReport(whoami_emit_fn emit, void *ctx, int major);
 // The appid line on its own, for a one-line "which board is this".  Shares
 // its bytes with the report's appid line rather than spelling it twice.
 const char *whoamiAppid(void);
+
+// The slave's reboot history, which this half keeps because that half cannot
+// (see whoami.cpp).  Settable rather than assembled at begin, being the one
+// field here that changes while the image runs.  An empty or unset value
+// omits the field rather than reporting an empty one.
+void whoamiSetSlave(const char *line);
