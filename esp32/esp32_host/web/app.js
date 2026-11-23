@@ -1201,6 +1201,92 @@ function showClassForm() {
   });
 }
 
+/* ---------------------------------------------------------- defaults --- */
+/*
+ * THE FORM, LOADED FROM WHAT THE BOARD WILL ACTUALLY USE.
+ *
+ * The firmware holds ONE CtPlan as its defaults, and every plan that arrives
+ * is that struct with the caller's fields laid over it. So this reads it back
+ * and fills the form, rather than the markup values being a second opinion
+ * about what a sensible plan is.
+ *
+ * CLASS-SPECIFIC FIELDS ARE APPLIED ONLY FOR THE SAVED CLASS, and that is
+ * forced by the struct rather than chosen here: a plan has one vce_min, while
+ * the form has three boxes for it - curve, cross-channel and diode. Filling
+ * all three from one number would put a diode's 0.9 V into the curve family's
+ * V_CE max. So the saved mclass decides which boxes get the stored values and
+ * the rest keep their markup defaults.
+ */
+const PLAN_TO_FORM = {
+  common: {
+    mclass: 'f-mclass', slot_base: 'f-slotb', slot_coll: 'f-slotc',
+    settle_ms: 'f-settle', order: 'f-order',
+  },
+  0: {
+    vce_min: 'f-vcemin', vce_max: 'f-vcemax', n_vce: 'f-nvce',
+    ilim_coll_a: 'f-ilimc', ilim_base_a: 'f-ilimb', p_max_w: 'f-pmax',
+    cool_ms: 'f-cool', cool_per_w_ms: 'f-coolw', vce_sweep: 'f-sweep',
+    vce_break: 'f-break', vce_n_low: 'f-nlow',
+  },
+  1: {
+    vce_max: 'f-th-vce', vce_low: 'f-th-vcelow', base_s: 'f-th-base',
+    step_s: 'f-th-step', relax_s: 'f-th-relax', hold_power: 'f-th-hold',
+  },
+  2: { n_samples: 'f-nz-n', noise_v: 'f-nz-v' },
+  3: {
+    vce_min: 'f-sl-min', vce_max: 'f-sl-max', n_vce: 'f-sl-n',
+    selflin_ilim_a: 'f-sl-ilim',
+  },
+  4: {
+    vce_min: 'f-d-vmin', vce_max: 'f-d-vmax', n_vce: 'f-d-n',
+    ilim_coll_a: 'f-d-ilim', ilim_base_a: 'f-d-ilimr', p_max_w: 'f-d-pmax',
+    cool_ms: 'f-cool', cool_per_w_ms: 'f-coolw', vce_sweep: 'f-sweep',
+    vce_break: 'f-break', vce_n_low: 'f-nlow',
+  },
+};
+
+function setField(id, v) {
+  const el = $(id);
+  if (!el || v === undefined || v === null) return;
+  el.value = String(v);
+}
+
+function applyPlanToForm(plan) {
+  if (!plan) return;
+  const mc = String(plan.mclass | 0);
+
+  for (const [k, id] of Object.entries(PLAN_TO_FORM.common)) {
+    setField(id, plan[k]);
+  }
+  for (const [k, id] of Object.entries(PLAN_TO_FORM[mc] || {})) {
+    setField(id, plan[k]);
+  }
+
+  // vbe is a list in the plan and text in the form, and it feeds two
+  // different boxes: the family's whole list, or the thermal class's single
+  // held value.
+  if (Array.isArray(plan.vbe) && plan.vbe.length) {
+    if (mc === '1') {
+      setField('f-th-vbe', plan.vbe[0].toFixed(3));
+    } else if (mc === '0') {
+      setField('f-vbe', plan.vbe.map((v) => v.toFixed(3)).join(','));
+    }
+  }
+
+  showClassForm();
+}
+
+async function loadDefaults() {
+  try {
+    const d = await getJson('/api/sweep/defaults');
+    applyPlanToForm(d.plan);
+    note('defnote', d.stored ? 'loaded from flash'
+                             : 'built-in defaults (nothing saved yet)');
+  } catch (_) {
+    note('defnote', 'could not read the saved defaults', 'bad');
+  }
+}
+
 function planParams() {
   const mc = $('f-mclass').value;
 
@@ -1299,6 +1385,37 @@ function wire() {
   // another class's form.
   $('f-mclass').addEventListener('change', showClassForm);
   showClassForm();
+
+  // AFTER showClassForm(), because it sets the class itself and then shows
+  // that class's fields. Doing it first would leave the previous class's
+  // fieldsets on screen holding the new class's numbers.
+  loadDefaults();
+
+  $('btn-savedef').addEventListener('click', async () => {
+    // planParams() - the SAME object /api/sweep would receive, so what is
+    // stored is what would have run rather than a second encoding of it.
+    const r = await post('/api/sweep/defaults', planParams());
+    if (r.ok) {
+      note('defnote', 'saved; this is what the form loads next time');
+      note('sweepnote', 'defaults saved to flash', '');
+    } else {
+      note('defnote', `save failed: HTTP ${r.status}` +
+           (r.data && r.data.err ? ' - ' + r.data.err : ''), 'bad');
+    }
+  });
+
+  $('btn-cleardef').addEventListener('click', () => {
+    armConfirm($('btn-cleardef'), 'Discard the saved defaults?', async () => {
+      const r = await post('/api/sweep/defaults',
+                           { token: token(), clear: 'yes' });
+      if (r.ok) {
+        await loadDefaults();
+        note('sweepnote', 'built-in defaults restored', '');
+      } else {
+        note('defnote', `restore failed: HTTP ${r.status}`, 'bad');
+      }
+    });
+  });
 
   $('m-mode').addEventListener('change', monModeShow);
   monModeShow();

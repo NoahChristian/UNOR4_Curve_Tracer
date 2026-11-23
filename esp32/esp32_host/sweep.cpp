@@ -5,6 +5,7 @@
 
 #include <math.h>
 #include <orderpolicy.h>
+#include <Preferences.h>
 
 #include "link.h"
 #include "runstore.h"
@@ -113,7 +114,119 @@ static float     gVbeNow     = 0.0f;
 
 /* --------------------------------------------------------------- gates --- */
 
+/* ------------------------------------------------------- saved defaults --- */
+//
+// WHAT A PLAN STARTS AS, KEPT ACROSS A REBOOT.  Every plan that arrives is
+// built by filling in the defaults and then overlaying whatever the caller
+// sent, so making the defaults settable makes the whole form settable without
+// a second mechanism: the web page, a dry run and tools/runclass.py all
+// inherit it, and a field nobody sent still has a considered value rather
+// than a compiled-in one.
+//
+// NOT VALIDATED ON LOAD, DELIBERATELY.  The gates are the validator and they
+// already run at ARM and at /api/sweep/dryrun, where the link is up and the
+// inventory is known - neither of which is true at boot. A saved default
+// that is out of range gets refused by name when it is used, which is a
+// better failure than this file silently substituting something else and
+// reporting a plan nobody asked for.
+//
+// THE SIZE AND A CRC GUARD THE BLOB, AND THE SIZE IS THE VERSION.  Add a
+// field to CtPlan and sizeof changes, the stored record stops matching, and
+// the compiled defaults come back - which is the right answer, because the
+// new field would otherwise read as whatever those bytes happened to be.
+#define SEQ_DEF_MAGIC  0x43544431UL     /* 'CTD1' */
+#define SEQ_DEF_NS     "ctrace"
+#define SEQ_DEF_KEY    "plan_def"
+
+typedef struct {
+  uint32_t magic;
+  uint16_t size;          // sizeof(CtPlan) when written
+  uint16_t pad;
+  uint32_t crc;           // over the plan bytes only
+  CtPlan   plan;
+} SeqDefRec;
+
+static CtPlan gSeqDef;              // what seqPlanDefaults() hands out
+static bool   gSeqDefLoaded = false;
+static bool   gSeqDefStored = false; // true when it came from flash
+
+static uint32_t seqCrc32(const uint8_t *d, size_t n) {
+  uint32_t c = 0xFFFFFFFFUL;
+  for (size_t i = 0; i < n; i++) {
+    c ^= d[i];
+    for (int k = 0; k < 8; k++) {
+      c = (c >> 1) ^ (0xEDB88320UL & (uint32_t)(-(int32_t)(c & 1)));
+    }
+  }
+  return ~c;
+}
+
+// The compiled-in starting point.  Separate from seqPlanDefaults() so that
+// "restore the factory settings" has something to restore.
+static void seqPlanCompiled(CtPlan *p);
+
+void seqDefaultsBegin(void) {
+  seqPlanCompiled(&gSeqDef);
+  gSeqDefLoaded = true;
+  gSeqDefStored = false;
+
+  Preferences prefs;
+  if (!prefs.begin(SEQ_DEF_NS, true)) return;    // read-only; absent is fine
+  SeqDefRec rec;
+  const size_t got = prefs.getBytes(SEQ_DEF_KEY, &rec, sizeof(rec));
+  prefs.end();
+
+  if (got != sizeof(rec)) return;
+  if (rec.magic != SEQ_DEF_MAGIC || rec.size != (uint16_t)sizeof(CtPlan)) return;
+  if (rec.crc != seqCrc32((const uint8_t *)&rec.plan, sizeof(CtPlan))) return;
+
+  gSeqDef = rec.plan;
+  gSeqDefStored = true;
+}
+
+bool seqDefaultsSave(const CtPlan *p) {
+  if (!p) return false;
+
+  SeqDefRec rec;
+  memset(&rec, 0, sizeof(rec));
+  rec.magic = SEQ_DEF_MAGIC;
+  rec.size  = (uint16_t)sizeof(CtPlan);
+  rec.plan  = *p;
+  rec.crc   = seqCrc32((const uint8_t *)&rec.plan, sizeof(CtPlan));
+
+  Preferences prefs;
+  if (!prefs.begin(SEQ_DEF_NS, false)) return false;
+  const size_t put = prefs.putBytes(SEQ_DEF_KEY, &rec, sizeof(rec));
+  prefs.end();
+  if (put != sizeof(rec)) return false;
+
+  gSeqDef = *p;
+  gSeqDefStored = true;
+  return true;
+}
+
+bool seqDefaultsClear(void) {
+  Preferences prefs;
+  if (prefs.begin(SEQ_DEF_NS, false)) {
+    prefs.remove(SEQ_DEF_KEY);
+    prefs.end();
+  }
+  seqPlanCompiled(&gSeqDef);
+  gSeqDefStored = false;
+  return true;
+}
+
+bool seqDefaultsStored(void) { return gSeqDefStored; }
+
 void seqPlanDefaults(CtPlan *p) {
+  if (!p) return;
+  // Before setup() has run - a unit test, or an early caller - fall back to
+  // the compiled values rather than handing out a zeroed struct.
+  if (!gSeqDefLoaded) { seqPlanCompiled(p); return; }
+  *p = gSeqDef;
+}
+
+static void seqPlanCompiled(CtPlan *p) {
   if (!p) return;
   memset(p, 0, sizeof(*p));
   p->slot_base   = 1;
@@ -145,6 +258,44 @@ void seqPlanDefaults(CtPlan *p) {
   p->vce_break   = 0.5f;           // only consulted by the piecewise kinds
   p->vce_n_low   = 0;              // 0 means "half the points", filled at arm
   p->p_max_w     = 0.300f;
+}
+
+// The plan as a JSON object.  Moved here from runstore.cpp's meta writer so
+// that the saved-defaults route serves the SAME object a stored run records;
+// two writers for one struct would drift the first time a field moved, and
+// the drift would show up as a form that loads one value and a meta.json that
+// records another.
+int seqPlanJson(const CtPlan *p, char *b, size_t cap) {
+  if (!p || !b || !cap) return 0;
+
+  int n = snprintf(b, cap,
+    "{\"mclass\":%u,\"slot_base\":%u,\"slot_coll\":%u,"
+    "\"vce_min\":%.4f,\"vce_max\":%.4f,\"n_vce\":%u,"
+    "\"ilim_coll_a\":%.6f,\"ilim_base_a\":%.6f,"
+    "\"order\":%u,\"settle_ms\":%lu,"
+    "\"cool_ms\":%lu,\"cool_per_w_ms\":%lu,"
+    "\"vce_sweep\":%u,\"vce_break\":%.4f,\"vce_n_low\":%u,"
+    "\"vce_low\":%.4f,\"base_s\":%lu,\"step_s\":%lu,\"relax_s\":%lu,"
+    "\"hold_power\":%u,\"n_samples\":%u,\"noise_v\":%.4f,"
+    "\"selflin_ilim_a\":%.6f,"
+    "\"p_max_w\":%.4f,\"vbe\":[",
+    p->mclass, p->slot_base, p->slot_coll,
+    (double)p->vce_min, (double)p->vce_max, p->n_vce,
+    (double)p->ilim_coll_a, (double)p->ilim_base_a,
+    p->order, (unsigned long)p->settle_ms,
+    (unsigned long)p->cool_ms, (unsigned long)p->cool_per_w_ms,
+    p->vce_sweep, (double)p->vce_break, p->vce_n_low,
+    (double)p->vce_low, (unsigned long)p->base_s,
+    (unsigned long)p->step_s, (unsigned long)p->relax_s,
+    p->hold_power, p->n_samples, (double)p->noise_v,
+    (double)p->selflin_ilim_a,
+    (double)p->p_max_w);
+
+  for (uint8_t i = 0; i < p->n_vbe && n > 0 && n < (int)cap; i++) {
+    n += snprintf(b + n, cap - n, "%s%.4f", i ? "," : "", (double)p->vbe[i]);
+  }
+  if (n > 0 && n < (int)cap) n += snprintf(b + n, cap - n, "]}");
+  return n;
 }
 
 const char *seqGateName(uint8_t g) {

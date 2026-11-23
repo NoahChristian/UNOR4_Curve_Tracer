@@ -346,6 +346,40 @@ Past the knee the compliance limit is the only thing setting the current — at
 gate refuses a return limit below the forward one, which would otherwise make
 the instrument its own knee.
 
+## Saving the sweep settings
+
+**Save as defaults** at the bottom of the Measurement panel stores the form as
+the plan every later plan starts from, in NVS, surviving reboots and OTA
+updates. **Restore built-in defaults** puts the compiled values back.
+
+```
+GET  /api/sweep/defaults                      ungated; it is a readback
+POST /api/sweep/defaults?token=               saves the posted plan
+POST /api/sweep/defaults?token=&clear=yes     back to compiled
+```
+
+It works by making `seqPlanDefaults()` return the saved plan, so everything
+that builds one inherits it — the web form, a dry run, `tools/runclass.py` —
+without any of them knowing this exists.
+
+**One plan is stored, not one per class.** The firmware holds a single
+`CtPlan` and the defaults *are* that struct. Saving while the diode form is up
+stores the diode plan; switching class and saving replaces it. The form
+therefore fills only the saved class's fields and leaves the others at their
+built-in values — a plan has one `vce_min` while the form has three boxes for
+it, and filling all three from one number would put a diode's 0.9 V into the
+curve family's V_CE max.
+
+**Saving does not run the gates, deliberately.** They need the link up and the
+inventory read, neither of which is true at boot. A default that would be
+refused is refused *by name* at `/api/sweep/dryrun`, where the reply can say
+which gate and why — better than being quietly rejected here with neither.
+
+The record is guarded by a magic, a CRC32 and `sizeof(CtPlan)`. **The size is
+the version:** add a field and the stored record stops matching, so the
+compiled defaults come back rather than the new field reading as whatever
+those bytes happened to be.
+
 ## Driving a run from a script
 
 Two tools, deliberately mirroring each other — same arguments, same order of

@@ -112,37 +112,21 @@ uint32_t runstoreOpen(const CtPlan *p) {
   // uint32_t was handed to a %.3f.  Which is exactly the defect -Wformat=2
   // exists to catch, so the real lesson is that this file was last compiled
   // before that flag was added rather than that the flag failed.
+  // THE PLAN OBJECT COMES FROM seqPlanJson(), NOT FROM A COPY HERE.  It used
+  // to be spelled out in this function, and the saved-defaults route needed
+  // the same object - so one of the two would have gone stale the first time
+  // a field was added, and the symptom would have been a form loading one
+  // value while meta.json recorded another.  The comment above about eight
+  // arguments and five specifiers is what a second copy of this costs.
   char buf[1024];
   int n = snprintf(buf, sizeof(buf),
-    "{\"run_id\":%lu,\"verdict\":null,\"why\":\"\","
-    "\"plan\":{\"mclass\":%u,\"slot_base\":%u,\"slot_coll\":%u,"
-    "\"vce_min\":%.4f,\"vce_max\":%.4f,\"n_vce\":%u,"
-    "\"ilim_coll_a\":%.6f,\"ilim_base_a\":%.6f,"
-    "\"order\":%u,\"settle_ms\":%lu,"
-    "\"cool_ms\":%lu,\"cool_per_w_ms\":%lu,"
-    "\"vce_sweep\":%u,\"vce_break\":%.4f,\"vce_n_low\":%u,"
-    "\"vce_low\":%.4f,\"base_s\":%lu,\"step_s\":%lu,\"relax_s\":%lu,"
-    "\"hold_power\":%u,\"n_samples\":%u,\"noise_v\":%.4f,"
-    "\"selflin_ilim_a\":%.6f,"
-    "\"p_max_w\":%.4f,\"vbe\":[",
-    (unsigned long)id, p->mclass, p->slot_base, p->slot_coll,
-    (double)p->vce_min, (double)p->vce_max, p->n_vce,
-    (double)p->ilim_coll_a, (double)p->ilim_base_a,
-    p->order, (unsigned long)p->settle_ms,
-    (unsigned long)p->cool_ms, (unsigned long)p->cool_per_w_ms,
-    p->vce_sweep, (double)p->vce_break, p->vce_n_low,
-    (double)p->vce_low, (unsigned long)p->base_s,
-    (unsigned long)p->step_s, (unsigned long)p->relax_s,
-    p->hold_power, p->n_samples, (double)p->noise_v,
-    (double)p->selflin_ilim_a,
-    (double)p->p_max_w);
-
-  for (uint8_t i = 0; i < p->n_vbe && n > 0 && n < (int)sizeof(buf); i++) {
-    n += snprintf(buf + n, sizeof(buf) - n, "%s%.4f",
-                  i ? "," : "", (double)p->vbe[i]);
+                   "{\"run_id\":%lu,\"verdict\":null,\"why\":\"\",\"plan\":",
+                   (unsigned long)id);
+  if (n > 0 && n < (int)sizeof(buf)) {
+    n += seqPlanJson(p, buf + n, sizeof(buf) - n);
   }
   if (n > 0 && n < (int)sizeof(buf)) {
-    n += snprintf(buf + n, sizeof(buf) - n, "]},\"cal\":{");
+    n += snprintf(buf + n, sizeof(buf) - n, ",\"cal\":{");
   }
 
   // THE CAL SNAPSHOT IS PART OF THE RECORD.  Without it a stored run's codes

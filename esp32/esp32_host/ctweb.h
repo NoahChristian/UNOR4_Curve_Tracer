@@ -468,6 +468,60 @@ static void ctwebRoutes(WebServer &server) {
     ctSendJson(200, b, n, sizeof(b));
   });
 
+  // WHAT A PLAN STARTS AS.  Ungated for reading - it is a settings readback,
+  // and the form needs it before anybody has typed a token.
+  server.on("/api/sweep/defaults", HTTP_GET, []() {
+    CtPlan p;
+    seqPlanDefaults(&p);
+    char b[1024];
+    int n = snprintf(b, sizeof(b), "{\"stored\":%s,\"plan\":",
+                     seqDefaultsStored() ? "true" : "false");
+    if (n > 0 && n < (int)sizeof(b)) n += seqPlanJson(&p, b + n, sizeof(b) - n);
+    if (n > 0 && n < (int)sizeof(b)) n += snprintf(b + n, sizeof(b) - n, "}");
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
+  // SAVE THE POSTED PLAN AS THE DEFAULTS, parsed by the SAME ctPlanFromArgs()
+  // a real sweep uses.  That is the point: the form sends exactly the fields
+  // it would send to /api/sweep, so what gets saved is what would have run,
+  // not a second encoding of it that could disagree.
+  //
+  // NOT GATED ON seqRunning().  Saving touches no output and no sequencer
+  // state - it writes a starting point for the NEXT plan - so refusing it
+  // during a sweep would be a rule with nothing behind it.
+  server.on("/api/sweep/defaults", HTTP_POST, []() {
+    if (!ctTokenOk()) { ctDeny(); return; }
+
+    if (gCtSrv->arg("clear") == "yes") {
+      seqDefaultsClear();
+      gCtSrv->send(200, "application/json",
+                   "{\"stored\":false,\"note\":\"compiled defaults restored\"}");
+      return;
+    }
+
+    CtPlan p;
+    if (!ctPlanFromArgs(&p)) {
+      gCtSrv->send(400, "application/json", "{\"err\":\"could not parse\"}");
+      return;
+    }
+
+    // SAVED WITHOUT RUNNING THE GATES, and that is deliberate - see sweep.h.
+    // The gates need the link up and the inventory read; this route can be
+    // called with the slave down. A default that would be refused gets
+    // refused by name at dry run, where the refusal can say which gate and
+    // why, instead of being quietly rejected here with neither.
+    if (!seqDefaultsSave(&p)) {
+      gCtSrv->send(500, "application/json", "{\"err\":\"could not write\"}");
+      return;
+    }
+
+    char b[1024];
+    int n = snprintf(b, sizeof(b), "{\"stored\":true,\"plan\":");
+    if (n > 0 && n < (int)sizeof(b)) n += seqPlanJson(&p, b + n, sizeof(b) - n);
+    if (n > 0 && n < (int)sizeof(b)) n += snprintf(b + n, sizeof(b) - n, "}");
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
   server.on("/api/sweep/abort", HTTP_POST, []() {
     if (!ctTokenOk()) { ctDeny(); return; }
     if (!seqRunning()) {

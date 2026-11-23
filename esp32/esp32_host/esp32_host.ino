@@ -199,6 +199,14 @@ void setup(void) {
     USBSerial.println("[host] LittleFS did not mount; runs cannot be stored");
   }
 
+  // BEFORE ANY ROUTE CAN BUILD A PLAN.  seqPlanDefaults() hands out the
+  // compiled values until this runs, so a request arriving first would get a
+  // plan built from the wrong starting point and report it as accepted.
+  seqDefaultsBegin();
+  if (seqDefaultsStored()) {
+    USBSerial.println("[host] plan defaults loaded from flash");
+  }
+
   // AFTER otaBegin(), so an unconfirmed image that cannot associate still
   // reverts.  Non-blocking: wifipBegin() starts the attempt and returns, and
   // wifipService() finishes it from loop().  Nothing in setup() waits for a

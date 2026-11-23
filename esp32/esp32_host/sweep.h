@@ -315,7 +315,29 @@ typedef struct {
 
 // Fill a plan with the bring-up defaults.  Convenience for the HTTP layer,
 // not a substitute for the gates - a defaulted plan is still gated.
+// What a plan starts as, before the caller's fields are overlaid.  Returns
+// the SAVED defaults when there are any, so everything that builds a plan -
+// the web form, a dry run, tools/runclass.py - inherits them without knowing
+// this exists.
 void        seqPlanDefaults(CtPlan *p);
+
+// Load the saved defaults.  Call once from setup(), before anything builds a
+// plan; until it runs, seqPlanDefaults() hands out the compiled values.
+void        seqDefaultsBegin(void);
+
+// Persist a plan as the new defaults, or drop back to the compiled ones.
+// Saving does NOT validate: the gates are the validator and they run where
+// the link and the inventory are known, so a bad saved default is refused by
+// name when used rather than silently replaced here.
+bool        seqDefaultsSave(const CtPlan *p);
+bool        seqDefaultsClear(void);
+bool        seqDefaultsStored(void);     // true if they came from flash
+
+// The plan as a JSON object, `{...}` with no trailing comma.  ONE
+// DEFINITION, used by the run's meta.json and by the defaults route: two
+// serializers for one struct is the drift this repo has already paid for.
+// Returns the length written, or a value >= cap if it did not fit.
+int         seqPlanJson(const CtPlan *p, char *b, size_t cap);
 
 // Run every gate against a plan without touching hardware.  Returns 0 on
 // pass, or a non-zero gate id; seqGateName() names it and seqGateWhy() gives

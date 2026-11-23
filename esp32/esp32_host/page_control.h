@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "5edc9a0e"
-#define PAGE_CONTROL_BYTES 19822
+#define PAGE_CONTROL_BUILD "1156e70b"
+#define PAGE_CONTROL_BYTES 20438
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -433,6 +433,18 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
     <button id="btn-safe" class="danger">Outputs safe</button>
   </p>
 
+  <!-- ONE PLAN IS SAVED, NOT ONE PER CLASS, because the firmware holds one
+       CtPlan and the defaults are literally that struct. Saving while the
+       diode form is up stores the diode plan; switching class and saving
+       again replaces it. The alternative - five stored plans - would be a
+       second model of what a plan is, kept only in the browser. -->
+  <p class="actions">
+    <button id="btn-savedef" type="button">Save as defaults</button>
+    <button id="btn-cleardef" type="button" class="link">Restore built-in
+      defaults</button>
+    <span class="hint" id="defnote">&nbsp;</span>
+  </p>
+
   <p class="note" id="sweepnote">
     A dry run touches no hardware: it runs the same gates the sweep runs and
     reports what they say.
@@ -457,7 +469,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.763800.js"></script>
+<script src="/a/app.ca41f5.js"></script>
 </body>
 </html>
 )HTMLTPL";
