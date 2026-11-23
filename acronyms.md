@@ -19,6 +19,33 @@ question, and it is asked of `README.md` and `ARCHITECTURE.md` only — not of
 every dated capture under `docs/`, where the convention is to leave a measured
 result as it was written.
 
+## The gate, and installing it in a fresh clone
+
+`--staged` runs from this repository's `.git/hooks/pre-commit`, after the
+secrets and spelling gates. **A hook is per-clone and is not tracked**, so a
+fresh clone has the checker and no gate — which is the state that let this rule
+sit unenforced in the first place. The global `installhooks.py` wires only the
+secrets and one-line-message gates, so this one is added by hand:
+
+Add these lines to `.git/hooks/pre-commit` with an editor — not by piping them
+through a shell, which mangles backslashed paths on this bench:
+
+```sh
+if [ ! -f "tools/acrocheck.py" ]; then
+  echo "pre-commit: checker missing, refusing the commit:" >&2
+  echo "  tools/acrocheck.py" >&2
+  exit 1
+fi
+python tools/acrocheck.py --staged || exit 1
+```
+
+They go **above every `exit 0`** in that file, or they land below one and never
+run. A missing `tools/acrocheck.py` refuses the commit rather than skipping;
+so does a missing `acronyms.md`, which makes the checker exit 2 — *nothing was
+checked* is not a pass. Then prove it fires rather than reading it: plant an undefined term
+in a staged document, watch the commit be refused by name, remove it. A control
+that has never been seen to fire has not been tested.
+
 Identifiers as they appear in code are not in scope and never will be:
 `ADC_TIMEOUT_MS` is a name, not a word. Neither are part and register numbers —
 `LTC2485`, `RSTSR0`, `BD139` — which the checker exempts by pattern.
