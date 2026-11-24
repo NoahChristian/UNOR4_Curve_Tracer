@@ -60,11 +60,13 @@ Identifiers as they appear in code are not in scope and never will be:
 | `DAC` | digital-to-analog converter |
 | `DC` | direct current; here, a steady bias rather than a waveform |
 | `DNL` | differential nonlinearity, the step-to-step error of a converter |
+| `EOC` | end of conversion |
 | `DUT` | device under test |
 | `INL` | integral nonlinearity, the end-to-end error of a converter |
 | `LED` | light-emitting diode |
 | `LSB` | least significant bit; as a unit, one code of a converter |
 | `MSB` | most significant bit |
+| `SIG` | the LTC2485's sign bit, as its Table 2 names it |
 | `PSRR` | power-supply rejection ratio |
 | `PTAT` | proportional to absolute temperature, as a sensor signal is |
 | `RC` | resistor-capacitor, as in an RC time constant |

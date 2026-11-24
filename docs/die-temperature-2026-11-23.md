@@ -114,7 +114,14 @@ reconfiguring the ADC scan **on the chip that owns the outputs**, and that
 wants its own change and its own verification pass rather than riding along
 with a web-host edit.
 
-## 3. The converters' own die — still blocked, but one theory is now dead
+## 3. The converters' own die — the stall was OUR BUG, found 2026-11-24
+
+> **READ [§3.6](#2026-11-24--found-it-the-probes-reader-rejects-every-positive-code)
+> FIRST. The converter is almost certainly fine and was never in temperature
+> mode's way.** The sections below are the reasoning that led there, in the
+> order it happened, and two of them argue for a search that is probably
+> unnecessary. They are left because the wrong turns are the useful part of
+> the record, not because they still stand.
 
 **Four sensors, and the ones that count.** Each board carries two separate
 LTC2485s, one for voltage and one for current, and each has an internal
@@ -345,3 +352,98 @@ So the split is clean, and it matches §2's exactly:
 
 That is the same five-minute bench action already planned for §2's RA4M1
 offset. **One external thermometer reading closes the absolute half of both.**
+
+### 2026-11-24 — FOUND IT: the probe's reader rejects every positive code
+
+**The converter was never the problem. `ra4m1_probe.ino`'s `adcRead()` cannot
+return a positive reading, and a PTAT code is positive by definition.**
+
+Datasheet Table 2 settles it: **bit 31 is SIG, the sign of the input, and
+bit 30 is MSB.** There is no end-of-conversion bit anywhere in the 32-bit
+frame — completion is signaled by the *address NAK*, not by a data bit:
+"when the device is in the conversion state, it does not accept the request
+and issues a Not-Acknowledge... if the conversion is complete, it issues an
+acknowledge". So four bytes received already means the data is fresh.
+
+The probe tests `b0 & 0x80` and treats a set bit as "EOC still set, keep
+polling":
+
+```c
+if (b0 & 0x80) {
+  ...
+  delay(1);
+  continue;      // spins here until g_adcTimeout expires
+}
+```
+
+Per Table 2, SIG is high whenever `VIN` ≥ 0. **The PTAT signal is +420 mV at
+27 °C**, single-ended against device ground — so every temperature frame has
+SIG set, the probe calls it not-ready, and it polls until the window expires
+and reports a stall. At 400 ms and at 2500 ms alike, because no amount of
+waiting changes the sign of a temperature.
+
+**And it explains the clean IM=1 / IM=0 split exactly.** Every byte with IM
+clear returned; every byte with IM set stalled. Not because IM does anything
+to the converter, but because IM selects the one input on this board whose
+code is positive:
+
+| Reading | Differential input | SIG | Probe verdict |
+|---|---|---|---|
+| Vout disabled, +2.77 V | 2.77 − 3.3 = **−0.53 V** | 0 | accepted |
+| Current, outputs off | ≈ 0, slightly negative | 0 | accepted |
+| **PTAT at 27 °C** | **+0.42 V** | **1** | **"not ready" forever** |
+
+The voltage converters measure Vout against the 3.3 V reference, so they read
+a *negative* differential at every output voltage below +3.3 V — which is
+where every measurement so far has been taken. The bug was invisible because
+nothing positive had ever been read.
+
+#### This was already found once, and fixed in the other driver
+
+`shared/smuio.h` — the shipped path, not the probe — carries the fix and names
+the failure in its own words: an earlier version "tested `b0 & 0x80` and called
+a set bit 31 'EOC still set', which **REJECTED EVERY POSITIVE READING AS A
+FAILURE**", invisible "because both voltage converters measure Vout against the
+3.3 V reference and so always read a negative differential". `SMU_RC_EOC` is
+defined there and marked *unused: there is no EOC bit in the frame*.
+
+**So the bug was diagnosed, fixed in the production driver, and never
+back-fixed in the probe — and the probe is what produced phase 0 §6.** The
+finding outlived the bug that caused it, and three sessions of reasoning were
+built on top of it, including two commits earlier today.
+
+#### A second probe bug, same symptom, also already fixed in the shared driver
+
+The probe's retry is `delay(1); continue;`. `shared/smuio.h` spaces its retries
+a full conversion apart and says why: "a failed attempt ends in a STOP, which
+restarts the conversion - so a tight retry loop restarts it faster than it can
+finish and livelocks forever. **That is what produced reads that timed out at
+400 ms and again at 3000 ms and never recovered**, on converters that were
+perfectly healthy."
+
+That is this symptom, in that file, in those words. Either bug alone produces
+it; the probe has both.
+
+#### What this retracts
+
+- **The 256-byte config search is probably unnecessary.** Nothing suggests the
+  bit map is wrong; `0x0C` is a documented valid mode and our packing is
+  confirmed below by the datasheet's own prose.
+- **"Blocked on a datasheet table" was wrong for about three days.** The table
+  did settle the bit map — and then settled the actual cause two paragraphs
+  later, in Table 2, which nobody had asked for.
+- **Phase 0 §6's measurement stands as a record of what the probe reported.**
+  Its *conclusion* — that the IM bit stops the converter — does not.
+
+#### What closes it
+
+Read the sensor through the **shipped** driver, which has neither bug:
+`smuAdcSetConfig(addr, 0x0C)` then `smuAdcReadNow(addr)`. That is the `Tm`
+verb the architecture already specifies, and `ra4m1_io` is the right home for
+it. **Not yet run on hardware** — this is a code-reading result, and the
+prediction it makes is specific enough to be falsified: a code near
+1.8e6–3.0e6 within one conversion, on all four converters.
+
+The probe should also be fixed, for the same reason the bug mattered the first
+time: it is the bring-up tool reached for when something is wrong, and it
+currently cannot read a positive voltage on any channel.
