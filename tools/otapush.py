@@ -1,13 +1,26 @@
 #!/usr/bin/env python3
 """Push a built image to a running host over the air, then verify it came back.
 
-    python tools/otapush.py <host> <token> [--bin build/host/esp32_host.ino.bin]
-    python tools/otapush.py <host> <token> --confirm-only
+    python tools/otapush.py <host> [--bin build/host/esp32_host.ino.bin]
+    python tools/otapush.py <host> --confirm-only
+    python tools/otapush.py <host> <token>          token pasted explicitly
 
-NO DEFAULT HOST AND NO DEFAULT TOKEN, on purpose.  Both identify one board on
-one bench, and a committed default is how a tool ends up carrying somebody's
-address into a repository - the same reason tools/flashhost.py takes its port
-as an argument.
+NO DEFAULT HOST, on purpose.  It identifies one board on one bench, and a
+committed default is how a tool ends up carrying somebody's address into a
+repository - the same reason tools/flashhost.py takes its port as an argument.
+
+THE TOKEN IS DERIVED, NOT TYPED, which is the same arrangement
+tools/runclass.py already uses: read the board's MAC from /api/wifi, read the
+seed from tools/.apiseed (gitignored, never leaves this workstation), and
+compute HMAC-SHA256 over the two.  The token is never printed, never written
+to a file and never put in a shell history - a token on a command line is in
+the history of every shell that ran it, which is the one place credentials
+leak without anybody choosing to put them there.
+
+It is still accepted as a positional argument, and that is not redundant:
+deriving it needs the board to answer /api/wifi, and the image most in need
+of replacing is the one that answers nothing.  Pasting the token is the way
+past a host that cannot be asked.
 
 THIS SCRIPT DOES NOT CONFIRM THE IMAGE, and that is the point of the design it
 is driving.  A pushed image boots UNCONFIRMED and reverts to the previous one
@@ -22,9 +35,13 @@ to do its job.
 """
 
 import argparse
+import base64
+import hashlib
+import hmac
 import json
 import mimetypes
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -33,6 +50,10 @@ import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_BIN = os.path.join("build", "host", "esp32_host.ino.bin")
+DEFAULT_SEED = os.path.join("tools", ".apiseed")
+TOKEN_HEADER = os.path.join("esp32", "esp32_host", "api_token.h")
+
+MAC_RE = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 
 BOUNDARY = "----CurveTracerOtaPush"
 
@@ -52,6 +73,100 @@ def post(host, path, token, timeout=20):
             return r.status, json.loads(r.read().decode("ascii", "replace"))
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read().decode("ascii", "replace"))
+
+
+def derive_token(host, seed_path):
+    """Derive this board's token from its MAC and the local seed.
+
+    Same derivation as tools/mkapitoken.py and tools/runclass.py:
+
+        token = base64url( HMAC-SHA256(seed, mac[6]) )[0:24]
+
+    THREE PLACES NOW COMPUTE THIS, which is a duplication worth naming rather
+    than hiding.  It is four lines of standard library against a documented
+    one-line formula, and the alternative - a shared tools module - buys an
+    import path for every script in exchange for not retyping an HMAC.  What
+    makes it safe is that a wrong derivation cannot pass silently: verify()
+    below checks the result against the digest in the header that is compiled
+    into the image, so a copy that drifts refuses instead of pushing.
+    """
+    path = seed_path if os.path.isabs(seed_path) else os.path.join(REPO, seed_path)
+    if not os.path.isfile(path):
+        raise RuntimeError(
+            "no seed at %s.  Paste the token as an argument instead, or put "
+            "the seed there (it is gitignored and stays on this workstation)."
+            % path)
+    with open(path, "rb") as fh:
+        seed = fh.read().strip()
+    if not seed:
+        raise RuntimeError("the seed file %s is empty" % path)
+
+    try:
+        wifi = get(host, "/api/wifi")
+    except Exception as exc:
+        raise RuntimeError(
+            "%s did not answer /api/wifi (%s), so its MAC is unavailable and "
+            "the token cannot be derived.  A board that answers nothing is "
+            "exactly the one that may need this push - paste the token as an "
+            "argument to get past it." % (host, type(exc).__name__))
+    found = MAC_RE.findall(json.dumps(wifi))
+    if not found:
+        raise RuntimeError("no MAC in /api/wifi from %s" % host)
+
+    mac = bytes(int(x, 16) for x in found[0].split(":"))
+    return base64.urlsafe_b64encode(
+        hmac.new(seed, mac, hashlib.sha256).digest()).decode("ascii")[:24]
+
+
+def verify_token(token):
+    """Check a derived token against the digest built into the image.
+
+    Cheap and worth doing: a stale or wrong seed otherwise shows up as a 401
+    AFTER a 1.2 MB upload, and the obvious reading of that is "the board
+    rejected the firmware" rather than "this workstation computed the wrong
+    token".  api_token.h carries SHA-256 of the token for exactly this kind of
+    comparison - it is what the firmware itself checks against.
+
+    Returns True (matched), False (mismatched) or None (nothing to check
+    against).  An ABSENT header is not a failure: the header is generated and
+    uncommitted, so a fresh clone legitimately has none.
+    """
+    path = os.path.join(REPO, TOKEN_HEADER)
+    if not os.path.isfile(path):
+        return None
+    with open(path, "r", encoding="ascii", errors="replace") as fh:
+        text = fh.read()
+    m = re.search(r"API_TOKEN_SHA256\[32\]\s*=\s*\{(.*?)\}", text, re.S)
+    if not m:
+        return None
+    want = [int(v, 16) for v in re.findall(r"0x([0-9A-Fa-f]{2})", m.group(1))]
+    if len(want) != 32:
+        return None
+    got = hashlib.sha256(token.encode("ascii")).digest()
+    return bytes(want) == got
+
+
+def resolve_token(args):
+    """Return the token to use, or None having already said why not."""
+    if args.token:
+        return args.token
+    try:
+        token = derive_token(args.host, args.seed)
+    except RuntimeError as exc:
+        print("otapush: %s" % exc, file=sys.stderr)
+        return None
+    ok = verify_token(token)
+    if ok is False:
+        print("otapush: the derived token does not match API_TOKEN_SHA256 in "
+              "%s.\n"
+              "         The seed, the board or the built image disagree, so "
+              "the push would be\n"
+              "         refused after the upload.  Nothing was sent."
+              % TOKEN_HEADER, file=sys.stderr)
+        return None
+    print("  token derived from the board's MAC and %s%s"
+          % (args.seed, "" if ok else " (unverified: no %s)" % TOKEN_HEADER))
+    return token
 
 
 def multipart(field, filename, blob):
@@ -125,14 +240,22 @@ def report(s):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("host", help="address or name of the running instrument")
-    ap.add_argument("token", help="API token (tools/mkapitoken.py prints it)")
+    ap.add_argument("token", nargs="?",
+                    help="API token; omit it and the token is derived from "
+                         "the board's MAC and the local seed")
     ap.add_argument("--bin", default=DEFAULT_BIN, help="image to push")
+    ap.add_argument("--seed", default=DEFAULT_SEED,
+                    help="file holding the seed (default %s)" % DEFAULT_SEED)
     ap.add_argument("--confirm-only", action="store_true",
                     help="confirm the running image, push nothing")
     args = ap.parse_args()
 
+    token = resolve_token(args)
+    if token is None:
+        return 6
+
     if args.confirm_only:
-        code, d = post(args.host, "/api/ota/confirm", args.token)
+        code, d = post(args.host, "/api/ota/confirm", token)
         print("confirm %d: %s" % (code, json.dumps(d)))
         if code == 200:
             report(get(args.host, "/api/status"))
@@ -176,7 +299,7 @@ def main():
 
     body = multipart("firmware", path, blob)
     url = "http://%s/api/ota?%s" % (args.host,
-                                    urllib.parse.urlencode({"token": args.token}))
+                                    urllib.parse.urlencode({"token": token}))
     req = urllib.request.Request(url, data=body, method="POST")
     req.add_header("Content-Type",
                    "multipart/form-data; boundary=%s" % BOUNDARY)
@@ -197,7 +320,7 @@ def main():
     report(s)
     print()
     print("NOT CONFIRMED. Check it does what you wanted, then:")
-    print("  python tools/otapush.py %s <token> --confirm-only" % args.host)
+    print("  python tools/otapush.py %s --confirm-only" % args.host)
     return 0
 
 
