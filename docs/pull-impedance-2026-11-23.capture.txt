@@ -1,0 +1,33 @@
+python tools/pullfit.py COMx
+BD139 wired base to slot 1, collector to slot 0, emitter to ground.
+Probe card (slot 0) is never enabled; the drive card walks the base.
+
+probe slot 0 (never enabled), drive slot 1, limit 1000 uA
+
+  V_drive   V_probe      I_probe      I_drive
+  ------------------------------------------------
+  0.000     2.765173     0.1862       0.0726
+  0.300     2.764873     0.1651       0.0340
+  0.450     2.654801     2.5845       0.1587
+  0.500     1.965347     17.0804      0.2132
+  0.520     1.005696     37.2595      0.4048
+  0.540     0.040678     57.6076      6.9164
+  0.560     0.018655     57.9988      30.1257
+  0.580     0.011990     58.2355      72.4386
+  0.600     0.008834     58.2691      149.4826
+  0.620     0.007064     58.3251      294.7308
+  0.640     0.006026     58.2838      551.8667
+  0.680     0.005495     58.4301      974.4860
+  0.750     0.005504     58.2795      974.8779
+
+drive card disabled, safe-all sent.
+
+13 points spanning 58.3 uA and 2.760 V
+
+  V_open  (intercept) = 2.77494 V
+  R_pull  (-slope)    = 47.47 kOhm
+  residual            = 2.104 mV rms, 4.374 mV worst
+
+  phase 0 measured the open-circuit voltage directly:
+    slot 0  2.76518 V      slot 1  2.77173 V
+  the intercept landing on it is what says the model is a resistor.

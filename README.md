@@ -760,7 +760,7 @@ came back **better** than the plan assumed.
 | 1 | Factory cal in either EEPROM region? | **No.** All 256 bytes of both read `0xFF`, so calibration had to be created rather than read. Both boards now carry a v2 record. |
 | 2 | Does the group read work? | **Yes, and at half the cost budgeted** — 153 ms for four converters with 7 ms of window skew, against a planned ~310 ms. One flush pass starts every conversion in parallel, so a group costs one conversion plus I2C traffic. Eight boards would add only flush traffic. |
 | 3 | Where does the voltage analog-to-digital converter (ADC) tap, relative to the 10 Ω shunt? | **Not before it**, settled by shorting the output: a pre-shunt tap predicts 396 mV at 39.6 mA and the reading is 5.08 mV, rejecting the hypothesis by 77×. The 200 mV-at-20 mA series error does not exist. |
-| 4 | What does a disabled output actually do? | **+2.76518 V and +2.77173 V**, confirming the manual to three digits. The impedance half is **still open**, so the pull current is inherited from "~50 kΩ" and not measured — which is why the word "safe" never appears for a merely disabled output. |
+| 4 | What does a disabled output actually do? | **2.775 V behind 47.47 kΩ on slot 0, so 58 µA into a grounded device.** The voltage half (+2.76518 V / +2.77173 V) confirmed the manual to three digits; the impedance half is a 13-point fit whose intercept lands on that independent reading, which is what says the pull is a resistor and not merely something with a voltage. Slot 1's impedance is still unmeasured. The word "safe" still never appears for a disabled output — 58 µA into a junction believed to be off is the reason, and measuring it did not make it smaller. |
 | 5 | Noise floor, and converter die temperature? | **Floor: ~21 µV root mean square (RMS) on V and ~50 nA RMS on I** over 0.0016–3 Hz. The estimate quoted from memory was 6–10 µV, so this is the one answer that came back worse. **Die temperature is unavailable** and parked. |
 
 The scorecard with every number and the file that closes each is in
@@ -780,12 +780,17 @@ being estimated away.
   placeholders, and every absolute °C and °C/W figure rests on them at ≥10%
   systematic. Time constants are unaffected, which is why they are the numbers
   worth quoting today.
-- **Measure the disabled-output pull impedance**, closing the second half of
-  Phase 0 question 4, before attaching a DUT worth protecting. The instrument
-  for it now exists and needs no fixture: the voltmeter mode reads a terminal
-  with the output disabled *and* reports the current the pull is drawing, so
-  a known voltage through a known resistor into a disabled card is a
-  five-minute bench measurement rather than a thing to build.
+- **Measure slot 1's pull impedance.** Slot 0's is done — 47.47 kΩ,
+  [`docs/pull-impedance-2026-11-23.md`](docs/pull-impedance-2026-11-23.md) —
+  but the transistor wired for that measurement clamps slot 1's node, so the
+  method has no lever on that card. A known resistor, or driving the
+  collector negative to shift the base node, would settle it.
+- **A mode that drives one card while another only watches**, which is what
+  the plan called `ROLE_PROBE`. Every live-trace mode is symmetric — the
+  supply pair drive both cards, the voltmeter neither, the ammeter both — so
+  the asymmetric case has no route through the web interface at all, and
+  `tools/pullfit.py` had to go at the coprocessor over USB to take a
+  measurement the instrument should be able to take of itself.
 - **Fire the ammeter's admission gate.** It has never been seen to refuse on
   hardware — the refusal path needs a source holding one card's terminal, so
   `tools/metercheck.py --stiff <slot>` is the way, and until it has been run
