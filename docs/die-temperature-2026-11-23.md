@@ -160,3 +160,142 @@ So this one is blocked on the datasheet's data input word table —
 specifically whether the upper bits are genuinely don't-care or carry enable
 bits the vendor's header omits. Four fetch attempts of analog.com timed out on
 2026-11-23; a local copy of the PDF would settle it in minutes.
+
+### 2026-11-24 — the datasheet's sensor section, and what it leaves
+
+The **Temperature Sensor (IM)** section arrived from the datasheet. What it
+states, and nothing in it is ambiguous:
+
+- **IM = 1 selects the sensor.** That is the whole selection; the section names
+  no companion enable or arming bit.
+- **Speed is forced normal in this mode "independent of the control bit
+  (SPD)".**
+- The reading is **proportional to absolute temperature** — which is exactly
+  the criterion `configProbe()` already validates on, so that check was
+  written against the right physics.
+
+**That kills the speed half of the last surviving candidate.** §6 of phase 0
+offered "the mode may require a particular rejection or speed combination".
+SPD cannot be it: the part ignores SPD here by specification. The section also
+says nothing about FA or FB being required to select the mode, which weakens
+the rejection half without formally closing it.
+
+**And it is not a timeout.** The probe retried at 2500 ms, roughly 15× the
+longest specified conversion, so a slow conversion in this mode does not
+explain a stall. That was already true; it is worth stating beside the
+specification rather than leaving it inferable.
+
+**What the section does NOT give is the bit position of IM in the data input
+word** — the one thing still wanted. So the leading hypothesis is now
+different from any in §6:
+
+> **Bit 3 may simply not be IM.** The vendor header defines
+> `INTERNAL_TEMP 0x08` **and never uses it**, so that constant has never been
+> exercised by its own author. And this vendor's library has already been
+> caught misstating bit values on this bench: `shared/smuio.h` carries the
+> note that **LTC2655.h has 0x20 and 0x30 swapped in its comments**, a theory
+> once built on that mistake here. An unused constant in a header is not
+> evidence about hardware.
+
+### It is testable without the table, which is the useful part
+
+The magnitude criterion is unambiguous — a temperature code lands near
+1.8e6–3.0e6 against a normal reading near −244800, four orders of magnitude
+and the sign apart. So the bit position does not have to be read; it can be
+searched. `configProbe()` in `ra4m1/ra4m1_probe/ra4m1_probe.ino` already does
+exactly this for six hand-picked bytes.
+
+Sweeping the whole 256-byte space costs little **if the timeout is made small
+rather than large**, which inverts the probe's current setting: a responding
+byte returns in ~140 ms, and a byte that stalls is uninteresting, so there is
+no reason to wait 2500 ms for it. At a 400 ms timeout the whole space is two
+reads × 256 bytes ≈ 3.5 minutes per converter.
+
+**The one thing the sweep cannot rule out** is an input word longer than one
+byte. If the LTC2485 expects more than the single configuration byte written
+here, no single-byte candidate selects the mode and the search comes back
+empty — which is itself a result worth having, and the table is then the only
+way forward.
+
+Running it needs the RA4M1 reflashed with `ra4m1_probe`, which **writes no DAC
+register** and so cannot move an output — the same sketch and the same safety
+property as the 2026-11-21 probe session.
+
+### 2026-11-24 — and the conversion math, which is now completely specified
+
+The applications section arrived too. **Everything downstream of selecting the
+mode is now settled**, so the single remaining blocker is the bit map above.
+
+| Quantity | Value |
+|---|---|
+| Signal | on-chip PTAT (proportional to absolute temperature) |
+| Typical V_PTAT at 27 °C | **420 mV** |
+| Nominal SLOPE | **1.40 mV/°C**, = 420/(27 + 273) |
+| Input mode | single-ended, referenced to device ground **internally** |
+| Speed | 1x with automatic offset calibration, selected automatically |
+
+With the code normalized to R_SDA = V_PTAT/V_REF:
+
+    T_K = R_SDA × V_REF / SLOPE          T_C = T_K − 273
+
+**The V_REF term cancels, which is the valuable part.** The datasheet gives
+the ratio form directly: with R0_SDA measured once at a known T0,
+
+    T_C = (R_SDA / R0_SDA) × (T0 + 273) − 273
+
+so **the reference's actual value is never needed** as long as the same V_REF
+serves calibration and measurement — which it does, the LTC6655-3.3 being
+soldered beside the converter. One code ratio and one known temperature.
+
+**And the cal record already has the field for R0_SDA.**
+`tdie_vadc_code` and `tdie_iadc_code` are in the reference cal layout
+(`ra4m1_selftest.ino` reads them at offsets 40 and 44), and the reference
+firmware's stored 25 °C code is 2272596 — which is exactly R0_SDA at
+T0 = 25 °C in the datasheet's notation. The structure anticipated this
+measurement.
+
+#### That stored code is a real reading, which says the mode works
+
+A check worth doing, because it changes how much the search above is worth.
+Nominal PTAT at 25 °C is 1.40 mV/°C × 298 K = **417.2 mV**, so R_SDA = 0.1264
+against a 3.3 V reference. Converting that to a code needs the full-scale
+convention, which is in the same output word table nobody here has — so this
+is **derived under a stated assumption, not verified**:
+
+| Assumed full scale | Predicted code | stored / predicted |
+|---|---|---|
+| V_REF/2 over 2^23 | 2121047 | **1.071** |
+| V_REF over 2^24 | 2121047 | **1.071** |
+| V_REF/2 over 2^24 | 4242094 | 0.536 |
+| V_REF over 2^23 | 1060523 | 2.143 |
+
+**Two independent conventions put the stored 2272596 within 7% of the physics,
+and 7% is the PTAT initial-value variation the datasheet names as the reason
+the one-time calibration exists.** A placeholder does not land within 7% of a
+number derived from a slope and a reference voltage by accident.
+
+So **somebody read this sensor on this hardware**, and the mode is reachable.
+That moves the stall from "may be unsupported" to "our configuration byte is
+wrong", and it is the strongest argument for running the 256-byte search
+rather than waiting on a document.
+
+**But our EEPROMs are blank**, all 256 bytes `0xFF` on both boards
+([`phase0`](phase0-2026-11-21.md) §2), so there is no per-board R0_SDA. The
+2272596 is the reference firmware's typical, carrying *another unit's* PTAT
+initial variation — and that variation is precisely what the datasheet says
+the one-time calibration exists to remove. Borrowing it reintroduces the error
+it was invented to cancel.
+
+So the split is clean, and it matches §2's exactly:
+
+- **Trends need no calibration at all.** T_K is proportional to R_SDA, so a
+  code ratio gives ΔT to within the slope error — a scale error of a few
+  percent on a trend, which is nothing for watching dissipation. This is the
+  stated purpose of all six sensors, and it is unblocked the moment the mode
+  can be selected.
+- **Absolute needs one known-temperature reading per board**, after which it
+  is exact and permanent, stored in that board's own EEPROM where calibration
+  travels with the board.
+
+That is the same five-minute bench action already planned for §2's RA4M1
+offset. **One external thermometer reading closes the absolute half of both.**

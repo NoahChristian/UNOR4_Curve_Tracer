@@ -66,6 +66,7 @@ Identifiers as they appear in code are not in scope and never will be:
 | `LSB` | least significant bit; as a unit, one code of a converter |
 | `MSB` | most significant bit |
 | `PSRR` | power-supply rejection ratio |
+| `PTAT` | proportional to absolute temperature, as a sensor signal is |
 | `RC` | resistor-capacitor, as in an RC time constant |
 | `RMS` | root mean square (every noise figure here says which kind it is) |
 | `SI` | International System of Units (volts, amps, seconds, ohms) |
