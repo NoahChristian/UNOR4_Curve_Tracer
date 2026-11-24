@@ -1,0 +1,68 @@
+  > ?
+  < # slots=0x3
+  < # count=2
+  < # uptime_ms=121658
+  < # group_seq=22
+  < # heard_host=1 ms_since=7
+  < # quiet_link_ms=79 quiet_usb_ms=10
+  < # safe_by_lease=0
+  < # loop_max_us=552103 wdt_ms=2796
+  < # slot 0 dac=0x11 vadc=0x14 iadc=0x15 eeprom=0x51 cal_real=1 cal_key=4660 selfcheck=0 armed=0 en=0
+  < # slot 1 dac=0x19 vadc=0x1C iadc=0x1D eeprom=0x59 cal_real=1 cal_key=4660 selfcheck=0 armed=0 en=0
+  > B?
+  < b 2 3
+    inventory: 2 slot(s), mask 0x03
+  > R 3
+  < r 0 -1519070 -1914 0.0149185 0.0000581338 1 1 0 124309 124309
+    slot 0: V=0.014918 V  I=58.133800 uA  vcode=-1519070 icode=-1914 vok=1 iok=1 flags=0x00 skew_window=124309..124309
+  < r 1 -1261962 -1297 0.5681629 0.0000457580 1 1 0 124315 124316
+    slot 1: V=0.568163 V  I=45.758000 uA  vcode=-1261962 icode=-1297 vok=1 iok=1 flags=0x00 skew_window=124315..124316
+  < rr 23 195 2
+    group 23 complete in 195 ms, 2 slot(s)
+  > Tm 3
+  < rt 0 2165126 2136988 0 0 1 1
+  < rt 1 2154180 2150237 0 0 1 1
+  < rr 24 550 2
+    group 24 complete in 550 ms, 2 slot(s)
+  > Tm 3
+  < rt 0 2165038 2136970 0 0 1 1
+  < rt 1 2154360 2150303 0 0 1 1
+  < rr 25 550 2
+    group 25 complete in 550 ms, 2 slot(s)
+  > Tm 3
+  < rt 0 2165025 2137087 0 0 1 1
+  < rt 1 2154444 2150214 0 0 1 1
+  < rr 26 550 2
+    group 26 complete in 550 ms, 2 slot(s)
+  > Tm 3
+  < rt 0 2165087 2137152 0 0 1 1
+  < rt 1 2154574 2150314 0 0 1 1
+  < rr 27 550 2
+    group 27 complete in 550 ms, 2 slot(s)
+  > Tm 3
+  < rt 0 2165349 2136970 0 0 1 1
+  < rt 1 2154537 2150232 0 0 1 1
+  < rr 28 549 2
+    group 28 complete in 549 ms, 2 slot(s)
+  > Tm 3
+  < rt 0 2165581 2137096 0 0 1 1
+  < rt 1 2154621 2150293 0 0 1 1
+  < rr 29 550 2
+    group 29 complete in 550 ms, 2 slot(s)
+  > Tm 3
+  < rt 0 2165426 2137192 0 0 1 1
+  < rt 1 2154717 2150234 0 0 1 1
+  < rr 30 549 2
+    group 30 complete in 549 ms, 2 slot(s)
+  > Tm 3
+  < rt 0 2165645 2137262 0 0 1 1
+  < rt 1 2154778 2150244 0 0 1 1
+  < rr 31 550 2
+    group 31 complete in 550 ms, 2 slot(s)
+  > R 3
+  < r 0 -1519076 -1895 0.0149056 0.0000580098 1 1 0 136472 136472
+    slot 0: V=0.014906 V  I=58.009800 uA  vcode=-1519076 icode=-1895 vok=1 iok=1 flags=0x00 skew_window=136472..136472
+  < r 1 -1261974 -1332 0.5681370 0.0000459874 1 1 0 136478 136479
+    slot 1: V=0.568137 V  I=45.987400 uA  vcode=-1261974 icode=-1332 vok=1 iok=1 flags=0x00 skew_window=136478..136479
+  < rr 32 195 2
+    group 32 complete in 195 ms, 2 slot(s)

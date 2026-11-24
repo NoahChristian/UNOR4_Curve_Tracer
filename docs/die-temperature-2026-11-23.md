@@ -114,12 +114,18 @@ reconfiguring the ADC scan **on the chip that owns the outputs**, and that
 wants its own change and its own verification pass rather than riding along
 with a web-host edit.
 
-## 3. The converters' own die — the stall was OUR BUG, found 2026-11-24
+## 3. The converters' own die — CLOSED 2026-11-24, it was our bug
 
-> **READ [§3.6](#2026-11-24--found-it-the-probes-reader-rejects-every-positive-code)
-> FIRST. The converter is almost certainly fine and was never in temperature
-> mode's way.** The sections below are the reasoning that led there, in the
-> order it happened, and two of them argue for a search that is probably
+> **All four sensors read, on both boards, with repeatability of order
+> 5–30 mK.** The prediction this note ended on — codes near 1.8e6–3.0e6 within
+> one conversion on all four converters — was tested and held:
+> [`converter-die-temp-2026-11-24.md`](converter-die-temp-2026-11-24.md),
+> raw capture beside it.
+>
+> The cause was `ra4m1_probe.ino` testing frame bit 31 as end-of-conversion
+> when bit 31 is SIG, the sign of the input. §3.6 has the diagnosis. The
+> sections before it are the reasoning that led there, in the order it
+> happened, and two of them argue for a 256-byte search that turned out to be
 > unnecessary. They are left because the wrong turns are the useful part of
 > the record, not because they still stand.
 

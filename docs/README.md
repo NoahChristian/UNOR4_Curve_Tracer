@@ -39,13 +39,19 @@ looks the way it does.
 | 2 | Does the group read work? | **Yes, and twice as fast as planned** — 153 ms for four converters, 7 ms window skew, against a planned ~310 ms. One flush pass starts every conversion in parallel, so the group costs one conversion plus I2C traffic. | [`phase0`](phase0-2026-11-21.md) §3 |
 | 3 | Where does the voltage ADC tap, relative to the 10 Ω shunt? | **Not before it.** A pre-shunt tap predicts 396 mV at 39.6 mA; the short reads 5.08 mV, rejecting it by 77×. The 200 mV-at-20 mA concern is closed, and the 0.086 Ω measured is an upper bound on the whole two-wire path, **not** a board constant — which is why it gets no calibration field. | [`envelope`](envelope-2026-11-21.md) §4, §4b |
 | 4 | What does a disabled output actually do? | **Answered on slot 0: 2.775 V behind 47.47 kΩ, so 58 µA into a grounded device.** The voltage half was settled on 2026-11-21 (+2.76518 V / +2.77173 V, confirming the manual to three digits on both boards); the impedance half is now a 13-point fit whose intercept lands on that independent reading. **Slot 1 is still unmeasured** — the transistor wired for this clamps its node, so the method has no lever on that card. | [`phase0`](phase0-2026-11-21.md) §5, [`pull-impedance`](pull-impedance-2026-11-23.md) |
-| 5 | Noise floor, and converter die temperature? | **Floor measured: ~21 µV RMS on V_CE and ~50 nA RMS on I_C** over 0.0016–3 Hz, from a 1024-sample record with nothing connected and a 600 s soak. **Converter die temperature is still unavailable**: every config byte carrying the IM bit stalls the converter, and `0x0C` is a documented valid temperature mode, so an invalid combination does not explain it. Two of the three candidate causes are now ruled out, and **the host's own die temperature is measured** instead — a weaker proxy, honestly labeled. | [`noise-floor`](noise-floor-2026-11-22.md), [`converter-command-sets`](converter-command-sets.md), [`die-temperature`](die-temperature-2026-11-23.md) |
+| 5 | Noise floor, and converter die temperature? | **Both answered.** Floor: ~21 µV RMS on V_CE and ~50 nA RMS on I_C over 0.0016–3 Hz, from a 1024-sample record with nothing connected and a 600 s soak. **All four converter die sensors read, 2026-11-24, with repeatability of order 5–30 mK** — the three days of "blocked on a datasheet" were our own reader testing frame bit 31 as end-of-conversion when it is SIG, the sign of the input, and the temperature signal is a positive PTAT. Absolute temperature stays PENDING on one known-temperature reading per board. | [`noise-floor`](noise-floor-2026-11-22.md), [`converter-die-temp`](converter-die-temp-2026-11-24.md), [`die-temperature`](die-temperature-2026-11-23.md) §3.6 |
 
 Two of those answers changed the design rather than confirming it. Question 2
 made eight-board stacking cheaper than the plan assumed, because the cost is
-I2C traffic and not conversions. Question 5's die-temperature gap is the one
-real loss: without it a sweep's drift number cannot be split into instrument
-drift and DUT drift, and that is recorded as PENDING rather than estimated.
+I2C traffic and not conversions. Question 5's die-temperature gap **was**
+recorded as the one real loss, because without it a sweep's drift number
+cannot be split into instrument drift and DUT drift — and it stayed open for
+three days against a cause that was in our own reader rather than in the
+converter. It is closed now, and the lesson it left is worth more than the
+measurement: **a finding can outlive the bug that produced it.** The bug was
+diagnosed and fixed in the shipped driver months earlier and never back-fixed
+in the probe, so the probe kept reporting a conclusion three sessions then
+built upon.
 
 The probe captures those answers came from are named `probe-<date>.json` and
 `probe-<date>.txt`, from
