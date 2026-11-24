@@ -27,6 +27,21 @@ is offset by some degrees but tracks changes faithfully still answers "did
 anything get warmer while that run was going".  Quote it as a change; do not
 put it in a report as the temperature of anything.
 
+THE STEP IS ABOUT 1 degC, MEASURED.  82 samples over 60 s of continuous
+polling, 2026-11-23: exactly two values, 39.3 and 40.3, nothing between them.
+That is adequate for the job - logging die temperature beside a collect and
+watching it trend with power dissipation - because a monotone rise crosses
+the grid repeatedly and the crossings carry the trend.  What it will not do
+is make one reading mean anything to a fraction of a degree.  Whether the
+step is uniform across the range is a question for a platform that can sweep
+a part's temperature; nothing here waits on it.
+
+IT HAD TO BE PROVED ALIVE FIRST, which is why those samples exist.  The first
+eight reads were byte-identical - the signature of a dead sensor reporting a
+plausible steady number.  Only loading the chip and watching the value move
+showed it reads anything at all.  A temperature that never changes is not
+evidence of a stable temperature.
+
 NAN BECOMES null, NEVER `nan` OR A NUMBER.  temperatureRead() returns NAN
 when the sensor could not be installed or read, and snprintf writes that as
 `nan`, which is not JSON and blanks a page at JSON.parse.  A sensor that did

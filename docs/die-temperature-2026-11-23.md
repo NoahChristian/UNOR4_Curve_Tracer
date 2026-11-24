@@ -5,15 +5,28 @@ figure is only actionable when it can be attributed — "the transistor is
 heating" and "my converter is heating" call for opposite responses. That is
 what a temperature beside a run is for.
 
-There are three candidate sensors on this bench. This records where each
-stands, and specifically **what each blocked one is blocked on**, because
-"unavailable" without a next step is how an item stays open for a year.
+**These are for data collects: a temperature logged beside the readings, to be
+read as a trend against power dissipation.** Not thermometry, and not a
+specified quantity any result is quoted to. Reading them that way is what
+makes a coarse sensor worth having and an uncalibrated one worth logging.
 
-| Sensor | Where it is | State |
-|---|---|---|
-| ESP32-S3 die | the web host | **Built.** `/api/status` → `temp.host_die_c` |
-| RA4M1 die | the coprocessor, beside the cards | Blocked on **one constant** |
-| LTC2485 die | inside each converter | Blocked on a datasheet table |
+There are three kinds of candidate sensor on this bench, six in all. This
+records where each stands, and specifically **what each blocked one is blocked
+on**, because "unavailable" without a next step is how an item stays open for
+a year.
+
+| Sensor | How many | Where it is | State |
+|---|---|---|---|
+| ESP32-S3 die | 1 | the web host | **Built.** `/api/status` → `temp.host_die_c` |
+| RA4M1 die | 1 | the coprocessor, beside the cards | Blocked on **one constant** |
+| LTC2485 die | **4** | inside each converter | Blocked on a datasheet table |
+
+**Six sensors, and the one that is built is the least useful of the six.** Worth
+saying in that order, because the shipped field is the one a reader will find
+first. Each board carries two separate LTC2485s — one for voltage, one for
+current — so two boards are four converter sensors, each inside the part doing
+the conversion it would be attributed to. That is the measurement drift
+attribution actually wants, and it is the one still blocked.
 
 ## 1. The host's own die — built, and the weakest of the three
 
@@ -28,6 +41,37 @@ configures the sensor for 10–50 °C and the part is least accurate outside
 that, which does not matter for the question asked of it: a reading offset by
 some degrees that still tracks change faithfully answers "did anything get
 warmer while that ran".
+
+### It had to be proved alive, and the proof found the resolution
+
+Measured on hardware 2026-11-23, after the image was pushed:
+
+| Quantity | Measured |
+|---|---|
+| Reading at rest, WiFi serving | **39.30 °C** |
+| Samples, 60 s of continuous polling | **82** |
+| Distinct values returned | **2** — 39.3 and 40.3 |
+| Span | **1.00 °C**, with nothing in between |
+
+**The first eight reads were byte-identical at 39.30**, which is the signature
+of a dead sensor reporting a plausible steady number. A temperature that never
+changes is not evidence of a stable temperature. Only loading the chip by
+polling hard for 60 s and watching the value move showed it reads anything at
+all — and that test is the only reason the resolution below is known.
+
+**So the quantization is about 1 °C, and for what these sensors are for that
+is adequate.** They exist to log die temperature alongside a data collect and
+show it trending with power dissipation — not to report a temperature. A
+monotone rise crosses a 1 °C grid repeatedly over a run, and the crossings
+carry trend information finer than the step; what the step cannot do is make
+a single reading mean anything to a fraction of a degree, which is not what is
+being asked of it.
+
+**Characterizing the step itself is somebody else's bench.** Whether the
+quantization is uniform across the range, and how it behaves at the ends, is
+assessable on a platform set up to sweep a part's temperature. It is not a
+blocker here and is deliberately not carried as a PENDING, because nothing in
+this instrument waits on the answer.
 
 ## 2. The coprocessor's die — one number away
 
@@ -71,6 +115,26 @@ wants its own change and its own verification pass rather than riding along
 with a web-host edit.
 
 ## 3. The converters' own die — still blocked, but one theory is now dead
+
+**Four sensors, and the ones that count.** Each board carries two separate
+LTC2485s, one for voltage and one for current, and each has an internal
+temperature input selected by the IM bit. A temperature taken *inside the part
+doing the conversion* is what separates instrument drift from DUT drift; no
+reading from another chip on another board substitutes for it, which is the
+whole limitation of §1.
+
+The code already names the mode and refuses to use it. `shared/smuio.h`
+defines `SMU_ADC_CFG_TEMP 0x0C` under a **DO NOT SET IM** comment carrying the
+2026-11-21 measurement, so the next person to reach for it meets the evidence
+rather than rediscovering the stall.
+
+**And the calibration record already has the slot.**
+`shared/smucalrec.h` carries `cal_temp_c100` at offset `SMU_CR_CAL_TEMP` with
+a provenance bit, `SMU_PROV_CAL_TEMP`, that says whether the stored value is
+a reading or a placeholder — "meaningless unless the bit is set", as the
+struct comment puts it. So the field a calibration's temperature belongs in
+exists and is honest about being empty. What is missing is a sensor to fill
+it, not a place to put it.
 
 Unchanged in substance from [`phase0-2026-11-21.md`](phase0-2026-11-21.md) §6:
 every config byte carrying the IM bit (0x08) stops the converter producing
