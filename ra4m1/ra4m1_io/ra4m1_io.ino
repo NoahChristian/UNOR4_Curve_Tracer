@@ -463,6 +463,115 @@ static void doGroupRead(uint8_t mask) {
   gOut->println(n);
 }
 
+// ---------------------------------------------------------------------------
+// Tm - the converters' own die temperature.
+//
+// FOUR SENSORS, one inside each LTC2485, and they are the ones drift
+// attribution actually wants: a temperature taken inside the part doing the
+// conversion, not from another chip on another board.
+//
+// CODES ARE REPORTED, NOT DEGREES, and that is deliberate.  The datasheet's
+// conversion is T_K = R_SDA * V_REF / SLOPE with R_SDA the code normalized to
+// full scale - and it also gives the ratio form, T_C = (R/R0)*(T0+273) - 273,
+// which needs no reference value at all.  Both need R0: one code taken once at
+// a known temperature.  THESE BOARDS' EEPROMS ARE BLANK, all 256 bytes 0xFF,
+// so there is no R0 for either of them.  Converting anyway would mean
+// borrowing another unit's PTAT initial value - the exact error the one-time
+// calibration exists to remove - or guessing the full-scale convention, which
+// is not established here either.  A code is the measurement; a degree would
+// be a plausible-looking figure, and this project does not emit those.
+//
+// What a code is immediately good for is the trend, which is the whole point:
+// T is proportional to the code, so a ratio of two codes is a temperature
+// ratio with no calibration whatever.
+//
+// COST: four conversion windows, about 0.75 s for two slots.  Meant for
+// anchors, not for every point.
+// ---------------------------------------------------------------------------
+static void doTempRead(uint8_t mask) {
+  mask &= gSlotMask;
+  if (!mask) {
+    note("temp read for no present slot");
+    gOut->print("rr "); gOut->print(gGroupSeq);
+    gOut->print(" 0 0"); gOut->println();
+    return;
+  }
+
+  const uint32_t tStart = millis();
+  SmuReading junk;
+
+  // Pass 1: every requested converter into temperature mode.  A valid write
+  // ends in a STOP and the datasheet says a STOP after a valid write starts a
+  // conversion - so this pass starts them all in parallel, the group read's
+  // trick applied to a mode change rather than to a read.
+  for (uint8_t s = 0; s < 8; s++) {
+    if (!(mask & (1u << s))) continue;
+    smuAdcSetConfig(kSmuSlot[s].vadc, SMU_ADC_CFG_TEMP);
+    smuAdcSetConfig(kSmuSlot[s].iadc, SMU_ADC_CFG_TEMP);
+  }
+
+  delay(SMU_ADC_CONV_MS);
+
+  uint8_t n = 0;
+  for (uint8_t s = 0; s < 8; s++) {
+    if (!(mask & (1u << s))) continue;
+
+    SmuReading v, i;
+    smuAdcReadNow(kSmuSlot[s].vadc, &v);
+    smuAdcReadNow(kSmuSlot[s].iadc, &i);
+    if (v.rc != SMU_RC_OK) smuAdcRecover(kSmuSlot[s].vadc);
+    if (i.rc != SMU_RC_OK) smuAdcRecover(kSmuSlot[s].iadc);
+
+    // THE VALUE IS THE CHECK, NOT THE STATUS.  A mode that failed to engage
+    // returns rc=0 and an ordinary conversion; only the magnitude can tell.
+    const bool vok = (v.rc == SMU_RC_OK) && !v.ovr &&
+                     v.code > SMU_ADC_TEMP_CODE_MIN &&
+                     v.code < SMU_ADC_TEMP_CODE_MAX;
+    const bool iok = (i.rc == SMU_RC_OK) && !i.ovr &&
+                     i.code > SMU_ADC_TEMP_CODE_MIN &&
+                     i.code < SMU_ADC_TEMP_CODE_MAX;
+
+    gOut->print("rt ");
+    gOut->print(s);         gOut->print(' ');
+    gOut->print(v.code);    gOut->print(' ');
+    gOut->print(i.code);    gOut->print(' ');
+    gOut->print(v.rc);      gOut->print(' ');
+    gOut->print(i.rc);      gOut->print(' ');
+    gOut->print(vok ? 1 : 0); gOut->print(' ');
+    gOut->println(iok ? 1 : 0);
+    n++;
+  }
+
+  // Pass 3: restore normal mode.  Reading all 32 bits started ANOTHER
+  // temperature conversion, so every converter is busy right now and this
+  // write will NACK; smuAdcSetConfig retries a conversion apart until it
+  // lands, which is why it must not be a tight loop.
+  for (uint8_t s = 0; s < 8; s++) {
+    if (!(mask & (1u << s))) continue;
+    smuAdcSetConfig(kSmuSlot[s].vadc, SMU_ADC_CFG);
+    smuAdcSetConfig(kSmuSlot[s].iadc, SMU_ADC_CFG);
+  }
+
+  delay(SMU_ADC_CONV_MS);
+
+  // Pass 4: FLUSH, and it is not optional.  Leaving a temperature frame in an
+  // output register means the next reader that skips its discard pass decodes
+  // ~2.27e6 as a voltage - about +4.9 V, an entirely believable number on a
+  // 12 V instrument.  That is the frozen-plausible-reading failure wearing a
+  // new hat, so the temperature is consumed here rather than left lying about.
+  for (uint8_t s = 0; s < 8; s++) {
+    if (!(mask & (1u << s))) continue;
+    smuAdcReadNow(kSmuSlot[s].vadc, &junk);
+    smuAdcReadNow(kSmuSlot[s].iadc, &junk);
+  }
+
+  gGroupSeq++;
+  gOut->print("rr ");
+  gOut->print(gGroupSeq);  gOut->print(' ');
+  gOut->print(millis() - tStart); gOut->print(' ');
+  gOut->println(n);
+}
+
 static void doSafeAll(const char *why) {
   smuSafeAll();
   for (uint8_t s = 0; s < 8; s++) { gSt[s].en = false; }
@@ -776,6 +885,17 @@ static void handleLine(char *s) {
     long mask = 0;
     if (!tokLong(&cur, &mask) || mask < 0 || mask > 0xFF) return;
     doGroupRead((uint8_t)mask);
+    return;
+  }
+
+  // Tm <slotmask> - the converters' own die temperature.  Same group shape as
+  // R, same terminator, so a half-arrived reply cannot look complete.  It
+  // touches no DAC register and changes no setpoint: a temperature read cannot
+  // move an output.
+  if (!strcmp(verb, "Tm")) {
+    long mask = 0;
+    if (!tokLong(&cur, &mask) || mask < 0 || mask > 0xFF) return;
+    doTempRead((uint8_t)mask);
     return;
   }
 

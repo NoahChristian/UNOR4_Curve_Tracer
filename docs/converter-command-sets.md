@@ -77,6 +77,17 @@ Here `LTC2485.h`'s masks ARE correct. Two things follow:
   60 Hz rejection). So the measured stall on every IM-bearing config byte is
   **not** explained by an invalid combination. That PENDING stays open.
 
+> **2026-11-24 — the PENDING above is CLOSED, and this page was right the whole
+> time.** The stall was in `ra4m1_probe.ino`'s reader, which tested frame bit
+> 31 as end-of-conversion. **Bit 31 is SIG, the sign of the input** (Table 2);
+> there is no end-of-conversion bit in the frame, and the on-chip signal `IM`
+> selects is a PTAT at +420 mV — so every temperature frame read as
+> "not ready" and was polled until the window expired. This page's conclusion
+> that an invalid combination did not explain it was correct; what nobody
+> checked was the reader. Fixed, along with a second livelock from a
+> `delay(1)` retry, and the `Tm` verb now reads the sensor through the shipped
+> driver. [`die-temperature-2026-11-23.md`](die-temperature-2026-11-23.md) §3.6.
+
 ### Conversion time, specified
 
 `tCONV_1` for 1x speed, 50 Hz mode: **157.2 / 160.3 / 163.5 ms** (min/typ/max).

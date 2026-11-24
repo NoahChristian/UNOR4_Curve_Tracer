@@ -50,6 +50,12 @@ static const SlotAddr kSlot[8] = {
 // Generous: the part NAKs while converting and one conversion is ~150 ms.
 #define ADC_TIMEOUT_MS    400
 
+// One conversion, and the spacing between read retries.  Datasheet tCONV_1
+// maxima: 136.3 ms at 60 Hz, 149.9 ms simultaneous, 163.5 ms at 50 Hz - so 180
+// covers every 1x mode including the temperature modes, which force 1x.  A
+// retry must be spaced this far apart and never spun; see adcRead().
+#define ADC_CONV_MS       180
+
 #define EEPROM_BYTES      256
 #define EEPROM_PAGE       16
 
@@ -145,14 +151,38 @@ static int adcRead(uint8_t addr, uint8_t cfg, int32_t *code, bool *ovr,
         // also retried, because a core whose requestFrom() does not surface a
         // NAK may hand back 0xFF bytes transiently; it only becomes a verdict
         // if the window expires while still stuck there.
-        if (b0 & 0x80) {
-          bool allones = (b0 == 0xFF && b1 == 0xFF && b2 == 0xFF && b3 == 0xFF);
-          if (millis() - *t_start > g_adcTimeout) {
-            *code = 0;
-            return allones ? 4 : 3;
-          }
-          delay(1);
-          continue;
+        // FIXED 2026-11-24.  THIS TESTED `b0 & 0x80` AS END-OF-CONVERSION AND
+        // SO REJECTED EVERY POSITIVE READING AS A FAILURE.
+        //
+        // Datasheet Table 2: bit 31 is SIG, the SIGN of the input, and bit 30
+        // is MSB.  There is no end-of-conversion bit in the frame at all -
+        // completion is signaled by the ADDRESS NACK, so four bytes received
+        // already means the data is fresh.
+        //
+        // What it cost: three sessions concluding that the LTC2485's internal
+        // temperature sensor was unavailable, and a line in
+        // shared/smuio.h telling the next reader not to set the IM bit.  The
+        // temperature signal is a PTAT at +420 mV, so SIG is set on every
+        // temperature frame and this branch polled it to death - "no result in
+        // 400 ms and none in 2500 ms", on a converter doing exactly its job.
+        //
+        // It was invisible because every reading taken here until then was
+        // NEGATIVE: the voltage converters measure against the 3.3 V
+        // reference, so any output below +3.3 V is a negative differential.
+        //
+        // The same bug was found and fixed in shared/smuio.h's smuAdcDecode()
+        // months earlier, and was never back-fixed here.  A fix applied to one
+        // copy of a transform is not applied to the other, which is the lesson
+        // this bench keeps re-learning.  See
+        // docs/die-temperature-2026-11-23.md section 3.6.
+        //
+        // The all-ones trap still needs guarding - but on the BYTES, not on
+        // bit 31.  Positive overrange is SIG=MSB=1 with the 24 result bits
+        // low, so 0xFFFFFFFF is neither overrange nor a reading, and it
+        // decodes to exactly ZERO through the transform below.
+        if (b0 == 0xFF && b1 == 0xFF && b2 == 0xFF && b3 == 0xFF) {
+          *code = 0;
+          return 4;
         }
 
         uint32_t raw = ((uint32_t)b0 << 24) | ((uint32_t)b1 << 16) |
@@ -171,7 +201,18 @@ static int adcRead(uint8_t addr, uint8_t cfg, int32_t *code, bool *ovr,
       if (millis() - *t_start > g_adcTimeout) { *t_end = millis(); return 2; }
     }
     if (millis() - *t_start > g_adcTimeout) { *t_end = millis(); return 1; }
-    delay(1);
+
+    // SPACE RETRIES A FULL CONVERSION APART, NEVER delay(1).
+    //
+    // A failed attempt ends in a STOP, and per the datasheet "a new conversion
+    // is initiated by a STOP condition following a valid write operation or at
+    // the conclusion of a data read operation".  So a tight retry loop
+    // restarts the conversion faster than it can finish and livelocks for
+    // ever - reads that time out at 400 ms and again at 3000 ms on a
+    // perfectly healthy converter.  shared/smuio.h's smuAdcReadNow() carries
+    // the same warning in the same words; this copy was written before it and
+    // never updated.  Was delay(1) until 2026-11-24.
+    delay(ADC_CONV_MS);
   }
 }
 
@@ -367,10 +408,13 @@ static void dieTemp(void) {
     // arrives on the read that restores normal mode, not on the one that asks
     // for temperature.  Getting this backwards reads a normal sample and calls
     // it a temperature - which is the shape of every failure in this project.
-    // MEASURED 2026-11-21, BOTH BOARDS: setting the IM bit makes the converter
-    // stop producing conversions.  Every config byte carrying 0x08 timed out,
-    // at 400 ms and again at 2500 ms, while 0x04 and 0x80 both returned in
-    // ~140 ms - see the config probe below, and docs/.
+    // THE 2026-11-21 FINDING HERE WAS THIS FILE'S OWN BUG, fixed 2026-11-24.
+    // It read: "setting the IM bit makes the converter stop producing
+    // conversions".  It does not.  adcRead() tested bit 31 as
+    // end-of-conversion, bit 31 is SIG - the sign of the input - and the PTAT
+    // signal this mode selects is +420 mV, so every temperature frame was
+    // judged not-ready and polled until the window expired.  The reasoning
+    // built on that finding is in docs/die-temperature-2026-11-23.md 3.6.
     //
     // So the ARMING read is checked, and a failure is reported as unavailable.
     // Without this check the restoring read below returns a perfectly ordinary
@@ -388,11 +432,11 @@ static void dieTemp(void) {
     int32_t codei = code;
     int rcv = adcRead(kSlot[s].vadc, ADC_CFG_1X_60HZ, &code, &ovr, &t0, &t1);
 
-    // VALIDATE THE VALUE, NOT THE STATUS.  Every read above returns rc=0 and a
-    // perfectly ordinary voltage sample, because the IM bit is not engaging at
-    // all - the arming write is accepted, the mode never changes, and the
-    // "temperature" that comes back is just another normal conversion.  A
-    // status flag cannot see that; the magnitude can.
+    // VALIDATE THE VALUE, NOT THE STATUS.  A mode that silently fails to
+    // engage returns rc=0 and a perfectly ordinary voltage sample, and no
+    // status flag can see that; the magnitude can.  This check was right even
+    // while the conclusion drawn from it was wrong - which is the argument for
+    // writing it this way.
     //
     // The code is proportional to absolute temperature, and the reference
     // firmware's stored 25 C code is 2272596.  So 0..80 C is roughly
@@ -423,15 +467,21 @@ static void dieTemp(void) {
   }
 }
 
-// Which config byte actually selects temperature mode?  The library header
-// defines IM=0x08 and no enable bit, but sending 0x0C leaves the reading
-// identical to a normal sample, so something about the format is not what the
-// header implies and the datasheet is not on this bench.
+// Which config byte actually selects temperature mode?  ANSWERED 2026-11-24,
+// and not by this probe: the datasheet says "the first 4 bits are reserved and
+// should be low.  The 5th bit (IM)... the 6th and 7th bits (FA, FB)... The 8th
+// bit (SPD)", which is exactly IM 0x08, FA 0x04, FB 0x02, SPD 0x01.  The byte
+// was never in doubt; adcRead() was.
 //
-// So ask the hardware instead of assuming.  A temperature conversion is
-// unmistakable: the reference firmware's stored 25 C code is ~2272596 against a
-// normal reading near -244800.  Two reads per candidate, because the config
-// byte configures the NEXT conversion.
+// This is kept anyway, because it is still the right shape of experiment and
+// it is now the thing that CONFIRMS the fix: with the SIG-as-EOC bug gone,
+// 0x08 and 0x0C should return codes near 2.27e6 and the invalid bytes with a
+// reserved bit set - 0x80, 0x88, 0x8C - should return ordinary readings in
+// simultaneous mode, which 0x80's measured ~147 ms already matched.
+//
+// A temperature conversion is unmistakable: the reference firmware's stored
+// 25 C code is ~2272596 against a normal reading near -244800.  Two reads per
+// candidate, because the config byte configures the NEXT conversion.
 static void configProbe(void) {
   Serial.println(F("# config probe"));
   static const uint8_t kTry[] = { 0x04, 0x0C, 0x8C, 0x88, 0x08, 0x80 };

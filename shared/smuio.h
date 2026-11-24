@@ -84,12 +84,42 @@ static const SmuSlotAddr kSmuSlot[8] = {
 #define SMU_ADC_CFG          0x04   /* 1x, 60 Hz rejection       */
 #define SMU_ADC_CFG_BOTH_REJ 0x00   /* 1x, 50 and 60 Hz          */
 
-// DO NOT SET IM.  Measured 2026-11-21 on both boards: every config byte
-// carrying 0x08 makes the converter stop producing conversions - no result in
-// 400 ms and none in 2500 ms - while 0x04 and 0x80 both return in ~140 ms.
-// 0x0C is a DOCUMENTED valid temperature mode, so this is not an invalid
-// combination and the cause is still unknown.  See docs/.
-#define SMU_ADC_CFG_TEMP     0x0C
+// THE BIT MAP IS CONFIRMED BY THE DATASHEET'S OWN PROSE, 2026-11-24: "the
+// first 4 bits are reserved and should be low.  The 5th bit (IM)... the 6th
+// and 7th bits (FA, FB)... The 8th bit (SPD)".  Counting from the MSB that is
+// exactly IM 0x08, FA 0x04, FB 0x02, SPD 0x01 - so a byte with any of the top
+// four bits set is an INVALID write, which retires 0x80, 0x88 and 0x8C as
+// candidates for anything.
+//
+// IM IS SAFE TO SET, and the 2026-11-21 note that said otherwise was wrong.
+// Every config byte carrying 0x08 appeared to stop the converter, at 400 ms
+// and again at 2500 ms.  The converter was fine.  ra4m1_probe's own reader
+// tested bit 31 as end-of-conversion, bit 31 is SIG - the SIGN of the input -
+// and the on-chip signal this mode selects is a PTAT at +420 mV.  So every
+// temperature frame was judged not-ready and polled until the window expired.
+// The identical bug is described in smuAdcDecode() below, where it was found
+// and fixed MONTHS EARLIER and never back-fixed in the probe.
+//
+// The split looked clean - every IM=0 byte returned, every IM=1 byte stalled -
+// because IM selects the only input on this board that reads POSITIVE.  The
+// voltage converters sit against the 3.3 V reference, so every output below
+// +3.3 V is a negative differential, and nothing positive had ever been read.
+// See docs/die-temperature-2026-11-23.md section 3.6.
+#define SMU_ADC_CFG_TEMP     0x0C   /* 1x, 60 Hz rejection, TEMPERATURE input */
+
+// A temperature code is unmistakable, and this window is the check that makes
+// a temperature read falsifiable rather than merely successful.
+//
+// The reading is proportional to ABSOLUTE temperature: nominal slope
+// 1.40 mV/degC, so 0..80 degC is roughly 2.08e6..2.69e6 in the units the
+// reference firmware's stored 25 degC code of 2272596 is expressed in.  A
+// normal output reading on these channels sits near -244800 - wrong by four
+// orders of magnitude AND the sign, so the check cannot be ambiguous.
+//
+// VALIDATE THE VALUE, NEVER THE STATUS.  A mode that silently fails to engage
+// returns rc=0 and an ordinary conversion, and no status flag can see that.
+#define SMU_ADC_TEMP_CODE_MIN  1800000L
+#define SMU_ADC_TEMP_CODE_MAX  3000000L
 
 // tCONV_1 is specified 157.2/160.3/163.5 ms for 50 Hz mode; 131-132 ms was
 // measured here with 60 Hz-only.  180 ms covers both with margin.
