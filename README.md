@@ -187,10 +187,6 @@ Measured against what it costs: about 2.16 µV of voltage resolution and 6.54 nA
 of current resolution, with a 685 µV source step. The measurement path is roughly
 318× finer than the source path, and that asymmetry drives the whole design.
 
-## 50 kFt To Do
-
-Add in a power supply class, a voltmeter class, and a current meter class.
-
 ## Details — how to actually do it
 
 This README is the summary. Everything operational lives in
@@ -572,9 +568,17 @@ every reading is of a node this instrument is pulling on — about 55 µA into a
 grounded source. The current converter reads at the same moment, so that
 loading is *measured and reported* rather than assumed, and a source stiff
 enough for the reading to mean anything shows a loading current near zero.
-It also answers [phase 0](docs/phase0-2026-11-21.md) question 4's open half:
-a known voltage through a known resistor into a disabled card is exactly what
-this mode does.
+
+**That is also what lifts a standing prohibition**, rather than ignoring one.
+[Phase 0](docs/phase0-2026-11-21.md) §5 ends "a disabled output must not be
+called safe and must not be used as a voltmeter", and the second half of that
+rested on the loading being *unknowable* while the pull impedance is
+inherited rather than measured. Reading the pull current at the same moment
+removes the premise: the loading no longer has to be predicted from an
+impedance nobody has measured, because it is on the screen. The first half
+stands untouched — a disabled output is still not called safe. The same
+reading closes question 4's open half, a known voltage through a known
+resistor into a disabled card being exactly what this mode does.
 
 **The ammeter's burden closes only onto a node already at the card's own off
 state** (2.770 ± 0.100 V). Enabling a 0 V output is the one manual action that
