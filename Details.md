@@ -268,6 +268,25 @@ python tools/mkapitoken.py --mac AA:BB:CC:11:22:33 \
     --out esp32/esp32_host/api_token.h
 ```
 
+**When the page is asking for the token and you do not have it to hand**, that
+is not the command — it rewrites the header as a side effect of printing a
+string already built into the running image. Use:
+
+```
+python tools/mkapitoken.py --print-only --host curvetracer.local
+```
+
+It reads the board's MAC from `/api/wifi`, derives the token, checks it against
+the digest in the `api_token.h` the image was built from — so a stale seed says
+so here rather than looking like the page rejecting a correctly typed token —
+and **writes nothing at all**.
+
+`tools/otapush.py` needs no token on its command line for the same reason: it
+derives one the same way, and a token on a command line is in the history of
+every shell that ran it. **Neither tool stores the token, and neither should
+you.** The friction of re-deriving it is deliberate and is cheaper than the
+plaintext copy that friction otherwise produces.
+
 Three rules this arrangement exists to enforce:
 
 - **The seed stays on the workstation.** It is read from `tools/.apiseed`

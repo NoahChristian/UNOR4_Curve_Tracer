@@ -4,6 +4,13 @@
     python tools/mkapitoken.py --mac AA:BB:CC:11:22:33 \
         --out esp32/esp32_host/api_token.h
 
+    python tools/mkapitoken.py --print-only --host curvetracer.local
+    python tools/mkapitoken.py --print-only --mac AA:BB:CC:11:22:33
+
+The second form is for when the page is asking for the token and you do not
+have it to hand: it derives, prints, checks the result against the digest in
+the api_token.h already built into the image, and WRITES NOTHING.
+
 THE SEED STAYS ON THIS WORKSTATION.  It is read from the file named by --seed
 (default tools/.apiseed, which is gitignored) or from CT_API_SEED in the
 environment, and it is never written into the generated header, never printed,
@@ -83,12 +90,55 @@ def fmt_bytes(b, per_line=16):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mac", required=True,
-                    help="the board's WiFi MAC, as reported by /api/status")
-    ap.add_argument("--out", required=True, help="header to write")
+    ap.add_argument("--mac",
+                    help="the board's WiFi MAC, as reported by /api/status; "
+                         "with --print-only and --host it is fetched instead")
+    ap.add_argument("--out", help="header to write; not used by --print-only")
     ap.add_argument("--seed", default=os.path.join("tools", ".apiseed"),
                     help="file holding the seed (default tools/.apiseed)")
+    ap.add_argument("--print-only", action="store_true",
+                    help="print the token for this board and write NO file")
+    ap.add_argument("--host",
+                    help="with --print-only, read the MAC from this board "
+                         "instead of passing --mac")
     args = ap.parse_args()
+
+    # --print-only exists because the web page needs the token typed in, and
+    # the only thing that printed it also REWROTE api_token.h to do so - a
+    # file-writing side effect to obtain a string already baked into the
+    # running image.  That friction is how a token ends up saved somewhere
+    # convenient and plaintext, which is the thing this whole arrangement
+    # exists to avoid.  So: derive, print, touch nothing.
+    if args.print_only:
+        if args.out:
+            print("mkapitoken: --print-only writes no file; drop --out",
+                  file=sys.stderr)
+            return 2
+        if bool(args.mac) == bool(args.host):
+            print("mkapitoken: --print-only needs exactly one of --mac or "
+                  "--host", file=sys.stderr)
+            return 2
+        if args.host:
+            import json
+            import urllib.request
+            try:
+                with urllib.request.urlopen(
+                        "http://%s/api/wifi" % args.host, timeout=5) as r:
+                    blob = r.read().decode("ascii", "replace")
+            except Exception as exc:
+                print("mkapitoken: %s did not answer /api/wifi (%s)"
+                      % (args.host, type(exc).__name__), file=sys.stderr)
+                return 2
+            found = re.findall(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", blob)
+            if not found:
+                print("mkapitoken: no MAC in /api/wifi from %s" % args.host,
+                      file=sys.stderr)
+                return 2
+            args.mac = found[0]
+    elif not args.mac or not args.out:
+        print("mkapitoken: --mac and --out are both required when writing a "
+              "header", file=sys.stderr)
+        return 2
 
     if not MAC_RE.match(args.mac):
         print("mkapitoken: --mac must be six hex octets, e.g. "
@@ -111,6 +161,29 @@ def main():
 
     digest = hashlib.sha256(token.encode("ascii")).digest()
     fp = hashlib.sha256(digest + mac).digest()[:4]
+
+    if args.print_only:
+        # Checked against the digest already compiled into the image, so a
+        # stale seed says so here instead of looking like the page rejecting a
+        # correctly typed token - which is the confusing shape of this failure.
+        hdr = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "esp32", "esp32_host", "api_token.h")
+        verdict = "no api_token.h to check against"
+        if os.path.isfile(hdr):
+            with open(hdr, "r", encoding="ascii", errors="replace") as fh:
+                m = re.search(r"API_TOKEN_SHA256\[32\]\s*=\s*\{(.*?)\}",
+                              fh.read(), re.S)
+            if m:
+                want = bytes(int(v, 16) for v in
+                             re.findall(r"0x([0-9A-Fa-f]{2})", m.group(1)))
+                verdict = ("MATCHES api_token.h" if want == digest
+                           else "DOES NOT MATCH api_token.h - wrong seed?")
+        print("  API token:  %s" % token)
+        print("  for MAC:    %s" % args.mac.upper())
+        print("  %s" % verdict)
+        print()
+        print("Not written anywhere.  Paste it into the page's token field.")
+        return 0 if verdict.startswith(("MATCHES", "no ")) else 1
 
     body = HEADER % {
         "digest": fmt_bytes(digest),
