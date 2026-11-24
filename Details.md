@@ -511,7 +511,9 @@ measures a floating one.
 
 **It is not a high-impedance input, and the panel does not pretend it is.** A
 disabled output here sits at about 2.77 V behind roughly 50 kΩ, so the
-instrument pulls about 55 µA on whatever you connect. The reading labeled
+instrument pulls about 55 µA on whatever you connect. This is a ±12 V bench
+meter and that is immaterial against what it is pointed at — a rail, a supply
+output, a divider, another card. The reading labeled
 `loading` is that current, *measured* at the same moment rather than assumed —
 a source stiff enough for the voltage to mean anything shows a loading current
 near zero, and one that does not is telling you the reading is being bent by
