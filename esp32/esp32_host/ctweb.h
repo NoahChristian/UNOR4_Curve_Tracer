@@ -183,6 +183,21 @@ static void ctStatusBody(char *b, size_t cap, int *nOut) {
     (double)p->vce_min, (double)p->vce_max, p->n_vce,
     CTWEB_POLL_MS);
 
+  // Temperature rides along for the same reason health does: it is only
+  // useful to whoever is already watching a run, and the question it answers
+  // - did anything get warmer while that was going - is asked of a series of
+  // status polls rather than of one reading.
+  if (*nOut > 0 && *nOut < (int)cap - 1) {
+    (*nOut)--;                                  // drop the closing '}'
+    *nOut += snprintf(b + *nOut, cap - *nOut, ",\"temp\":");
+    if (*nOut > 0 && *nOut < (int)cap) {
+      *nOut += dieTempJson(b + *nOut, cap - *nOut);
+      if (*nOut > 0 && *nOut < (int)cap) {
+        *nOut += snprintf(b + *nOut, cap - *nOut, "}");
+      }
+    }
+  }
+
   // Health goes on /api/status rather than an endpoint of its own because the
   // reset reason is only useful to whoever is already watching a sweep, and a
   // diagnostic that has to be asked for separately is one nobody asks for.

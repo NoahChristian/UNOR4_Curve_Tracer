@@ -37,6 +37,7 @@ told to roll back would never be told.
 #include <WebServer.h>
 #include <WiFi.h>
 
+#include "dietemp.h"
 #include "health.h"
 #include "hwtoken.h"
 #include "link.h"

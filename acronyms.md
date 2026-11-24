@@ -88,6 +88,7 @@ Identifiers as they appear in code are not in scope and never will be:
 | `ROM` | read-only memory |
 | `RTC` | real-time clock |
 | `SRAM` | static random-access memory |
+| `TSN` | temperature sensor, as the RA4M1 manual names that peripheral |
 | `UART` | universal asynchronous receiver-transmitter |
 | `USB` | Universal Serial Bus |
 
@@ -125,9 +126,11 @@ Named as the LTC2485 datasheet names them, and tabulated in
 | `MAC` | media access control; a MAC address identifies a network interface |
 | `NTFS` | New Technology File System, the Windows file system |
 | `OS` | operating system |
+| `PDF` | Portable Document Format, as datasheets arrive in |
 | `SVG` | Scalable Vector Graphics |
 | `SYN` | the TCP connection-opening packet |
 | `TCP` | Transmission Control Protocol |
+| `URL` | uniform resource locator |
 
 ## Names and units — defined here, not expanded in prose
 

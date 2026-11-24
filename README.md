@@ -780,6 +780,19 @@ being estimated away.
   placeholders, and every absolute °C and °C/W figure rests on them at ≥10%
   systematic. Time constants are unaffected, which is why they are the numbers
   worth quoting today.
+- **Read the coprocessor's own die temperature**, which is the microcontroller
+  sensor worth having — the RA4M1 sits with the cards. The Flexible Software
+  Package supplies both the slope and the factory calibration value at
+  runtime, so the only missing number is the temperature that calibration
+  value is defined at. **One reading against an external thermometer pins it**,
+  since the slope is already known. The work itself is reconfiguring the ADC
+  scan on the chip that owns the outputs, which wants its own verification
+  pass. [`docs/die-temperature-2026-11-23.md`](docs/die-temperature-2026-11-23.md).
+- **The converters' die temperature is still blocked**, on the LTC2485
+  datasheet's data input word table. Two of the three candidate explanations
+  are now dead — our driver already sends a STOP, exactly as the vendor's does
+  — and the vendor library has no temperature support to copy. A local copy of
+  the datasheet would settle it; four fetches of the vendor site timed out.
 - **Measure slot 1's pull impedance.** Slot 0's is done — 47.47 kΩ,
   [`docs/pull-impedance-2026-11-23.md`](docs/pull-impedance-2026-11-23.md) —
   but the transistor wired for that measurement clamps slot 1's node, so the
