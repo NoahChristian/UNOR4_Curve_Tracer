@@ -221,6 +221,52 @@ Running it needs the RA4M1 reflashed with `ra4m1_probe`, which **writes no DAC
 register** and so cannot move an output — the same sketch and the same safety
 property as the 2026-11-21 probe session.
 
+### 2026-11-24 — Table 1 arrived, and it disfavors the hypothesis above
+
+The mode table. Reconstructed from the extraction, whose columns interleave:
+
+| IM | FA | FB | SPD | Mode |
+|---|---|---|---|---|
+| 0 | 0 | 0 | 0 | External, 50 and 60 Hz rejection, auto-calibration |
+| 0 | 0 | 1 | 0 | External, 50 Hz rejection, auto-calibration |
+| 0 | 1 | 0 | 0 | External, 60 Hz rejection, auto-calibration |
+| 0 | 0 | 0 | 1 | External, 50 and 60 Hz, 2x speed |
+| 0 | 0 | 1 | 1 | External, 50 Hz, 2x speed |
+| 0 | 1 | 0 | 1 | External, 60 Hz, 2x speed |
+| **1** | **0** | **0** | X | **Temperature, 50 and 60 Hz rejection, auto-calibration** |
+| **1** | **0** | **1** | X | **Temperature, 50 Hz rejection, auto-calibration** |
+| **1** | **1** | **0** | X | **Temperature, 60 Hz rejection, auto-calibration** |
+| — | 1 | 1 | X | Reserved, do not use |
+
+It confirms three things already written in `shared/smuio.h`: the four control
+bits are IM, FA, FB, SPD in that order; FA and FB together are reserved; and
+SPD is don't-care once IM is set. **There are exactly three temperature
+combinations**, and `0x0C` under our assumed packing is the third of them.
+
+**What it does not give is where those four bits sit inside the input word** —
+it names them and never positions them. So it does not by itself say our byte
+is right.
+
+#### But a timing measurement already in this repository does
+
+`SMU_ADC_CFG 0x04` assumes FA at bit 2. The part powers up in simultaneous
+50/60 Hz rejection, specified at 157.2/160.3/163.5 ms, and phase 0 measured
+**131–132 ms** under `0x04` — the 60 Hz-only figure, not the default's. So
+that byte changed the mode, and **FA really is bit 2.** With the table's bit
+order that puts IM at bit 3, exactly where the library says.
+
+**Which weakens what this note argued a moment ago.** "Bit 3 may simply not be
+IM" is now the less likely reading: the byte appears to be correct, and the
+converter stalls on a documented valid mode anyway. The stall's cause is
+probably not a mapping error.
+
+The loophole that remains, and the reason the search is still worth running:
+**bits 4, 5 and 6 have never been tried.** The six candidates of 2026-11-21
+were `0x04 0x08 0x0C 0x80 0x88 0x8C` — nothing with `0x10`, `0x20` or `0x40`.
+If the control nibble is offset by one, or an enable bit lives up there, no
+test so far would have found it. `0x14` and `0x24` are the first two bytes to
+try after the full sweep starts.
+
 ### 2026-11-24 — and the conversion math, which is now completely specified
 
 The applications section arrived too. **Everything downstream of selecting the
