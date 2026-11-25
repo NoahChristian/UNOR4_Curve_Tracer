@@ -66,15 +66,54 @@ Absolute temperature is still PENDING for the same reason as everywhere else:
 no R0 per converter, so these are codes and deltas. Nothing above needs an
 absolute value - every claim is a change.
 
-## One thing the run found that is not about temperature
+## Two things the run found that are not about temperature
 
-**The board's stored plan defaults are themselves un-runnable.** The first
-dry-run refused with `settle_floor: cool_per_w_ms=100000 exceeds 60000 ms/W`,
-and `cool_per_w_ms` is 100000 in the stored defaults - so a run started from
-them, with nothing overridden, is refused by a gate. The gate is right and
-the stored value is wrong. Overriding it to 0 passed every gate.
+### The board's saved defaults were un-runnable - fixed
 
-`[PENDING: fix the stored default, or raise the gate's limit if 100000 ms/W
-was deliberate. Not touched here because which one is wrong is a decision, and
-a sweep that needed its defaults overridden to start is worth recording as
-found rather than quietly corrected.]`
+The first dry-run refused with
+`settle_floor: cool_per_w_ms=100000 exceeds 60000 ms/W`, so **a run started
+from the saved defaults with nothing overridden was refused by a gate.**
+
+Where the fault was is worth being exact about, because all three candidates
+were defensible and two were innocent:
+
+- **The gate is right.** `GATE_COOL_PER_W_MAX` is 60000 ms/W.
+- **The compiled default is right.** `seqPlanCompiled()` sets
+  `cool_per_w_ms = 0`, commented "the power-scaled part, also off by default".
+- **The value saved in this board's non-volatile storage was wrong**, at
+  100000. Since it exceeds the cap, no run using it can ever have passed a
+  gate, so it was never a working setting - a value saved during thermal work
+  and left behind.
+
+Fixed by posting `cool_per_w_ms=0` alone. `ctPlanFromArgs()` bases a posted
+plan on the *stored* defaults, so one field could be corrected without
+disturbing `n_vce=40`, `vce_max=12`, the four-value `vbe` list or anything
+else that was deliberate. A dry-run from untouched defaults now passes:
+160 points, 92 s.
+
+**And the design behaved correctly throughout.** The defaults route saves
+without gating on purpose - its own comment says so, because the gates need
+the link up and the inventory read, and "a default that would be refused gets
+refused by name at dry run, where the refusal can say which gate and why".
+That is exactly what happened. The mechanism worked; only the stored number
+was stale.
+
+### A plan argument that is not understood is silently ignored
+
+Found by getting it wrong. This run was started with
+`ilim_coll_a=0.020 ilim_base_a=0.002`, which are the **struct field and JSON
+output names** - the accepted *input* names are `ilim_c` and `ilim_b`
+(`ctweb.h:102-103`). So both arguments were dropped and the run used the
+stored limits instead. They happened to be the same 0.02 A and 0.002 A, so
+run 88 is exactly the run that was intended - by luck, not by construction.
+
+The defense exists and is documented: `/api/sweep/plan` returns the plan **as
+accepted**, which is where a dropped argument becomes visible. It was not
+consulted here.
+
+`[PENDING: whether an unrecognized plan argument should be refused rather than
+dropped. It is safety-adjacent in one direction only - a MISSPELLED CURRENT
+LIMIT silently runs at the stored one, which may be higher than the one asked
+for. The asymmetry is the argument for refusing: a typo that widens a limit
+cannot announce itself, and no gate can catch it because the gate sees the
+value that was actually loaded.]`

@@ -125,6 +125,7 @@ Named as the LTC2485 datasheet names them, and tabulated in
 | `CSV` | comma-separated values |
 | `HMAC` | hash-based message authentication code |
 | `HTTP` | Hypertext Transfer Protocol |
+| `JSON` | JavaScript Object Notation, what every endpoint here returns |
 | `JVM` | Java virtual machine |
 | `MAC` | media access control; a MAC address identifies a network interface |
 | `NTFS` | New Technology File System, the Windows file system |

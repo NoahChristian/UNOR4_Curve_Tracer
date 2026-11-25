@@ -102,7 +102,8 @@ NOT_ACRONYMS = {
     # longer emphasis words, all observed in this repository's prose
     'ABSENT', 'ADDED', 'ADDS', 'ALWAYS', 'ARMED', 'BEFORE', 'BELOW',
     'BETTER', 'BLOBS', 'BLOCK', 'BOOT', 'BUG', 'CLEAN', 'CLOSED', 'CODES',
-    'DEAD', 'FAILURE', 'FOUND', 'HIGH', 'OUR', 'READING', 'SECTION',
+    'CURRENT', 'DEAD', 'FAILURE', 'FOUND', 'HIGH', 'LIMIT', 'OUR', 'READING',
+    'SECTION',
     'EXACTLY', 'FIRST', 'GAP', 'HEADER', 'HOLDS', 'LOSES', 'LUMPED', 'MAX',
     'MERGES', 'MISSING', 'MIN', 'MOVE', 'MOVES', 'NOTHING', 'ODD', 'OPEN',
     'PARITY', 'PENDING', 'RANGED', 'RAW', 'READ', 'REPORTED', 'RESULT',
