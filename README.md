@@ -810,19 +810,29 @@ being estimated away.
   placeholders, and every absolute °C and °C/W figure rests on them at ≥10%
   systematic. Time constants are unaffected, which is why they are the numbers
   worth quoting today.
-- **Read the coprocessor's own die temperature**, which is the microcontroller
-  sensor worth having — the RA4M1 sits with the cards. The Flexible Software
+- **Read the coprocessor's own die temperature** — the better of the two
+  microcontroller sensors, since the RA4M1 sits with the cards. Less urgent
+  than it was: the four converter sensors now read, and they are better still
+  because each is inside the part doing its own conversion. The Flexible Software
   Package supplies both the slope and the factory calibration value at
   runtime, so the only missing number is the temperature that calibration
   value is defined at. **One reading against an external thermometer pins it**,
   since the slope is already known. The work itself is reconfiguring the ADC
   scan on the chip that owns the outputs, which wants its own verification
   pass. [`docs/die-temperature-2026-11-23.md`](docs/die-temperature-2026-11-23.md).
-- **The converters' die temperature is still blocked**, on the LTC2485
-  datasheet's data input word table. Two of the three candidate explanations
-  are now dead — our driver already sends a STOP, exactly as the vendor's does
-  — and the vendor library has no temperature support to copy. A local copy of
-  the datasheet would settle it; four fetches of the vendor site timed out.
+- **Give each converter an absolute temperature**, which is one bench action:
+  a single code per converter at a known temperature fixes its R0, after which
+  the datasheet's ratio form is exact and needs no reference value ever again.
+  The four sensors read 3.7 °C apart today purely because they share one
+  borrowed R0 from another unit. The same thermometer reading closes the RA4M1
+  item above. Until then every temperature here is a **change**, never a
+  temperature. [`docs/converter-die-temp-2026-11-24.md`](docs/converter-die-temp-2026-11-24.md).
+- **A timed step can end without a final temperature anchor.** The anchor on
+  the last point keys off the point count, and a `CT_STEP_TIME` step ends on
+  the clock instead, so such a run's last anchor is whatever the 30 s clock
+  last produced. A guaranteed end anchor wants a state on the disable path,
+  and nothing should be inserted into the path whose job is to stop current
+  without its own verification pass.
 - **Measure slot 1's pull impedance.** Slot 0's is done — 47.47 kΩ,
   [`docs/pull-impedance-2026-11-23.md`](docs/pull-impedance-2026-11-23.md) —
   but the transistor wired for that measurement clamps slot 1's node, so the
@@ -859,6 +869,26 @@ being estimated away.
   Right for the measurement, wrong for the prediction.
 - `ADC_TIMEOUT_MS` is 400 — generous against a ~131 ms conversion, chosen to
   avoid a false timeout rather than from a measurement.
+- **The host's own die sensor quantizes at about 1 °C**, measured: 82 samples
+  over 60 s returned exactly two values a degree apart. It is logged and
+  published because a coarse attributed temperature beats none, but it cannot
+  see what the converters see — during a 39 s sweep it reported one unchanged
+  number while the converter dies rose 0.6–1.6 °C.
+- **The accepted plan arguments are a hand-maintained list**
+  (`kCtPlanArgs` in `ctweb.h`) and must stay in step with
+  `ctPlanFromArgs()` beside it. A name read there and missing from the list
+  makes that field unreachable; a name listed and not read is accepted and
+  does nothing. Both lists were derived independently and agreed when written,
+  and `web/app.js`'s `planParams()` is the third copy of the same set.
+- **The idle temperature ring has gaps by design.** Its sampler stands down
+  whenever the sequencer is running, because the link has one owner and a
+  sweep's temperatures belong in that run's own `temp.csv`. So the trend on
+  the page is the *bench between runs*, and a run's thermal history is a
+  separate record — `/api/temp` and `/api/run/temp` must not be conflated.
+- **Two copies of the asset generator now exist**, this repository's vendored
+  `tools/mkhtml.py` and the library's. They were byte-identical when taken and
+  nothing checks that they still are; the hazard and the refresh procedure are
+  in [`tools/vendored.md`](tools/vendored.md).
 - Slot presence is inferred from the EEPROM or DAC answering, because a
   converter mid-conversion answers not acknowledged (NAK), so one absent ping
   is not proof of an absent part.
