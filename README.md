@@ -591,6 +591,25 @@ are enabled.** Two of them force and two of them only listen:
 | supply, constant current | on, at a rail | on, at 0 V | I at the limit |
 | voltmeter | **off** | **off** | the voltage at each terminal; the current is this instrument's own loading |
 | ammeter | on, at 0 V | on, at 0 V | the external current; the two readings must be equal and opposite |
+| thermometer | **off** | **off** | the four converters' own die temperature, as a change in millikelvin from the start of the trace |
+
+**The thermometer is the same engine reading a different input.** It sends
+`Tm` where the others send `R`, both groups end with the same terminator, and
+the four sample fields keep their converters and change their units — so a
+fifth mode cost a different read rather than a different engine, which is the
+claim decision 23 makes and this is the test of it.
+
+It reports a **change**, because converting a converter's code to degrees
+needs one code taken at a known temperature and both calibration EEPROMs are
+blank. A ratio of codes is already a temperature ratio, so a delta is exact up
+to the slope's few percent while an absolute is not available at all — which
+is why the trace starts at zero.
+
+**While any other mode runs, the same numbers appear as a line under its
+chart**, fed by the background ring rather than by the trace: the link has one
+owner, and the mode that drives an output is the one that warms the cards.
+That line says how old its sample is and that it arrives every 15 s, rather
+than looking live and being a minute stale.
 
 **The voltmeter is not high impedance, and saying so is most of what makes it
 honest.** A disabled output here sits at about 2.77 V behind roughly 50 kΩ, so

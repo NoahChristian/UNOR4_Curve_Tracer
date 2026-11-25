@@ -502,6 +502,13 @@ Four modes, and the only difference between them is which cards are enabled.
 | supply, constant current | on, at a rail past where the device will sit | on, at 0 V |
 | voltmeter | off | off |
 | ammeter | on, at 0 V | on, at 0 V |
+| thermometer | off | off |
+
+The thermometer traces the four converters' own die temperature instead of the
+device, in millikelvin from the start of the trace. It enables nothing, so it
+is not asked for a voltage **or** for a current limit — a mode that closes no
+output has no current to limit, and refusing a request over a field that mode
+ignores teaches a rule that is not true.
 
 Either way the panel wants two slots, because both ends of the circuit have to
 be defined. A device returning to board ground rather than to a card still
