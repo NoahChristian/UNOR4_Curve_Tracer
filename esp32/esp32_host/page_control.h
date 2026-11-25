@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "141f9c93"
-#define PAGE_CONTROL_BYTES 21172
+#define PAGE_CONTROL_BUILD "d3ab8854"
+#define PAGE_CONTROL_BYTES 22704
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -45,7 +45,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CurveTracer</title>
-<link rel="stylesheet" href="/a/style.571220.css">
+<link rel="stylesheet" href="/a/style.e37ade.css">
 </head>
 <body>
 
@@ -398,6 +398,39 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
     </div>
   </fieldset>
 
+  <!-- COLLAPSED BY DEFAULT, and it is the first thing on this page that is.
+       The panel has grown to fourteen fieldsets with nothing foldable, so a
+       new section that is always open makes the real complaint worse. This one
+       also only fetches its trend while open, so collapsed costs no traffic
+       either. -->
+  <details id="t-details" class="fs">
+    <summary>Temperature - six sensors, two units, and a trend</summary>
+
+    <p class="hint">The four converter dies are what drift attribution wants:
+      they sit inside the parts doing the conversion, and repeat to 5-30 mK.
+      They are reported as <strong>codes</strong>, because a degree needs one
+      code per converter at a known temperature and both calibration EEPROMs
+      are blank - a ratio of codes is already a temperature ratio, so a
+      <em>change</em> is fully meaningful while the absolute value is not. The
+      host's own die is in degrees, quantized at about 1 &deg;C, on a different
+      board with a radio on it.</p>
+
+    <div class="grid">
+      <label>Host die <output id="t-host">&mdash;</output></label>
+      <label>Log <output id="t-meta">&mdash;</output></label>
+    </div>
+
+    <table>
+      <thead><tr><th>Slot</th><th>V converter</th><th>I converter</th>
+        <th>Value check</th></tr></thead>
+      <tbody id="t-conv"></tbody>
+    </table>
+
+    <p class="hint" id="t-trendnote">nothing logged yet.</p>
+    <div id="t-trend"></div>
+    <button type="button" id="btn-temp-refresh">Refresh trend</button>
+  </details>
+
   <fieldset class="fs">
     <legend>Timing and point order</legend>
     <div class="grid">
@@ -478,7 +511,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.7d18e0.js"></script>
+<script src="/a/app.9430f9.js"></script>
 </body>
 </html>
 )HTMLTPL";

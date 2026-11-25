@@ -90,6 +90,34 @@ typedef struct {
   bool     valid;
 } LinkReading;
 
+// A Tm group takes FOUR conversion windows where R takes two - it changes the
+// converter's input, reads it, puts the old one back and flushes.  Measured
+// 550 ms for two slots on 2026-11-24, so the ordinary 1200 ms group timeout
+// has little headroom and none at all at eight slots.  Its own bound, rather
+// than raising the one every normal read lives under.
+#define LINK_TEMP_TMO_MS    2500UL
+
+// One slot's pair of converter die temperatures, AS CODES.
+//
+// NO DEGREES CROSS THIS LINK, and that is not an omission.  The conversion
+// needs R0 - one code per converter taken at a known temperature - and both
+// boards' EEPROMs are blank, so there is no R0 to use.  A degree computed
+// without it carries another unit's PTAT initial-value variation, which is
+// the error the datasheet says the one-time calibration exists to remove; the
+// four sensors here read 3.7 degC apart for exactly that reason while sitting
+// side by side.  A code is the measurement.  See
+// docs/converter-die-temp-2026-11-24.md.
+//
+// The ratio of two codes is already a temperature ratio, so trends - which is
+// what these are for - need no calibration whatever.
+typedef struct {
+  int32_t  vcode, icode;      // PTAT codes from the V and I converters
+  bool     vok, iok;          // VALUE-validated against the plausible window
+  uint8_t  vrc, irc;
+  bool     valid;
+  uint32_t at_ms;             // host millis() when the group terminated
+} LinkTemp;
+
 void     linkBegin(void);
 void     linkPump(void);               // call every loop pass; never blocks
 
@@ -131,6 +159,15 @@ uint16_t linkCalSelfCheck(uint8_t slot);
 bool     linkSetpoint(uint8_t slot, float volts, float iSrcA, float iSnkA);
 bool     linkEnable(uint8_t slot, bool on);
 bool     linkReadGroup(uint8_t slotMask);
+
+// The converters' own die temperature.  Same group shape as linkReadGroup():
+// several `rt` lines then the `rr` terminator, so linkGroupPending() and
+// linkGroupTimedOut() apply unchanged and a half-arrived group cannot look
+// complete.  Touches no DAC register - a temperature read cannot move an
+// output.
+bool     linkReadTemp(uint8_t slotMask);
+const LinkTemp *linkTemp(uint8_t slot);
+bool     linkTempPending(void);     // a Tm group is open, not an R group
 bool     linkSafeAll(void);
 
 // The outcome of the most recent R.  linkGroupPending() is true from the

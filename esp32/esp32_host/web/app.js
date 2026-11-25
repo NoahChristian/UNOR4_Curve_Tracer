@@ -1315,6 +1315,210 @@ async function refreshRunList() {
   } catch (_) { /* the list is cosmetic; a failure here is not worth a banner */ }
 }
 
+/* ----------------------------------------------------- temperature ------- */
+/*
+ * SIX SENSORS IN TWO UNITS, AND THEY DO NOT SHARE AN AXIS.
+ *
+ * The four converter dies report CODES - proportional to absolute temperature,
+ * repeatable to 5-30 mK, and with no absolute calibration because that needs
+ * one code per converter at a known temperature and both EEPROMs are blank.
+ * The host's own die reports DEGREES, quantized at about 1 degC, from a
+ * different board with a radio on it.
+ *
+ * Plotting those on one axis would imply they are the same measurement at the
+ * same resolution. They are not, so there are two charts.
+ *
+ * The converter chart plots a DELTA from each trace's own first sample, in
+ * millikelvin. That is the honest form: a ratio of codes is a temperature
+ * ratio with no calibration at all, so a change is fully meaningful while the
+ * absolute value is not. The scale carries the slope's ~7% uncertainty, which
+ * the axis label says.
+ */
+const TEMP_MK_PER_CODE = 298000 / 2272596;   // ~131 uK, uncalibrated slope
+
+const tempState = { rows: [], slots: [], n: 0, lost: 0, periodMs: 0, open: false };
+
+function tempShow(t) {
+  const host = $('t-host');
+  if (host) {
+    host.textContent = (t && typeof t.host_die_c === 'number')
+      ? t.host_die_c.toFixed(2) + ' °C' : '—';
+  }
+  const meta = $('t-meta');
+  if (meta && t) {
+    const age = (typeof t.age_ms === 'number')
+      ? (t.age_ms / 1000).toFixed(0) + ' s ago' : 'no sample yet';
+    meta.textContent = `${t.n || 0} logged, ${t.samples || 0} taken, ` +
+                       `${t.lost || 0} lost, newest ${age}`;
+  }
+  const tb = $('t-conv');
+  if (!tb) return;
+  tb.textContent = '';
+  const conv = (t && t.conv) || [];
+  if (!conv.length) {
+    tb.appendChild(document.createElement('tr'))
+      .appendChild(document.createElement('td')).textContent =
+      'no converter sample yet';
+    return;
+  }
+  for (const c of conv) {
+    const tr = document.createElement('tr');
+    const add = (txt, bad) => {
+      const td = document.createElement('td');
+      td.textContent = txt;
+      if (bad) td.className = 'bad';
+      return tr.appendChild(td);
+    };
+    add('slot ' + c.slot);
+    // A code whose value check failed is shown WITH the code and marked, not
+    // hidden - "the mode did not engage and this came back instead" is
+    // evidence. What it must never do is look like a temperature.
+    add(c.v === null ? '—' : String(c.v), !c.vok);
+    add(c.i === null ? '—' : String(c.i), !c.iok);
+    add((c.vok ? '' : 'V not a temperature ') + (c.iok ? '' : 'I not a temperature'));
+    tb.appendChild(tr);
+  }
+}
+
+async function tempFetch() {
+  try {
+    const d = await getJson('/api/temp');
+    tempState.rows = d.rows || [];
+    tempState.n = d.n || 0;
+    tempState.lost = d.lost || 0;
+    tempState.periodMs = d.period_ms || 0;
+    tempState.slots = [];
+    for (let k = 0; k < 8; k++) if (d.slotmask & (1 << k)) tempState.slots.push(k);
+    tempDraw();
+  } catch (e) {
+    const n = $('t-trendnote');
+    if (n) n.textContent = 'trend unavailable: ' + e.message;
+  }
+}
+
+function tempDraw() {
+  const wrap = $('t-trend');
+  if (!wrap) return;
+  wrap.textContent = '';
+  const rows = tempState.rows;
+  if (rows.length < 2) {
+    const n = $('t-trendnote');
+    if (n) {
+      n.textContent = rows.length
+        ? 'one sample so far - a trend needs at least two.'
+        : 'nothing logged yet.';
+    }
+    return;
+  }
+  const note1 = $('t-trendnote');
+  if (note1) {
+    note1.textContent =
+      `${rows.length} samples, one per ${(tempState.periodMs / 1000).toFixed(0)} s, ` +
+      `spanning ${((rows[rows.length - 1][0] - rows[0][0]) / 60000).toFixed(1)} min.`;
+  }
+
+  const t0 = rows[0][0];
+  const tEnd = rows[rows.length - 1][0];
+  const tSpan = Math.max(1, tEnd - t0);
+
+  // Each converter trace is column 2 + 2*slotIndex (V) and +1 (I).
+  const series = [];
+  tempState.slots.forEach((slot, ix) => {
+    [['V', 2 + 2 * ix], ['I', 3 + 2 * ix]].forEach(([which, col]) => {
+      const pts = [];
+      let base = null;
+      for (const r of rows) {
+        const v = r[col];
+        if (v === null || v === undefined) continue;
+        if (base === null) base = v;
+        pts.push([r[0], (v - base) * TEMP_MK_PER_CODE]);
+      }
+      if (pts.length > 1) series.push({ label: `slot ${slot} ${which}`, pts });
+    });
+  });
+
+  const hostPts = [];
+  for (const r of rows) if (typeof r[1] === 'number') hostPts.push([r[0], r[1]]);
+
+  const panel = (title, ser, unit, dp) => {
+    if (!ser.length) return;
+    const W = 560, H = 150, L = 58, R = 12, T = 16, B = 26;
+    let lo = Infinity, hi = -Infinity;
+    for (const s of ser) for (const p of s.pts) {
+      if (p[1] < lo) lo = p[1];
+      if (p[1] > hi) hi = p[1];
+    }
+    if (!(hi > lo)) { hi = lo + 1; lo -= 1; }
+    const pad = (hi - lo) * 0.1;
+    lo -= pad; hi += pad;
+    const x = (ms) => L + (ms - t0) / tSpan * (W - L - R);
+    const y = (v) => T + (hi - v) / (hi - lo) * (H - T - B);
+
+    const cap = document.createElement('p');
+    cap.className = 'hint';
+    cap.textContent = title;
+    wrap.appendChild(cap);
+
+    const gridCol = cssVar('--grid') || '#888';
+    const dimCol  = cssVar('--ink-dim') || '#999';
+
+    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: '100%' });
+    svg.appendChild(el('rect', {
+      x: L, y: T, width: W - L - R, height: H - T - B,
+      fill: 'none', stroke: gridCol
+    }));
+    for (const v of niceTicks(lo, hi, 4)) {
+      const yy = y(v);
+      if (yy < T || yy > H - B) continue;
+      svg.appendChild(el('line', {
+        x1: L, x2: W - R, y1: yy, y2: yy,
+        stroke: gridCol, 'stroke-dasharray': '2 3'
+      }));
+      svg.appendChild(el('text', {
+        x: L - 6, y: yy + 4, 'text-anchor': 'end',
+        fill: dimCol, 'font-size': 11
+      }, fmtTick(v, (hi - lo) / 4)));
+    }
+    svg.appendChild(el('text', {
+      x: L - 6, y: T - 4, 'text-anchor': 'end', fill: dimCol, 'font-size': 11
+    }, unit));
+
+    ser.forEach((s, i) => {
+      const color = cssVar(CURVE_COLORS[i % CURVE_COLORS.length]) || '#4aa8ff';
+      svg.appendChild(el('polyline', {
+        points: s.pts.map((p) => `${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(' '),
+        fill: 'none', stroke: color, 'stroke-width': 1.5
+      }));
+      svg.appendChild(el('text', {
+        x: W - R - 4, y: T + 12 + i * 12, 'text-anchor': 'end',
+        fill: color, 'font-size': 11
+      }, s.label + '  ' + s.pts[s.pts.length - 1][1].toFixed(dp)));
+    });
+    wrap.appendChild(svg);
+  };
+
+  panel('Converter dies - change from each trace’s first sample. ' +
+        'Slope is uncalibrated, so the mK scale carries about ±7%.',
+        series, 'mK', 0);
+  panel('Host die - absolute, but quantized at about 1 °C, ' +
+        'on a different board.',
+        hostPts.length > 1 ? [{ label: 'host', pts: hostPts }] : [], '°C', 2);
+}
+
+function tempInit() {
+  const d = $('t-details');
+  if (!d) return;
+  // Fetch the ring only when the section is actually open. A trend of 120
+  // samples has no business in the two-second status poll, which is why it is
+  // a separate route in the first place.
+  d.addEventListener('toggle', () => {
+    tempState.open = d.open;
+    if (d.open) tempFetch();
+  });
+  const b = $('btn-temp-refresh');
+  if (b) b.addEventListener('click', tempFetch);
+}
+
 async function poll() {
   try {
     const s = await getJson('/api/status');
@@ -1352,6 +1556,16 @@ async function poll() {
         btn.textContent =
           `Confirm firmware (${Math.round(o.confirm_remaining_ms / 1000)} s left)`;
       }
+    }
+
+    tempShow(s.temp);
+    // Refresh the trend only while its section is open, and only about once a
+    // minute - the ring gains one sample per THERM_PERIOD_MS, so polling it
+    // faster than that re-fetches identical bytes.
+    if (tempState.open &&
+        (!tempState.lastFetch || Date.now() - tempState.lastFetch > 30000)) {
+      tempState.lastFetch = Date.now();
+      tempFetch();
     }
 
     await refreshSlots(s);
@@ -1646,6 +1860,8 @@ function wire() {
 
   $('m-mode').addEventListener('change', monModeShow);
   monModeShow();
+
+  tempInit();
 
   $('btn-mon').addEventListener('click', () => monApply(!monState.on));
 

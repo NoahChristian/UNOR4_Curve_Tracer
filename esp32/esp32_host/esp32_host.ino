@@ -38,6 +38,7 @@ told to roll back would never be told.
 #include <WiFi.h>
 
 #include "dietemp.h"
+#include "thermlog.h"
 #include "health.h"
 #include "hwtoken.h"
 #include "link.h"
@@ -347,6 +348,12 @@ void loop(void) {
   // pass a sweep starts on is exactly when a stale answer would let both
   // drive the link at once.
   monPump();
+
+  // AFTER monPump(), for the reason monPump() runs after seqPump(): so the
+  // thermal sampler sees this pass's state rather than the previous one's.
+  // It stands down whenever the sequencer is running or a group is already
+  // open, so it can never be the second owner of the link.
+  thermPump();
   healthStage(HEALTH_STAGE_TAIL);
 
   // Record where the sweep is, every pass, into memory that survives a reset.

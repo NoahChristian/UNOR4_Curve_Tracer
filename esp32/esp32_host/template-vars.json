@@ -19,7 +19,7 @@
     "extract_inline": false,
     "no_gzip": false,
     "budget": 32768,
-    "tool": "../../../libraries/Arduino_HTTP_HTML/tools/mkhtml.py"
+    "tool": "../../tools/mkhtml.py"
   },
   "vars": [
     {

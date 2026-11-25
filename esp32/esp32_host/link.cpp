@@ -27,6 +27,8 @@ static bool     gCalOk[LINK_MAX_SLOTS];
 static uint16_t gCalChk[LINK_MAX_SLOTS];
 
 static LinkReading gRd[LINK_MAX_SLOTS];
+static LinkTemp    gTm[LINK_MAX_SLOTS];
+static bool        gGroupIsTemp = false;
 
 static uint16_t gSetVa[LINK_MAX_SLOTS], gSetVb[LINK_MAX_SLOTS], gSetVc[LINK_MAX_SLOTS];
 static bool     gSetOk[LINK_MAX_SLOTS];
@@ -235,6 +237,39 @@ static void onReading(char *cur) {
   gRd[slot] = r;
 }
 
+// rt <slot> <vcode> <icode> <vrc> <irc> <vok> <iok>
+//
+// THE ok FLAGS ARE THE SLAVE'S VALUE CHECK, NOT A STATUS.  A converter whose
+// temperature mode silently failed to engage returns rc=0 and an ordinary
+// conversion; only the magnitude can tell, so the slave compares against the
+// plausible window and says so.  A zero here means "that is not a
+// temperature", which is a different thing from a failed read, and the rc
+// fields are carried alongside so the two can be told apart.
+static void onTempReading(char *cur) {
+  int32_t slot = 0;
+  if (!tokI32(&cur, &slot) || !slotOk(slot)) return;
+
+  LinkTemp t;
+  memset(&t, 0, sizeof(t));
+
+  int32_t vrc = 0, irc = 0, vok = 0, iok = 0;
+  if (!tokI32(&cur, &t.vcode)) return;
+  if (!tokI32(&cur, &t.icode)) return;
+  if (!tokI32(&cur, &vrc))     return;
+  if (!tokI32(&cur, &irc))     return;
+  if (!tokI32(&cur, &vok))     return;
+  if (!tokI32(&cur, &iok))     return;
+
+  t.vrc   = (uint8_t)vrc;
+  t.irc   = (uint8_t)irc;
+  t.vok   = (vok != 0);
+  t.iok   = (iok != 0);
+  t.valid = true;
+  t.at_ms = millis();
+
+  gTm[slot] = t;
+}
+
 static void onGroupEnd(char *cur) {
   uint32_t seq = 0, ms = 0, n = 0;
   (void)tokU32(&cur, &seq);
@@ -306,6 +341,7 @@ static void handleLine(char *s) {
   else if (!strcmp(verb, "c"))  onCal(cur);
   else if (!strcmp(verb, "s"))  onSetpointEcho(cur);
   else if (!strcmp(verb, "r"))  onReading(cur);
+  else if (!strcmp(verb, "rt")) onTempReading(cur);
   else if (!strcmp(verb, "rr")) onGroupEnd(cur);
   else if (!strcmp(verb, "!"))  onNote(cur);
   else if (!strcmp(verb, "e"))  onEnable(cur);
@@ -399,7 +435,11 @@ void linkPump(void) {
     SERIAL_AT.print("P?\n");
   }
 
-  if (gGroupOpen && (uint32_t)(now - gGroupSentMs) >= LINK_GROUP_TMO_MS) {
+  // A Tm group gets its own bound: it costs four conversion windows where R
+  // costs two, so judging it by R's timeout would abandon a group that was
+  // still arriving normally.
+  const uint32_t tmo = gGroupIsTemp ? LINK_TEMP_TMO_MS : LINK_GROUP_TMO_MS;
+  if (gGroupOpen && (uint32_t)(now - gGroupSentMs) >= tmo) {
     gGroupOpen = false;
     gGroupTmo  = true;
   }
@@ -473,12 +513,36 @@ bool linkReadGroup(uint8_t slotMask) {
   }
   gGroupOpen   = true;
   gGroupTmo    = false;
+  gGroupIsTemp = false;
   gGroupSentMs = millis();
   char b[24];
   snprintf(b, sizeof(b), "R %u\n", (unsigned)slotMask);
   SERIAL_AT.print(b);
   return true;
 }
+
+bool linkReadTemp(uint8_t slotMask) {
+  if (!slotMask) return false;
+  if (gGroupOpen) return false;      // one group at a time, same as R
+  for (uint8_t s = 0; s < LINK_MAX_SLOTS; s++) {
+    if (slotMask & (1u << s)) gTm[s].valid = false;
+  }
+  gGroupOpen   = true;
+  gGroupTmo    = false;
+  gGroupIsTemp = true;
+  gGroupSentMs = millis();
+  char b[24];
+  snprintf(b, sizeof(b), "Tm %u\n", (unsigned)slotMask);
+  SERIAL_AT.print(b);
+  return true;
+}
+
+const LinkTemp *linkTemp(uint8_t slot) {
+  if (slot >= LINK_MAX_SLOTS) return nullptr;
+  return &gTm[slot];
+}
+
+bool linkTempPending(void) { return gGroupOpen && gGroupIsTemp; }
 
 bool linkSafeAll(void) {
   SERIAL_AT.print("X\n");

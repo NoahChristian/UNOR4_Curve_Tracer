@@ -191,7 +191,12 @@ static void ctStatusBody(char *b, size_t cap, int *nOut) {
     (*nOut)--;                                  // drop the closing '}'
     *nOut += snprintf(b + *nOut, cap - *nOut, ",\"temp\":");
     if (*nOut > 0 && *nOut < (int)cap) {
-      *nOut += dieTempJson(b + *nOut, cap - *nOut);
+      // thermLatestJson(), not dieTempJson(): the status block now carries
+      // the newest sample from the trend ring, which includes the four
+      // converter dies as codes.  The host's own die is still in there under
+      // the same key it has always had, so a client written against the old
+      // shape keeps working.
+      *nOut += thermLatestJson(b + *nOut, cap - *nOut);
       if (*nOut > 0 && *nOut < (int)cap) {
         *nOut += snprintf(b + *nOut, cap - *nOut, "}");
       }
@@ -454,10 +459,77 @@ static void ctwebRoutes(WebServer &server) {
   });
 
   server.on("/api/status", HTTP_GET, []() {
-    char b[1408];   // +health block
+    // +health block, +the temperature block, which grew from one number to
+    // the newest trend sample: five sensors, their validity flags and the
+    // sample's age.  About 220 bytes at two slots and ~700 at eight.
+    char b[2176];
     int n = 0;
     ctStatusBody(b, sizeof(b), &n);
     ctSendJson(200, b, n, sizeof(b));
+  });
+
+  // THE TREND, streamed rather than built in a buffer.  A ring of 120 samples
+  // is several kB of JSON and has no business in the two-second status poll,
+  // so it is its own route and the client fetches it when a chart is actually
+  // being looked at.
+  //
+  // Rows are [t_ms, host_c, v0, i0, v1, i1, ...] oldest first, with null for
+  // a host reading that did not answer and for a converter code whose value
+  // check failed - because a failed check plotted as a temperature is exactly
+  // the frozen-plausible-reading failure, and null draws as a gap.
+  server.on("/api/temp", HTTP_GET, []() {
+    const uint16_t cnt = thermCount();
+    const uint8_t  mask = linkSlotMask();
+
+    gCtSrv->setContentLength(CONTENT_LENGTH_UNKNOWN);
+    gCtSrv->send(200, "application/json", "");
+
+    char h[224];
+    int hn = snprintf(h, sizeof(h),
+                      "{\"period_ms\":%lu,\"ring\":%u,\"n\":%u,"
+                      "\"samples\":%lu,\"lost\":%lu,\"slotmask\":%u,"
+                      "\"units\":{\"host_c\":\"degC\",\"conv\":\"code\"},"
+                      "\"rows\":[",
+                      (unsigned long)THERM_PERIOD_MS, (unsigned)THERM_RING,
+                      (unsigned)cnt, (unsigned long)gThermTaken,
+                      (unsigned long)gThermLost, (unsigned)mask);
+    gCtSrv->sendContent(h, hn);
+
+    char out[512];
+    int outN = 0;
+    for (uint16_t i = 0; i < cnt; i++) {
+      const ThermSample *s = thermAt(i);
+      if (!s) break;
+
+      char row[192];
+      int rn = snprintf(row, sizeof(row), "%s[%lu,", i ? "," : "",
+                        (unsigned long)s->at_ms);
+      if (isnan(s->host_c)) rn += snprintf(row + rn, sizeof(row) - rn, "null");
+      else rn += snprintf(row + rn, sizeof(row) - rn, "%.2f",
+                          (double)s->host_c);
+      for (uint8_t k = 0; k < LINK_MAX_SLOTS; k++) {
+        if (!(s->slotmask & (1u << k))) continue;
+        if (s->okmask & (1u << (2 * k)))
+          rn += snprintf(row + rn, sizeof(row) - rn, ",%ld", (long)s->vcode[k]);
+        else rn += snprintf(row + rn, sizeof(row) - rn, ",null");
+        if (s->okmask & (1u << (2 * k + 1)))
+          rn += snprintf(row + rn, sizeof(row) - rn, ",%ld", (long)s->icode[k]);
+        else rn += snprintf(row + rn, sizeof(row) - rn, ",null");
+      }
+      rn += snprintf(row + rn, sizeof(row) - rn, "]");
+
+      // Flush a whole row at a time, never a partial one - a torn row is
+      // malformed JSON, and the same reason ctStreamRun() sends whole lines.
+      if (outN + rn >= (int)sizeof(out)) {
+        gCtSrv->sendContent(out, outN);
+        outN = 0;
+      }
+      memcpy(out + outN, row, rn);
+      outN += rn;
+    }
+    if (outN) gCtSrv->sendContent(out, outN);
+    gCtSrv->sendContent("]}");
+    gCtSrv->sendContent("");
   });
 
   // Inventory plus whatever the last group read left behind.  The readings
@@ -715,6 +787,33 @@ static void ctwebRoutes(WebServer &server) {
       return;
     }
     gCtSrv->streamFile(f, "application/json");
+    f.close();
+  });
+
+  // THE RUN'S TEMPERATURE ANCHORS, as stored.  Streamed straight off flash
+  // like the step list, because it is already CSV and re-rendering a file to
+  // serve it is how a server ends up with two formats of one record.
+  //
+  // 404 is the ordinary case for a short run and does NOT mean a broken one:
+  // temp.csv is created at the first anchor, so a run that ended before one
+  // was due has none.  An absent file says "never sampled", which is a
+  // different fact from an empty one saying "sampled and measured nothing" -
+  // which is why the header is not written at open time.
+  server.on("/api/run/temp", HTTP_GET, []() {
+    if (!gCtSrv->hasArg("id")) {
+      gCtSrv->send(400, "application/json", "{\"err\":\"id required\"}");
+      return;
+    }
+    char path[72];
+    snprintf(path, sizeof(path), "/runs/%ld/temp.csv",
+             gCtSrv->arg("id").toInt());
+    File f = LittleFS.open(path, FILE_READ);
+    if (!f) {
+      gCtSrv->send(404, "application/json",
+                   "{\"err\":\"no temperature anchors in this run\"}");
+      return;
+    }
+    gCtSrv->streamFile(f, "text/csv");
     f.close();
   });
 
