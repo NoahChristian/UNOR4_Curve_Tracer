@@ -281,6 +281,78 @@ bool runstoreRow(uint32_t runId, const RunRow *r) {
   return true;
 }
 
+/* ------------------------------------------------------- temp anchor --- */
+
+bool runstoreTempRow(uint32_t runId, const RunTempRow *r) {
+  if (!gReady || !r) return false;
+
+  char path[72];
+  runPath(runId, "temp.csv", path, sizeof(path));
+
+  // THE HEADER IS WRITTEN ON FIRST USE, not at runstoreOpen().  A run that
+  // never reaches an anchor gets no temp.csv at all, which is the honest
+  // state: an empty file with a header says "measured nothing", where a
+  // missing file says "never sampled", and those are different facts about
+  // a short or aborted run.
+  //
+  // The column count depends on the slot mask, so the header has to be
+  // written once the first sample's mask is known rather than guessed at
+  // open time from an inventory that may since have changed.
+  const bool fresh = !LittleFS.exists(path);
+
+  File f = LittleFS.open(path, fresh ? FILE_WRITE : FILE_APPEND);
+  if (!f) return false;
+
+  char buf[320];
+  int n = 0;
+
+  if (fresh) {
+    n = snprintf(buf, sizeof(buf), "t_ms,seq,curve,host_die_c");
+    for (uint8_t k = 0; k < LINK_MAX_SLOTS && n > 0 && n < (int)sizeof(buf); k++) {
+      if (!(r->slotmask & (1u << k))) continue;
+      n += snprintf(buf + n, sizeof(buf) - n,
+                    ",s%u_vcode,s%u_icode,s%u_vok,s%u_iok", k, k, k, k);
+    }
+    if (n > 0 && n < (int)sizeof(buf)) {
+      n += snprintf(buf + n, sizeof(buf) - n, "\n");
+    }
+    if (n <= 0 || n >= (int)sizeof(buf)) { f.close(); return false; }
+    f.write((const uint8_t *)buf, (size_t)n);
+    n = 0;
+  }
+
+  n = snprintf(buf, sizeof(buf), "%lu,%u,%u,",
+               (unsigned long)r->t_ms, r->seq, r->curve);
+
+  // AN UNREAD SENSOR IS EMPTY, NEVER ZERO.  A zero in a temperature column
+  // reads as a measurement near freezing; an empty field reads as absent,
+  // which is what it is.  Same rule as the null in the JSON.
+  if (n > 0 && n < (int)sizeof(buf)) {
+    if (isnan(r->host_c)) n += snprintf(buf + n, sizeof(buf) - n, "");
+    else n += snprintf(buf + n, sizeof(buf) - n, "%.2f", (double)r->host_c);
+  }
+
+  for (uint8_t k = 0; k < LINK_MAX_SLOTS && n > 0 && n < (int)sizeof(buf); k++) {
+    if (!(r->slotmask & (1u << k))) continue;
+    // The code is recorded even when its plausibility check failed, with the
+    // flag beside it: "the mode did not engage and this came back instead" is
+    // evidence, and discarding it would leave a gap nobody could explain.
+    // What the flag prevents is that code being read as a temperature.
+    n += snprintf(buf + n, sizeof(buf) - n, ",%ld,%ld,%u,%u",
+                  (long)r->vcode[k], (long)r->icode[k],
+                  (r->okmask & (1u << (2 * k))) ? 1u : 0u,
+                  (r->okmask & (1u << (2 * k + 1))) ? 1u : 0u);
+  }
+
+  if (n > 0 && n < (int)sizeof(buf)) {
+    n += snprintf(buf + n, sizeof(buf) - n, "\n");
+  }
+  if (n <= 0 || n >= (int)sizeof(buf)) { f.close(); return false; }
+  f.write((const uint8_t *)buf, (size_t)n);
+  f.close();
+  return true;
+}
+
 /* --------------------------------------------------------------- close --- */
 
 bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {

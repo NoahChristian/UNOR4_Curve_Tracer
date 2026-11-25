@@ -84,8 +84,25 @@ typedef enum {
   // a stored run or a crash report from before the change would silently
   // decode as a different phase.  Appending keeps every existing number
   // meaning what it meant.  Same append-only reasoning as cfg_migrate().
-  SQ_COOL
+  SQ_COOL,
+
+  // APPENDED FOR THE SAME REASON SQ_COOL WAS, and it belongs between RECORD
+  // and ADVANCE.  The phase number is published on /api/status and stored by
+  // health.h across a reset, so inserting these would make every run and
+  // crash report written before today decode as a different phase.
+  SQ_TEMP_REQ, SQ_TEMP_WAIT
 } SeqPhase;
+
+// THE TEMPERATURE ANCHOR INTERVAL, on a clock rather than a point count.
+//
+// Drift is a time phenomenon and point durations are not uniform: a static
+// step reads every ~200 ms while a cooled step can take seconds, so "every
+// N points" would oversample one and undersample the other. Anchoring on
+// elapsed time gives a series with a usable axis whatever the plan does.
+//
+// 30 s against a 550 ms sample is under 2% of the run, and the first point
+// and the last are anchored regardless so that every run has both ends.
+#define SEQ_TEMP_MS   30000UL
 
 // How the V_CE axis distributes its points.
 //

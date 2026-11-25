@@ -7,6 +7,7 @@
 #include <orderpolicy.h>
 #include <Preferences.h>
 
+#include "dietemp.h"
 #include "link.h"
 #include "runstore.h"
 
@@ -108,6 +109,7 @@ static uint16_t  gVisit      = 0;   // position within that step
 static uint16_t  gDone       = 0;
 static uint16_t  gTotal      = 0;
 static uint32_t  gStepEndMs  = 0;   // CT_STEP_TIME deadline
+static uint32_t  gTempAtMs   = 0;   // when the last temperature anchor fired
 
 // Set once, and only where the engine walks off the end of the list.  It is
 // what "the run finished" means now; see SQ_SAFE_POST for what it replaced.
@@ -1406,6 +1408,11 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   gTotal = (uint16_t)seqPlanPoints(&gPlan);
   gStartMs = millis();
   gDueMs   = gStartMs;
+  // Not gStartMs: the first point anchors unconditionally, and seeding this
+  // to "now" would then make the second anchor fall SEQ_TEMP_MS after the
+  // run began rather than after the first anchor.  Left at 0 so the clock
+  // starts from the anchor that actually fires.
+  gTempAtMs = 0;
   gOwns    = true;
 
   // Cleared per run, or the first rest of a new sweep would be sized by the
@@ -1828,9 +1835,83 @@ void seqPump(void) {
 
       runstoreRow(gRunId, &row);
       gDone++;
+
+      // THE TEMPERATURE ANCHOR, DIVERTED FROM HERE AND NOWHERE ELSE.
+      //
+      // One way in and one way out.  SQ_ADVANCE has four exits - static step,
+      // cool, next step, end of run - and threading a detour through all of
+      // them would be four chances to lose a point.  Taking it at the tail of
+      // RECORD means the row is already written, so an anchor can never sit
+      // between a measurement and its record.
+      //
+      // IT TOUCHES NO DAC.  The Tm verb reads converters and puts their mode
+      // back; the bias stays exactly where this point set it, so the DUT is
+      // simply held at the same operating point ~550 ms longer.  On a DC
+      // instrument that is thermally soaked anyway, that is not a
+      // perturbation of the measurement - it is more of the same one.
+      const bool firstPoint = (gDone == 1);
+      const bool lastPoint  = (gDone >= gTotal);
+      const bool dueByClock = (uint32_t)(now - gTempAtMs) >= SEQ_TEMP_MS;
+      if (linkSlotMask() && (firstPoint || lastPoint || dueByClock)) {
+        gTempAtMs   = now;
+        gGroupSeqAt = linkGroupSeq();
+        linkReadTemp(linkSlotMask());
+        gPhase = SQ_TEMP_REQ;
+        break;
+      }
+
       gPhase = SQ_ADVANCE;
       break;
     }
+
+    // Split in two for the same reason the point read is: the request and the
+    // wait cannot share a pass, because the pump owns the link and must
+    // return to loop() between them.  REQ exists only to be the state the
+    // wait is entered from, so a reader of /api/status can tell a sweep
+    // waiting on a temperature from one waiting on a point.
+    case SQ_TEMP_REQ:
+      gPhase = SQ_TEMP_WAIT;
+      break;
+
+    case SQ_TEMP_WAIT:
+      // Completion is the group terminator advancing, exactly as for a point
+      // read - `rt` lines are several and the first says nothing about the
+      // rest.
+      if (linkGroupSeq() != gGroupSeqAt) {
+        RunTempRow t;
+        memset(&t, 0, sizeof(t));
+        t.t_ms     = millis();
+        t.seq      = gDone;
+        t.curve    = gSteps.step[gStep].tag;
+        t.host_c   = dieTempC();
+        t.slotmask = linkSlotMask();
+        for (uint8_t k = 0; k < LINK_MAX_SLOTS; k++) {
+          if (!(t.slotmask & (1u << k))) continue;
+          const LinkTemp *lt = linkTemp(k);
+          if (!lt || !lt->valid) continue;
+          t.vcode[k] = lt->vcode;
+          t.icode[k] = lt->icode;
+          if (lt->vok) t.okmask |= (uint16_t)(1u << (2 * k));
+          if (lt->iok) t.okmask |= (uint16_t)(1u << (2 * k + 1));
+        }
+        runstoreTempRow(gRunId, &t);
+        gPhase = SQ_ADVANCE;
+        break;
+      }
+      // A TEMPERATURE THAT DID NOT ARRIVE DOES NOT FAIL THE RUN.  It is a
+      // diagnostic beside the measurement, not part of it, so a timed-out
+      // anchor costs this one sample and the sweep carries on - where the
+      // same timeout on a POINT read is a partial run, because that reading
+      // IS the measurement.  Marking a curve family partial over a missing
+      // temperature would be the diagnostic damaging the thing it exists to
+      // explain.
+      if (linkGroupTimedOut()) {
+        snprintf(gRunWhy, sizeof(gRunWhy),
+                 "temperature anchor timed out at point %u; run continues",
+                 gDone);
+        gPhase = SQ_ADVANCE;
+      }
+      break;
 
     case SQ_ADVANCE: {
       // FOUR BRANCHES ON mclass BECAME TWO QUESTIONS ABOUT THE STEP: is it

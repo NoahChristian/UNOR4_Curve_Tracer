@@ -28,6 +28,7 @@ measurement frozen against whatever constants were loaded that day.
 
 #include <Arduino.h>
 
+#include "link.h"      // LINK_MAX_SLOTS, for the temperature anchor row
 #include "sweep.h"
 
 // Used by the flash_free gate to size a run before starting it.  Measured
@@ -80,6 +81,41 @@ uint32_t runstoreTotalBytes(void);
 // the board may not know.
 uint32_t runstoreOpen(const CtPlan *p);
 bool     runstoreRow(uint32_t runId, const RunRow *row);
+
+// ONE TEMPERATURE ANCHOR, INTO ITS OWN FILE.
+//
+// /runs/<id>/temp.csv, not extra columns on points.csv, and not a block in
+// meta.json.  Three reasons, and the middle one is the same reason steps.json
+// is a separate file:
+//
+//  * THE CADENCE IS DIFFERENT.  A temperature sample costs four conversion
+//    windows - about 550 ms - against a point's two, so it is taken on a
+//    clock rather than per point.  Columns on points.csv would be empty on
+//    most rows, and an empty column is read as a missing measurement rather
+//    than as one that was never due.
+//  * meta.json IS READ, PATCHED AND WRITTEN BACK by runstoreClose() through
+//    fixed buffers, where a short read writes a truncated record and nothing
+//    downstream notices.  A growing series has no business in that file.
+//  * points.csv's COLUMN COUNT DEPENDS ON THE BINDING, and every reduction
+//    tool and the chart parse it.  Widening that contract to carry a
+//    different quantity at a different rate would break them for no gain.
+//
+// CODES, NOT DEGREES, for the converters.  The conversion needs one code per
+// converter at a known temperature and both calibration EEPROMs are blank, so
+// a degree here would carry another unit's initial-value variation.  A ratio
+// of codes is already a temperature ratio, which is what a drift figure needs.
+typedef struct {
+  uint32_t t_ms;              // host millis(), same clock as a point's t_ms
+  uint16_t seq;               // the point count when this was taken
+  uint8_t  curve;             // which step the run was on
+  float    host_c;            // NAN if that sensor did not answer
+  uint8_t  slotmask;          // which slots the sample covers
+  int32_t  vcode[LINK_MAX_SLOTS];
+  int32_t  icode[LINK_MAX_SLOTS];
+  uint16_t okmask;            // bit 2s = V plausible, bit 2s+1 = I plausible
+} RunTempRow;
+
+bool     runstoreTempRow(uint32_t runId, const RunTempRow *row);
 bool     runstoreClose(uint32_t runId, CtVerdict verdict, const char *why);
 
 // The CSV header, so the file is self-describing and so the writer and the

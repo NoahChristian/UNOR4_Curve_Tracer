@@ -221,6 +221,8 @@ esp32/esp32_host/    web host, sequencer, gates, run storage
   link.{h,cpp}       the link protocol; group reads, SI in and codes back
   ctweb.h            the HTTP routes
   monitor.h          the live trace: supply or meter, a RAM ring, never a run
+  dietemp.h          this chip's own die temperature; a weak, honest proxy
+  thermlog.h         the temperature trend: a slow ring, six sensors, two units
   otaweb.{h,cpp}     push OTA for this chip, with the automatic revert
   slaveota.h         push OTA for the RA4M1, through this chip
   slotstat.{h,cpp}   per-OTA-slot reset counts, in NVS
@@ -530,6 +532,34 @@ relationship to.
 
 A 404 there reads `no step list; record predates version 4`, which is a fact
 about the run rather than a failure of the request.
+
+**And a run now records its temperature anchors, in a third file.**
+
+```
+GET /api/run/temp?id=<n>          t_ms,seq,curve,host_die_c,s<k>_vcode,...
+```
+
+Taken on a 30 s clock rather than per point, because drift is a time
+phenomenon and point durations are not uniform — a static step reads every
+~200 ms while a cooled one takes seconds, so "every N points" would
+oversample one and undersample the other. The first point and the last are
+anchored regardless, so a run has both ends.
+
+The converters are recorded **as codes**, with a plausibility flag beside each.
+A degree would need one code per converter at a known temperature, and both
+calibration EEPROMs are blank, so a degree here would carry another unit's
+sensor variation — while a *ratio* of codes is already a temperature ratio,
+which is what a drift figure needs. The host's own die is in degrees because
+that sensor gives nothing else, and it is about 1 °C quantized against the
+converters' 5–30 mK.
+
+**A missing anchor does not fail a run.** A timed-out point read makes a run
+partial, because that reading is the measurement; a temperature sits beside
+the measurement, so a lost anchor costs one sample and the sweep carries on.
+
+A 404 there is the ordinary case for a short run: `temp.csv` is created at the
+first anchor, so an absent file means *never sampled* — a different fact from
+an empty one, which would mean sampled and measured nothing.
 
 `RUNSTORE_KEEP_RUNS` is **12**, rotated oldest-first by id when a run starts,
 so every run started evicts the oldest one held. Fetching, reducing and
