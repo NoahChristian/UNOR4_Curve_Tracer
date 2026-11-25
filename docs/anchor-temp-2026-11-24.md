@@ -111,9 +111,39 @@ The defense exists and is documented: `/api/sweep/plan` returns the plan **as
 accepted**, which is where a dropped argument becomes visible. It was not
 consulted here.
 
-`[PENDING: whether an unrecognized plan argument should be refused rather than
-dropped. It is safety-adjacent in one direction only - a MISSPELLED CURRENT
-LIMIT silently runs at the stored one, which may be higher than the one asked
-for. The asymmetry is the argument for refusing: a typo that widens a limit
-cannot announce itself, and no gate can catch it because the gate sees the
-value that was actually loaded.]`
+**Closed the same day: unrecognized arguments are now refused.** The asymmetry
+is what decided it - a misspelled current limit silently ran at the stored
+one, which may be HIGHER than the limit asked for, and no gate can catch that
+because every gate sees the value actually loaded. A typo that widens a limit
+cannot announce itself.
+
+`ctPlanArgsOk()` in `ctweb.h` checks every received argument against the 25
+plan names plus `token` and `clear`, on all three plan routes, and answers
+**400** with the offending name. 400 rather than 422 because 422 here means a
+plan that parsed and then failed a gate; an argument nobody can read is an
+unintelligible request, not a rule violation.
+
+The whitelist was derived twice - from `ctPlanFromArgs()` and from
+`web/app.js`'s `planParams()` - and the two agreed exactly, which is what
+makes a list like this safe to add. A name read but not listed makes a field
+unreachable; a name listed but not read is accepted and does nothing, which is
+the bug being fixed.
+
+Proved on hardware, 12 checks, both directions:
+
+| | Result |
+|---|---|
+| `ilim_coll_a`, `ilim_base_a` - the run 88 mistake | refused by name |
+| `ilimc`, `n_vcee` - ordinary typos | refused |
+| `TOKEN` - right name, wrong case | refused, so the match is case-sensitive |
+| unknown argument on the sweep START route | refused |
+| unknown argument on the defaults SAVE route | refused |
+| an argument name containing a quote | refused, and **the reply still parses** |
+| the page's own 18-field curve plan | accepted, 48 points |
+| `clear=yes` beside a plan | accepted |
+| `token` alone, pure stored defaults | accepted, 160 points |
+| stored defaults after the REFUSED save | **unchanged** |
+
+That last row is the one worth keeping: a refusal that half-applied its plan
+before rejecting it would be worse than no check at all, so it was tested
+rather than argued from reading the order of two function calls.

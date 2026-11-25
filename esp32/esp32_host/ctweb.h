@@ -91,6 +91,90 @@ static uint8_t ctParseVbeList(const String &s, float *out, uint8_t cap) {
   return n;
 }
 
+// EVERY ARGUMENT THE PLAN ROUTES ACCEPT, and nothing else is tolerated.
+//
+// WHY REFUSING BEATS IGNORING, and the reason is asymmetric rather than
+// tidiness.  Until 2026-11-24 an unrecognized argument was dropped in
+// silence, so a MISSPELLED CURRENT LIMIT ran at the STORED limit - which may
+// be higher than the one that was asked for.  No gate can catch that, because
+// every gate sees the value that was actually loaded and that value is
+// perfectly legal; the request that wanted something safer is the only
+// evidence, and it had already been discarded.
+//
+// It was found by making the mistake: a run was started with `ilim_coll_a`
+// and `ilim_base_a`, which are the struct and JSON field names rather than
+// the accepted argument names `ilim_c` and `ilim_b`.  Both were dropped and
+// the run used the stored limits.  They happened to match, so that run is the
+// one that was intended - by luck.  See docs/anchor-temp-2026-11-24.md.
+//
+// A typo that WIDENS a limit cannot announce itself.  That is the whole
+// argument, and it is why this is a refusal rather than a warning.
+//
+// KEEP THIS LIST IN STEP WITH ctPlanFromArgs() BELOW.  A name read there and
+// missing here is refused and the field becomes unreachable; a name here and
+// not read there is accepted and silently does nothing - the very failure
+// this exists to stop.  Both lists were checked against web/app.js's
+// planParams() when this was written, and they agreed exactly.
+static const char *const kCtPlanArgs[] = {
+  "base_s", "cool_ms", "cool_per_w_ms", "hold_power", "ilim_b", "ilim_c",
+  "mclass", "n_samples", "n_vce", "noise_v", "order", "p_max_w", "relax_s",
+  "selflin_ilim", "settle_ms", "slot_base", "slot_coll", "step_s", "vbe",
+  "vce_break", "vce_low", "vce_max", "vce_min", "vce_n_low", "vce_sweep",
+  // Not plan fields, but legitimately sent to these routes.
+  "token",      // every gated route
+  "clear",      // POST /api/sweep/defaults?clear=yes
+};
+
+// Copies the first argument that is not in the list above into `out`, and
+// returns true if there was one.
+//
+// A BUFFER, NOT A POINTER, because WebServer::argName() returns a String BY
+// VALUE.  The obvious `return gCtSrv->argName(i).c_str();` hands back a
+// pointer into a temporary that is destroyed at the end of that expression -
+// it would usually print the right thing, which is the worst kind of wrong.
+static bool ctUnknownPlanArg(char *out, size_t cap) {
+  for (int i = 0; i < gCtSrv->args(); i++) {
+    const String name = gCtSrv->argName(i);
+    bool known = false;
+    for (size_t k = 0; k < sizeof(kCtPlanArgs) / sizeof(kCtPlanArgs[0]); k++) {
+      if (name == kCtPlanArgs[k]) { known = true; break; }
+    }
+    if (!known) {
+      snprintf(out, cap, "%s", name.c_str());
+      return true;
+    }
+  }
+  return false;
+}
+
+// 400, NOT 422.  The convention here is that 422 means a plan which parsed
+// and then failed a gate - it carries `gate` and `why` so the refusal names
+// the rule it broke.  An argument nobody can read is not a plan that failed a
+// rule; it is a request that could not be understood, which is what 400 is
+// for and what malformed JSON already returns.
+static bool ctPlanArgsOk(void) {
+  char bad[40] = "";
+  if (!ctUnknownPlanArg(bad, sizeof(bad))) return true;
+
+  // The offending name is echoed, and it is ATTACKER-SUPPLIED TEXT going into
+  // a JSON string - so the quote, backslash and control characters that would
+  // break the document out of its own field are dropped rather than escaped.
+  // Dropping is the right call here because the name is only ever an aid to
+  // spotting a typo: a mangled echo of a nonsense argument is still useful,
+  // where a reply that will not parse is not.
+  for (char *q = bad; *q; q++) {
+    if (*q == '"' || *q == '\\' || (unsigned char)*q < 0x20) *q = '?';
+  }
+
+  char b[200];
+  const int n = snprintf(b, sizeof(b),
+                         "{\"err\":\"unknown argument\",\"arg\":\"%s\","
+                         "\"why\":\"refused rather than ignored: a dropped "
+                         "limit would run at the stored one\"}", bad);
+  ctSendJson(400, b, n, sizeof(b));
+  return false;
+}
+
 static bool ctPlanFromArgs(CtPlan *p) {
   seqPlanDefaults(p);
 
@@ -590,6 +674,11 @@ static void ctwebRoutes(WebServer &server) {
 
   server.on("/api/sweep/dryrun", HTTP_POST, []() {
     if (!ctTokenOk()) { ctDeny(); return; }
+    // Checked HERE TOO, and not only on the route that drives an output.  A
+    // dry run exists to be trusted about what the real run will do, so one
+    // that quietly tested a different plan than the caller described is worse
+    // than no dry run at all.
+    if (!ctPlanArgsOk()) return;
     CtPlan p;
     ctPlanFromArgs(&p);
     const uint8_t g = seqGate(&p);
@@ -606,6 +695,10 @@ static void ctwebRoutes(WebServer &server) {
 
   server.on("/api/sweep", HTTP_POST, []() {
     if (!ctTokenOk()) { ctDeny(); return; }
+    // BEFORE the busy check, so a typo is reported as a typo whether or not
+    // something happens to be running.  A 409 for a request that was also
+    // malformed would send the caller to look at the wrong thing.
+    if (!ctPlanArgsOk()) return;
     if (seqRunning()) {
       char b[96];
       const int n = snprintf(b, sizeof(b),
@@ -669,6 +762,12 @@ static void ctwebRoutes(WebServer &server) {
   // during a sweep would be a rule with nothing behind it.
   server.on("/api/sweep/defaults", HTTP_POST, []() {
     if (!ctTokenOk()) { ctDeny(); return; }
+    // AND HERE MOST OF ALL.  A typo saved into a default is worse than one in
+    // a single run: it is silently wrong for every run started from the form
+    // afterwards, and the value it failed to overwrite is the one that keeps
+    // being used.  This is the route that made the point - 100000 ms/W sat in
+    // flash for days.
+    if (!ctPlanArgsOk()) return;
 
     if (gCtSrv->arg("clear") == "yes") {
       seqDefaultsClear();
