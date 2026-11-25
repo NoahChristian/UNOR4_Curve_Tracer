@@ -180,14 +180,24 @@ python <libraries>/<htmltpl>/tools/mkhtml.py --src web --out . \
     --registry ct_vars.h [--check]
 ```
 
+> **2026-11-24 — the tool is now vendored, so that path resolves here.**
+> `tools/mkhtml.py` and `tools/webtpl.py` are byte-identical copies of the
+> library's, taken so a clone builds without a second checkout and so a
+> template-specification change is taken up deliberately. `flashhost.py`
+> prefers the repository's copy and falls back to the library's — that order
+> is deliberate, since a vendored copy that never runs carries the cost of a
+> second copy and gives none of the reproducibility. Hashes and the refresh
+> procedure: [`tools/vendored.md`](tools/vendored.md). **Copy them; never edit
+> them here.** The paragraph below is why.
+
 **Each generated header's banner reads `Regenerate: python tools/mkhtml.py`,
-and that path is the library's, not this repository's.** Read as a path into
-this tree it is an invitation to go write the tool — which is a 76 kB program,
-so what gets written instead is a plausible 400-line imitation of it. That
-happened here, and the imitation's output differed from the real tool's in
-exactly one byte per compressed stream: Python's `zlib` stamps the gzip
-operating system field `0x0a`, New Technology File System, where the real tool
-writes `0xff` (unknown). The ETag could not catch it, because the ETag hashes
+which until 2026-11-24 was the library's path, not this repository's.** Read as
+a path into this tree it was an invitation to go write the tool — which is a
+76 kB program, so what gets written instead is a plausible 400-line imitation
+of it. That happened here, and the imitation's output differed from the real
+tool's in exactly one byte per compressed stream: Python's `zlib` stamps the
+gzip operating system field `0x0a`, New Technology File System, where the real
+tool writes `0xff` (unknown). The ETag could not catch it, because the ETag hashes
 the **source**, not the compressed bytes. `--check` catches it, which is the
 reason to run `--check` rather than to compare sizes and conclude.
 
@@ -612,7 +622,16 @@ GET /api/runs/<id>/meta.json
 GET /api/runs/<id>/points.csv
 GET /api/run?fmt=json&id=<n>          both record shapes, one form
 GET /api/run/steps?id=<n>             the step list that actually ran
+GET /api/run/temp?id=<n>              the run's temperature anchors
+GET /api/temp                         the idle trend ring, newest last
 ```
+
+The last two are different records and should not be conflated. `/api/temp` is
+a **free-running ring** sampled about once a minute whenever no sweep is
+running, for watching a bench warm up; `/api/run/temp` is a **run's own
+anchors**, on a 30 s clock while that run executed. The sampler deliberately
+stands down during a sweep, because the sweep owns the link and its
+temperatures belong in its record rather than in a ring that outlives it.
 
 `tools/runclass.py` already writes the comma-separated values (CSV) file for
 the run it started. To read one afterwards, use

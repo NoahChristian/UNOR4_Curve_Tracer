@@ -171,10 +171,21 @@ def main():
                 return 1
 
     # ---- 3. the web assets ------------------------------------------------
-    mkhtml = os.path.join(
-        subprocess.run(["arduino-cli", "config", "get", "directories.user"],
-                       capture_output=True, text=True).stdout.strip(),
-        "libraries", "Arduino_HTTP_HTML", "tools", "mkhtml.py")
+    #
+    # THE REPOSITORY'S OWN COPY IS AUTHORITATIVE, and the library's is only a
+    # fallback.  Vendored on 2026-11-24 so that a clone of this repository
+    # builds without resolving a second checkout - see tools/vendored.md for
+    # the upstream hashes and how to refresh them.
+    #
+    # The order matters and is the point: if the library were preferred, the
+    # vendored copy would never run and would rot unnoticed, which is the
+    # worse half of keeping two copies of anything.
+    mkhtml = os.path.join(REPO, "tools", "mkhtml.py")
+    if not os.path.isfile(mkhtml):
+        mkhtml = os.path.join(
+            subprocess.run(["arduino-cli", "config", "get", "directories.user"],
+                           capture_output=True, text=True).stdout.strip(),
+            "libraries", "Arduino_HTTP_HTML", "tools", "mkhtml.py")
     cmd = [sys.executable, mkhtml, "--src", "web", "--out", ".",
            "--registry", "ct_vars.h"]
     if args.dry_run:
