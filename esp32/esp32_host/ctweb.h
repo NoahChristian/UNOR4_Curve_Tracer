@@ -981,6 +981,7 @@ static void ctwebRoutes(WebServer &server) {
     const uint8_t mode = (ms == "i")       ? MON_MODE_I
                        : (ms == "meter_v") ? MON_MODE_METER_V
                        : (ms == "meter_i") ? MON_MODE_METER_I
+                       : (ms == "temp")    ? MON_MODE_TEMP
                                            : MON_MODE_V;
     const float   v    = gCtSrv->arg("v").toFloat();
     const float   ilim = gCtSrv->arg("ilim").toFloat();
@@ -1015,7 +1016,14 @@ static void ctwebRoutes(WebServer &server) {
         gCtSrv->send(400, "application/json", e);
         return;
       }
-      if (isnan(ilim) || ilim < GATE_ILIM_MIN_A || ilim > GATE_ILIM_MAX_A) {
+      // AND A MODE THAT CLOSES NO OUTPUT IS NOT ASKED FOR A CURRENT LIMIT,
+      // for exactly the reason given above about `v`.  The voltmeter and the
+      // thermometer enable nothing, so the limit registers they write can
+      // never pass current and a zero there is the safe value rather than an
+      // illegal one - refusing it teaches a rule that is not true.  The
+      // ammeter is NOT exempt: its burden does close, and that limit is real.
+      if (MON_MODE_ENABLES(mode) &&
+          (isnan(ilim) || ilim < GATE_ILIM_MIN_A || ilim > GATE_ILIM_MAX_A)) {
         char e[112];
         snprintf(e, sizeof(e),
                  "{\"err\":\"ilim=%.6f outside %.3f..%.3f\"}",

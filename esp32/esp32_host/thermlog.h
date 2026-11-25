@@ -55,12 +55,32 @@ sequence numbers, so a skipped sample is visible rather than silent.
 // where someone puts it.  Both have include guards, so asking for what is
 // actually used costs nothing.
 #include "sweep.h"
+// And monOn()/gMonMode, for the faster cadence while the live trace is up.
+// THE DEPENDENCY RUNS ONE WAY: monitor.h mentions the thermometer only in
+// prose and uses nothing from here, so this include cannot close a cycle.
+#include "monitor.h"
 
 // Two hours at the default cadence.  9 kB of static RAM against 184 kB free;
 // the trend is worth more than the bytes, and a ring that only covers minutes
 // cannot show a thermal settle, which is the thing most worth seeing.
 #define THERM_RING        120
 #define THERM_PERIOD_MS   60000UL
+
+// FASTER WHILE SOMEBODY IS WATCHING.  The live trace panel shows these
+// numbers beside the volts and amps, and a reading that changes once a
+// minute is not something to watch - it is something to come back to.  So
+// while the monitor is running the ring samples four times as often.
+//
+// IT COSTS THE TRACE ONE SAMPLE EACH TIME.  A Tm group is about 550 ms and
+// the link has one owner, so the V/I trace misses roughly one point in
+// twenty at a 734 ms cadence.  That is the right trade for the mode that
+// drives an output, because warming is exactly what that mode causes and
+// a gap of one sample in a scrolling trace is invisible.
+//
+// It does NOT apply to the thermometer mode itself, which IS the trace and
+// needs no second source; monPump() owns the link there and this sampler
+// would only fight it for the same reading.
+#define THERM_PERIOD_WATCH_MS  15000UL
 
 // How long after asking before an unanswered group is written off.  Longer
 // than LINK_TEMP_TMO_MS so the link's own timeout fires first and reports the
@@ -146,7 +166,12 @@ static void thermPump(void) {
     return;
   }
 
-  if ((uint32_t)(now - gThermLastMs) < THERM_PERIOD_MS && gThermCount) return;
+  // The thermometer mode is its own, better source: it reads at the trace's
+  // cadence and owns the link while it does, so this sampler stays out of
+  // its way entirely rather than racing it for the same converters.
+  const bool watching = monOn() && gMonMode != MON_MODE_TEMP;
+  const uint32_t period = watching ? THERM_PERIOD_WATCH_MS : THERM_PERIOD_MS;
+  if ((uint32_t)(now - gThermLastMs) < period && gThermCount) return;
 
   // THE INTERLOCK.  A sweep owns the link; its temperatures belong at its
   // anchors and in its record, not in this ring.

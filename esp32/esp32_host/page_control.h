@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "d3ab8854"
-#define PAGE_CONTROL_BYTES 22704
+#define PAGE_CONTROL_BUILD "4c426ad8"
+#define PAGE_CONTROL_BYTES 23911
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -59,6 +59,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
       <!--#v slots--> slot(s), mask
       <!--#v slot_mask--></span><!--#else--><span class="bad">SMU
       link DOWN - no measurement is possible</span><!--#/-->
+    &middot; <span id="t-sub">temperature &mdash;</span>
   </p>
   <!--#if ota_pending-->
   <p class="warn">
@@ -150,6 +151,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
         <option value="i">supply, constant current - the current loop regulates at the limit</option>
         <option value="meter_v">voltmeter - read an external source, nothing driven</option>
         <option value="meter_i">ammeter - read an external current across a 0 V burden</option>
+        <option value="temp">thermometer - trace the converters' own die temperature, nothing driven</option>
       </select></label>
     <label><span id="m-slotlabel">Drive slot</span> <input id="m-slot" value="0"></label>
     <label>Return slot <input id="m-ret" value="1">
@@ -169,7 +171,59 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
   <div id="monchart" class="chart chart-small" role="img"
        aria-label="Voltage and current against time"></div>
   <p class="readout" id="mon-read">&nbsp;</p>
+  <!-- THE TEMPERATURES BESIDE THE VOLTS AND AMPS, because driving an output
+       is what warms the cards and this is the panel that drives one.  Fed by
+       the background ring rather than by this trace - the link has one owner
+       and the trace is using it - so it updates every 15 s while this panel
+       is running, and says so rather than pretending to be live. -->
+  <p class="readout" id="mon-temp">&nbsp;</p>
   <p class="note" id="mon-note">&nbsp;</p>
+</section>
+
+<!-- THE NUMBERS AND THE SLOW RING.  The LIVE trace of temperature is a mode
+     of the panel above - `temp` in its mode list, beside the voltmeter and
+     the ammeter - because watching a temperature move while turning a knob
+     is the same act as watching a current move, on the same engine and the
+     same chart.
+
+     What is left here is what that trace is not: the latest absolute numbers
+     with their plausibility flags, and the slow background ring that samples
+     about once a minute whenever no sweep is running. Two different records
+     on purpose - the trace is what is happening now, this is the bench over
+     hours. -->
+<section class="panel">
+  <div class="panelhead"><h2>Temperature - the numbers and the slow ring</h2></div>
+
+  <p class="hint">A <strong>live trace</strong> of these is a mode of the
+    panel above: choose <strong>temp</strong> in its mode list. This panel
+    carries the latest readings and the background log instead.</p>
+
+  <p class="hint">The four converter dies are what drift attribution wants:
+    they sit inside the parts doing the conversion, and repeat to 5-30 mK.
+    They are reported as <strong>codes</strong>, because a degree needs one
+    code per converter at a known temperature and both calibration EEPROMs
+    are blank - a ratio of codes is already a temperature ratio, so a
+    <em>change</em> is fully meaningful while the absolute value is not. The
+    host's own die is in degrees, quantized at about 1 &deg;C, on a different
+    board with a radio on it.</p>
+
+  <div class="grid">
+    <label>Host die <output id="t-host">&mdash;</output></label>
+    <label>Log <output id="t-meta">&mdash;</output></label>
+  </div>
+
+  <table>
+    <thead><tr><th>Slot</th><th>V converter</th><th>I converter</th>
+      <th>Value check</th></tr></thead>
+    <tbody id="t-conv"></tbody>
+  </table>
+
+  <details id="t-details" class="fs">
+    <summary>Trend - change since this page was opened</summary>
+    <p class="hint" id="t-trendnote">nothing logged yet.</p>
+    <div id="t-trend"></div>
+    <button type="button" id="btn-temp-refresh">Refresh trend</button>
+  </details>
 </section>
 
 <section class="panel">
@@ -398,39 +452,6 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
     </div>
   </fieldset>
 
-  <!-- COLLAPSED BY DEFAULT, and it is the first thing on this page that is.
-       The panel has grown to fourteen fieldsets with nothing foldable, so a
-       new section that is always open makes the real complaint worse. This one
-       also only fetches its trend while open, so collapsed costs no traffic
-       either. -->
-  <details id="t-details" class="fs">
-    <summary>Temperature - six sensors, two units, and a trend</summary>
-
-    <p class="hint">The four converter dies are what drift attribution wants:
-      they sit inside the parts doing the conversion, and repeat to 5-30 mK.
-      They are reported as <strong>codes</strong>, because a degree needs one
-      code per converter at a known temperature and both calibration EEPROMs
-      are blank - a ratio of codes is already a temperature ratio, so a
-      <em>change</em> is fully meaningful while the absolute value is not. The
-      host's own die is in degrees, quantized at about 1 &deg;C, on a different
-      board with a radio on it.</p>
-
-    <div class="grid">
-      <label>Host die <output id="t-host">&mdash;</output></label>
-      <label>Log <output id="t-meta">&mdash;</output></label>
-    </div>
-
-    <table>
-      <thead><tr><th>Slot</th><th>V converter</th><th>I converter</th>
-        <th>Value check</th></tr></thead>
-      <tbody id="t-conv"></tbody>
-    </table>
-
-    <p class="hint" id="t-trendnote">nothing logged yet.</p>
-    <div id="t-trend"></div>
-    <button type="button" id="btn-temp-refresh">Refresh trend</button>
-  </details>
-
   <fieldset class="fs">
     <legend>Timing and point order</legend>
     <div class="grid">
@@ -511,7 +532,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.9430f9.js"></script>
+<script src="/a/app.94d282.js"></script>
 </body>
 </html>
 )HTMLTPL";

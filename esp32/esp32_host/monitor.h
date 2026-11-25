@@ -161,7 +161,54 @@ true rather than latched once.
 #define MON_MODE_METER_V  2     // voltmeter: neither card enabled
 #define MON_MODE_METER_I  3     // ammeter: both cards enabled at 0 V
 
+// A FIFTH MODE, AND IT IS A METER LIKE THE OTHER TWO.
+//
+// It traces the converters' own die temperature instead of the DUT, on the
+// same engine, in the same ring, on the same chart.  That is the point: a
+// temperature is something to WATCH while turning a knob, not a number to go
+// and look up, and this panel is already the thing that watches.
+//
+// IT ENABLES NOTHING, so MON_MODE_IS_METER covers it and every consequence
+// follows for free - no commanded voltage, both cards left disabled, no
+// admission gate needed.  A `Tm` group reads converters and puts their mode
+// back; it cannot move an output.
+//
+// THE FOUR SAMPLE FIELDS KEEP THEIR CONVERTERS AND CHANGE THEIR UNITS.
+// v, i, v2, i2 are the driven slot's voltage and current converters and then
+// the return slot's two - in this mode each one carries THAT converter's own
+// die temperature, as a change in millikelvin from the first sample of the
+// trace.  The mapping is one-to-one rather than a reinterpretation, and the
+// mode name plus the `units` field in the state block say which it is.
+//
+// A CHANGE, NOT A TEMPERATURE, because the conversion to degrees needs one
+// code per converter at a known temperature and both calibration EEPROMs are
+// blank.  A ratio of codes is already a temperature ratio, so a delta is
+// exact up to the slope's few percent while an absolute is not available at
+// all.  Zero at the left edge of the trace is therefore honest, not a
+// convenience.
+#define MON_MODE_TEMP     4
+
 #define MON_MODE_IS_METER(m) ((m) >= MON_MODE_METER_V)
+
+// DOES THIS MODE CLOSE AN OUTPUT?  Two of the five do not: the voltmeter
+// listens on both cards and the thermometer reads converters.
+//
+// EVERYTHING THAT ASKS "IS AN OUTPUT LIVE" GOES THROUGH THIS, because what
+// it replaces was `mode != MON_MODE_METER_V` written out in three separate
+// places - the `driving` flag, the `limited_by` field and the current-limit
+// check in the request handler - and adding one mode that enables nothing
+// made all three wrong at once.  The first reported `driving: true` for a
+// thermometer, which is the panel asserting an output is live when nothing
+// is enabled, and that is the one lie this block exists to prevent.
+//
+// Not the same question as MON_MODE_IS_METER: an ammeter is a meter AND it
+// closes its burden onto the node.
+#define MON_MODE_ENABLES(m) ((m) != MON_MODE_METER_V && (m) != MON_MODE_TEMP)
+
+// Millikelvin per code, from the datasheet's nominal 1.40 mV/degC slope.
+// Carries that slope's uncertainty, which is a few percent on a CHANGE and
+// is why this is quoted as mK rather than to the code's 131 uK.
+#define MON_TEMP_MK_PER_CODE  (298000.0f / 2272596.0f)
 
 // The ammeter's admission test runs in the PUMP, not in monSet(), because it
 // needs a reading and a reading takes about half a second to arrive.  Doing
@@ -194,6 +241,13 @@ static float     gMonIlim  = 0.001f;
 static uint32_t  gMonWinS  = 60;     // what the caller asked to keep
 static uint32_t  gMonDue   = 0;
 static bool      gMonWait  = false;  // a group read is outstanding
+
+// The temperature trace's zero, captured on its first sample and cleared by
+// every monSet() - so restarting the trace rebases it rather than carrying a
+// baseline from a different thermal state into a new one.
+static bool      gMonTempBase = false;
+static int32_t   gMonTB[4]    = { 0, 0, 0, 0 };
+static bool      gMonTBok[4]  = { false, false, false, false };
 static uint32_t  gMonPerMs = 0;      // measured, not assumed
 static uint32_t  gMonLastMs = 0;
 static bool      gMonIReg = false;    // the current loop has control
@@ -209,6 +263,7 @@ static const char *monModeName(uint8_t m) {
     case MON_MODE_I:       return "force_i";
     case MON_MODE_METER_V: return "meter_v";
     case MON_MODE_METER_I: return "meter_i";
+    case MON_MODE_TEMP:    return "temp";
     default:               return "force_v";
   }
 }
@@ -268,6 +323,10 @@ static bool monSet(bool on, uint8_t slot, uint8_t ret, uint8_t mode,
   gMonIlim = ilim;
   gMonWinS = winS;
   gMonWhy[0] = '\0';
+  // A NEW TRACE GETS A NEW ZERO.  Carrying the previous baseline across a
+  // restart would draw the step between two thermal states as if it had
+  // happened during the new trace.
+  gMonTempBase = false;
 
   // A CHANGED SETPOINT DOES NOT CLEAR THE RING.  Watching the trace step is
   // most of the point of having one, and a buffer that emptied on every edit
@@ -388,6 +447,51 @@ static void monPump(void) {
     }
     gMonWait = false;
 
+    // THE TEMPERATURE TRACE TAKES ITS OWN PATH OUT, because its reply is
+    // `rt` rather than `r` and there is no voltage, no current, no
+    // compliance and nothing to arm.  Everything after this point in the
+    // normal path is about which loop is in control, and in this mode no
+    // loop is: nothing is enabled.
+    if (gMonMode == MON_MODE_TEMP) {
+      const LinkTemp *ta = linkTemp(gMonSlot);
+      const LinkTemp *tb = linkTemp(gMonRet);
+      if (ta && ta->valid) {
+        // BASELINE ON THE FIRST SAMPLE OF THE TRACE, so the trace starts at
+        // zero and reads as a change.  A code whose plausibility check failed
+        // never becomes a baseline and never becomes a point - it arrives as
+        // NAN, which the chart draws as a gap rather than as a step to zero.
+        if (!gMonTempBase) {
+          gMonTempBase = true;
+          gMonTB[0] = ta->vok ? ta->vcode : 0;
+          gMonTB[1] = ta->iok ? ta->icode : 0;
+          gMonTB[2] = (tb && tb->vok) ? tb->vcode : 0;
+          gMonTB[3] = (tb && tb->iok) ? tb->icode : 0;
+          gMonTBok[0] = ta->vok;      gMonTBok[1] = ta->iok;
+          gMonTBok[2] = (tb && tb->vok);
+          gMonTBok[3] = (tb && tb->iok);
+        }
+        const float K = MON_TEMP_MK_PER_CODE;
+        MonSample *s = &gMonRing[gMonHead];
+        s->t_ms = now;
+        s->v  = (ta->vok && gMonTBok[0])
+              ? (float)(ta->vcode - gMonTB[0]) * K : NAN;
+        s->i  = (ta->iok && gMonTBok[1])
+              ? (float)(ta->icode - gMonTB[1]) * K : NAN;
+        s->v2 = (tb && tb->vok && gMonTBok[2])
+              ? (float)(tb->vcode - gMonTB[2]) * K : NAN;
+        s->i2 = (tb && tb->iok && gMonTBok[3])
+              ? (float)(tb->icode - gMonTB[3]) * K : NAN;
+
+        if (gMonLastMs) gMonPerMs = now - gMonLastMs;
+        gMonLastMs = now;
+        gMonHead = (uint16_t)((gMonHead + 1) % MON_CAP);
+        gMonSeq++;
+      }
+      gMonIReg = false;         // no loop is in control; nothing is enabled
+      gMonDue  = now;
+      return;
+    }
+
     const LinkReading *a = linkReading(gMonSlot);
     const LinkReading *b = linkReading(gMonRet);
     if (a && a->valid) {
@@ -409,7 +513,10 @@ static void monPump(void) {
       // alone would miss a card pinned at its limit, which is exactly the
       // reading that must not be believed.  A voltmeter drives nothing, so
       // there is no loop to be in control and the honest answer is neither.
-      if (gMonMode == MON_MODE_METER_V) {
+      // The thermometer never reaches here - it took its own path out above -
+      // so this is the same question for the four modes that do, asked
+      // through the one predicate rather than by naming a mode again.
+      if (!MON_MODE_ENABLES(gMonMode)) {
         gMonIReg = false;
       } else {
         gMonIReg = fabsf(a->volts - gMonV) >= MON_COMPLY_V ||
@@ -440,7 +547,12 @@ static void monPump(void) {
   if (linkGroupPending()) return;
 
   const uint8_t mask = (uint8_t)((1u << gMonSlot) | (1u << gMonRet));
-  if (linkReadGroup(mask)) gMonWait = true;
+  // A DIFFERENT VERB, THE SAME WAIT.  Both groups end with `rr`, so
+  // linkGroupPending() and the completion test above are unchanged - which is
+  // what makes a fifth mode a different read rather than a different engine.
+  const bool sent = (gMonMode == MON_MODE_TEMP) ? linkReadTemp(mask)
+                                                : linkReadGroup(mask);
+  if (sent) gMonWait = true;
 }
 
 // How many samples the window asks for, bounded by what the ring holds.  The
@@ -462,7 +574,7 @@ static int monStateJson(char *b, size_t cap) {
   // "the mode is running" would say the wrong one of those four times out of
   // four, so the state block answers both questions separately.
   const bool driving = gMonOn && gMonArm == MON_ARM_LIVE &&
-                       gMonMode != MON_MODE_METER_V;
+                       MON_MODE_ENABLES(gMonMode);
 
   return snprintf(b, cap,
       "{\"on\":%s,\"driving\":%s,\"arming\":%s,\"slot\":%u,\"ret\":%u,"
@@ -477,6 +589,12 @@ static int monStateJson(char *b, size_t cap) {
       // definition of a safety threshold, free to drift the first time this
       // one is retuned - which is the exact failure the two spelling-gate
       // copies on this bench exist to remember.
+      // THE UNITS ARE DECLARED, NOT INFERRED FROM THE MODE NAME.  Four modes
+      // put volts and amps in these fields and one puts millikelvin, so a
+      // client that guessed from `mode` would be one release away from
+      // labeling an axis wrongly - and a chart with the wrong unit is read as
+      // a measurement, not as a bug.
+      "\"units\":{\"a\":\"%s\",\"b\":\"%s\"},"
       "\"off_state_v\":%.3f,\"off_state_tol_v\":%.3f,\"why\":\"%s\"}",
       gMonOn ? "true" : "false", driving ? "true" : "false",
       (gMonOn && gMonArm == MON_ARM_READ) ? "true" : "false",
@@ -484,10 +602,12 @@ static int monStateJson(char *b, size_t cap) {
       (double)gMonV, (double)gMonIlim,
       (unsigned long)gMonWinS, (unsigned long)gMonPerMs, MON_CAP,
       have, win, (unsigned long)gMonSeq,
-      gMonMode == MON_MODE_METER_V ? "none"
-                                   : (gMonIReg ? "current" : "voltage"),
+      !MON_MODE_ENABLES(gMonMode) ? "none"
+                                  : (gMonIReg ? "current" : "voltage"),
       gMonPerMs ? (double)(MON_CAP * gMonPerMs) / 1000.0 : 0.0,
       seqRunning() ? "true" : "false",
+      gMonMode == MON_MODE_TEMP ? "mK" : "V",
+      gMonMode == MON_MODE_TEMP ? "mK" : "A",
       (double)MON_V_OFFSTATE, (double)MON_V_OFFTOL, gMonWhy);
 }
 
@@ -522,17 +642,33 @@ static int monSamplesJson(char *b, size_t cap, uint32_t from) {
     // between its two probes, and a zero that means "not read" makes that
     // difference a plausible wrong answer rather than a visible gap.  null
     // parses, draws nothing, and cannot be mistaken for a reading.
-    char t2[48];
-    if (isnan(s->v2) || isnan(s->i2)) {
-      snprintf(t2, sizeof(t2), "null,null");
-    } else {
-      snprintf(t2, sizeof(t2), "%.6f,%.9f", (double)s->v2, (double)s->i2);
+    // ALL FOUR ARE GUARDED, NOT JUST THE COMPANION PAIR.  The first two used
+    // to be printed unguarded, which was safe only because the four original
+    // modes cannot produce a NAN there - they store a reading or store
+    // nothing.  THE THERMOMETER CAN: a converter whose plausibility check
+    // failed has no temperature, and one `nan` in this document blanks the
+    // whole chart at JSON.parse.  So the guard moved to where the values are
+    // rather than where the modes happened to need it.
+    //
+    // Guarded INDIVIDUALLY, too.  Pairing them meant one unread companion
+    // discarded the other, which in the thermometer would hide a working
+    // converter because its neighbor failed.
+    //
+    // PRECISION STAYS PER FIELD: six places on a voltage because the measure
+    // resolution is 2.16 uV, nine on a current because it resolves 6.5 nA.
+    // In millikelvin both are far finer than the sensor, which costs a few
+    // bytes and keeps one format for every mode.
+    char f[4][24];
+    const float q[4] = { s->v, s->i, s->v2, s->i2 };
+    static const char *const kFmt[4] = { "%.6f", "%.9f", "%.6f", "%.9f" };
+    for (uint8_t j = 0; j < 4; j++) {
+      if (isnan(q[j])) snprintf(f[j], sizeof(f[j]), "null");
+      else             snprintf(f[j], sizeof(f[j]), kFmt[j], (double)q[j]);
     }
 
     const int w = snprintf(b + n, (n < (int)cap) ? cap - n : 0,
-                           "%s[%lu,%.6f,%.9f,%s]", k ? "," : "",
-                           (unsigned long)s->t_ms, (double)s->v, (double)s->i,
-                           t2);
+                           "%s[%lu,%s,%s,%s,%s]", k ? "," : "",
+                           (unsigned long)s->t_ms, f[0], f[1], f[2], f[3]);
     if (w < 0 || n + w >= (int)cap - 4) break;   // room for the closing "]}"
     n += w;
   }

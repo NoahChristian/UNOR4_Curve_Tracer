@@ -448,6 +448,88 @@ function monDraw() {
   const xs = pts.map((p) => (p.t - tNow) / 1000);
   const xlo = Math.min(...xs), xhi = 0;
 
+  // THE THERMOMETER DRAWS ITS OWN CHART AND RETURNS.
+  //
+  // Four traces sharing ONE axis in millikelvin, where every other mode is
+  // two traces on two axes in volts and amps. Branching here rather than
+  // threading conditionals through the dual-axis code below keeps the four
+  // working modes untouched - the chart that draws a curve family is not the
+  // place to discover a mistake about temperature.
+  if (monState.mode === 'temp') {
+    const SER = [
+      { key: 'v',  label: `slot ${monState.slot} V conv` },
+      { key: 'i',  label: `slot ${monState.slot} I conv` },
+      { key: 'v2', label: `slot ${monState.ret} V conv` },
+      { key: 'i2', label: `slot ${monState.ret} I conv` },
+    ];
+    const all = [];
+    for (const s of SER) {
+      for (const p of pts) if (Number.isFinite(p[s.key])) all.push(p[s.key]);
+    }
+    if (!all.length) {
+      svg.appendChild(el('text', {
+        x: W / 2, y: H / 2, fill: cssVar('--ink-dim'),
+        'text-anchor': 'middle', 'font-size': 13,
+      }, 'no converter reported a temperature'));
+      host.appendChild(svg);
+      return;
+    }
+    let lo = Math.min(...all), hi = Math.max(...all);
+    if (!(hi > lo)) { lo -= 1; hi += 1; }
+    const pad = (hi - lo) * 0.08;
+    lo -= pad; hi += pad;
+
+    const X = (t) => m.l + (xlo === xhi ? pw : (t - xlo) / (xhi - xlo) * pw);
+    const Y = (q) => m.t + (hi - q) / (hi - lo) * ph;
+    const dim = cssVar('--ink-dim') || '#999';
+    const grid = cssVar('--grid') || '#888';
+
+    svg.appendChild(el('rect', { x: m.l, y: m.t, width: pw, height: ph,
+                                fill: 'none', stroke: grid }));
+    for (const q of niceTicks(lo, hi, 4)) {
+      const yy = Y(q);
+      if (yy < m.t || yy > m.t + ph) continue;
+      svg.appendChild(el('line', { x1: m.l, x2: m.l + pw, y1: yy, y2: yy,
+                                   stroke: grid, 'stroke-dasharray': '2 3' }));
+      svg.appendChild(el('text', { x: m.l - 6, y: yy + 4, fill: dim,
+                                   'text-anchor': 'end', 'font-size': 11 },
+                         String(q)));
+    }
+    svg.appendChild(el('text', { x: m.l - 6, y: m.t - 1, fill: dim,
+                                 'text-anchor': 'end', 'font-size': 11 }, 'mK'));
+    svg.appendChild(el('text', { x: m.l + pw, y: m.t + ph + 18, fill: dim,
+                                 'text-anchor': 'end', 'font-size': 11 },
+                       `${(-xlo).toFixed(0)} s ago → now`));
+
+    SER.forEach((s, k) => {
+      const col = cssVar(CURVE_COLORS[k % CURVE_COLORS.length]) || '#4aa8ff';
+      // Broken into runs at every gap, so a converter whose plausibility
+      // check failed leaves a hole rather than a line through zero.
+      let run = [];
+      const flush = () => {
+        if (run.length > 1) {
+          svg.appendChild(el('polyline', { points: run.join(' '), fill: 'none',
+                                           stroke: col, 'stroke-width': 1.5 }));
+        }
+        run = [];
+      };
+      pts.forEach((p, ix) => {
+        if (!Number.isFinite(p[s.key])) { flush(); return; }
+        run.push(`${X(xs[ix]).toFixed(1)},${Y(p[s.key]).toFixed(1)}`);
+      });
+      flush();
+      const lastFin = [...pts].reverse().find((p) => Number.isFinite(p[s.key]));
+      svg.appendChild(el('text', {
+        x: m.l + pw - 4, y: m.t + 12 + k * 12, 'text-anchor': 'end',
+        fill: col, 'font-size': 11,
+      }, `${s.label}  ${lastFin ? lastFin[s.key].toFixed(0) : '—'}`));
+    });
+
+    host.appendChild(svg);
+    monReadoutShow(pts, xlo);
+    return;
+  }
+
   const vs = pts.map((p) => p.v);
   const is = pts.map((p) => p.i);
 
@@ -516,7 +598,17 @@ function monDraw() {
   path(is, YI, ICOL);
 
   host.appendChild(svg);
+  monReadoutShow(pts, xlo);
+}
 
+// THE READOUT IS ITS OWN FUNCTION so that every chart path reaches it.
+//
+// It used to be the tail of monDraw(), which worked while there was exactly
+// one way out. The thermometer draws a different chart and returns early, so
+// it silently skipped the line that names its numbers - the chart was right
+// and the text under it was blank. A second exit from a function with work
+// after it is the bug; making that work a call is the fix.
+function monReadoutShow(pts, xlo) {
   const last = pts[pts.length - 1];
   const tail = `   ${pts.length} samples over ${Math.abs(xlo).toFixed(0)} s`;
 
@@ -532,7 +624,18 @@ function monDraw() {
   // result - the two currents of an ammeter, which must be equal and
   // opposite - is shown as the residual, because nobody subtracts two
   // nine-digit numbers by eye.
-  if (monState.mode === 'meter_v') {
+  if (monState.mode === 'temp') {
+    // mK, NOT VOLTS AND AMPS, and said in the text rather than left to the
+    // unit suffix - these are the same four fields carrying a different
+    // quantity, and "+412" with no unit beside a voltmeter's "412 mV" is
+    // exactly the confusion to avoid.
+    const mk = (x) => (Number.isFinite(x) ? `${x >= 0 ? '+' : ''}${x.toFixed(0)} mK`
+                                          : 'not a temperature');
+    $('mon-read').textContent =
+      `since the trace started — ` +
+      `slot ${monState.slot} V ${mk(last.v)}, I ${mk(last.i)}   ` +
+      `slot ${monState.ret} V ${mk(last.v2)}, I ${mk(last.i2)}` + tail;
+  } else if (monState.mode === 'meter_v') {
     $('mon-read').textContent =
       `slot ${monState.slot} ${fmtSI(last.v, 'V', 6)}` +
       `   slot ${monState.ret} ${f2(last.v2, 'V', 6)}` +
@@ -724,6 +827,19 @@ const MON_MODES = {
     ilim: 'I limit (A)',
     ilimhint: 'set it above the current you expect: a card at its limit is '
             + 'reporting the limit, not the source',
+  },
+  temp: {
+    vshow: false,
+    slot: 'Slot to watch',
+    ret: 'the second slot; both converters of each are traced, neither is '
+       + 'enabled',
+    ilim: 'I limit (A)',
+    ilimhint: 'unused in this mode - nothing is enabled, so there is no '
+            + 'current to limit',
+    // The axis changes with the mode, so the chart is told rather than
+    // guessing: four traces in millikelvin, zeroed at the start of the trace.
+    unit: 'mK',
+    tempTrace: true,
   },
 };
 
@@ -1336,9 +1452,63 @@ async function refreshRunList() {
  */
 const TEMP_MK_PER_CODE = 298000 / 2272596;   // ~131 uK, uncalibrated slope
 
-const tempState = { rows: [], slots: [], n: 0, lost: 0, periodMs: 0, open: false };
+const tempState = { rows: [], slots: [], n: 0, lost: 0, periodMs: 0,
+                    open: false, base: {} };
 
 function tempShow(t) {
+  // THE HEADER LINE, so the number is readable without scrolling and without
+  // opening anything.  It reports a CHANGE SINCE THIS PAGE WAS OPENED rather
+  // than an absolute, because the converters have no absolute to report and
+  // the change is the useful quantity anyway: "has anything warmed while I
+  // have been watching" is the question a glance is asking.
+  const sub = $('t-sub');
+  if (sub && t && t.conv && t.conv.length) {
+    let worst = 0;
+    for (const c of t.conv) {
+      for (const [key, ok] of [['v', c.vok], ['i', c.iok]]) {
+        if (!ok || c[key] === null) continue;
+        const id = c.slot + key;
+        if (tempState.base[id] === undefined) tempState.base[id] = c[key];
+        const d = (c[key] - tempState.base[id]) * TEMP_MK_PER_CODE;
+        if (Math.abs(d) > Math.abs(worst)) worst = d;
+      }
+    }
+    const hc = (typeof t.host_die_c === 'number')
+      ? t.host_die_c.toFixed(1) + ' °C' : '—';
+    sub.textContent = (Math.abs(worst) < 50)
+      ? `dies steady, host ${hc}`
+      : `dies ${worst > 0 ? '+' : ''}${worst.toFixed(0)} mK, host ${hc}`;
+  }
+
+  // THE SAME NUMBERS ON THE TRACE PANEL, for the mode that causes the
+  // warming.  Hidden in the thermometer mode, where the chart already IS
+  // this and a duplicate line would be noise; hidden when the trace is not
+  // running, because then there is nothing to attribute the warming to.
+  const mt = $('mon-temp');
+  if (mt) {
+    if (!monState.on || monState.mode === 'temp' || !t || !t.conv ||
+        !t.conv.length) {
+      mt.textContent = ' ';
+    } else {
+      const parts = [];
+      for (const c of t.conv) {
+        for (const [key, ok, lbl] of [['v', c.vok, 'V'], ['i', c.iok, 'I']]) {
+          if (!ok || c[key] === null) { parts.push(`s${c.slot} ${lbl} —`); continue; }
+          const id = c.slot + key;
+          if (tempState.base[id] === undefined) tempState.base[id] = c[key];
+          const d = (c[key] - tempState.base[id]) * TEMP_MK_PER_CODE;
+          parts.push(`s${c.slot} ${lbl} ${d >= 0 ? '+' : ''}${d.toFixed(0)}`);
+        }
+      }
+      const hc = (typeof t.host_die_c === 'number')
+        ? t.host_die_c.toFixed(1) + ' °C' : '—';
+      const age = (typeof t.age_ms === 'number')
+        ? `${(t.age_ms / 1000).toFixed(0)} s ago` : '';
+      mt.textContent = `die temp, mK since this page opened: ${parts.join('  ')}` +
+                       `   host ${hc}   (sampled ${age}, every 15 s)`;
+    }
+  }
+
   const host = $('t-host');
   if (host) {
     host.textContent = (t && typeof t.host_die_c === 'number')
