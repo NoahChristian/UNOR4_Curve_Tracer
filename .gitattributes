@@ -1,0 +1,7 @@
+# PDFs are binary. Without this, git guesses from the first 8000 bytes, and
+# some vendor PDFs open with plain text: git then treats them as text, so
+# core.autocrlf converts CRLF byte pairs inside them, which moves every byte
+# offset the PDF's cross-reference table records. The spelling gate also reads
+# the vendor's prose as added lines.
+*.pdf binary
+*.PDF binary

@@ -1,0 +1,125 @@
+# Datasheets, schematics and pinouts
+
+Reference copies of the documents this instrument's design rests on, kept
+beside the code so a design claim can be checked without a network. Each file
+keeps the name its vendor published it under, so a newer revision can be told
+apart at a glance. Fetched 2026-12-18.
+
+**Licensing.** The Arduino board documents are published under Creative
+Commons Attribution-ShareAlike 4.0 license. The Analog Devices,
+Microchip, Renesas and Espressif documents are the copyright of their
+publishers and are kept here unmodified, as reference copies of documents each
+vendor distributes free of charge. The source link beside each one is the
+authoritative copy, and it is where a newer revision will appear.
+
+## EasySMU (DC2591A), in `easysmu-dc2591a/`
+
+The source-measure unit (SMU) board. Linear Technology designed it, and it is
+now an Analog Devices part. The demo board page is
+<https://www.analog.com/en/resources/evaluation-hardware-and-software/evaluation-boards-kits/dc2591a.html>.
+
+- `710-DC2591A_REV04B_PCA_SCHEMATIC.PDF` — **the schematic**, revision 4,
+  one sheet. [Source](https://www.analog.com/media/en/technical-documentation/eval-board-schematic/710-DC2591A_REV04B_PCA_SCHEMATIC.PDF)
+- `855-DC2591A_REV01_DEMO_MANUAL.PDF` — the demo manual, revision 1: the
+  circuit description, the calibration scheme and the reference firmware's
+  serial commands. It carries **no** schematic and no parts list.
+  [Source](https://www.analog.com/media/en/technical-documentation/user-guides/855-DC2591A_REV01_DEMO_MANUAL.PDF)
+
+Every part on the schematic, by reference designator:
+
+- U5, LT1970A — the output stage: a power op amp with separately programmable
+  source and sink current limits. Enable is driven from digital-to-analog
+  converter (DAC) channel D. `1970afc.pdf`,
+  [source](https://www.analog.com/media/en/technical-documentation/data-sheets/1970afc.pdf)
+- U2, LTC2655-H16 — the quad 16-bit DAC. A is the output voltage, B and C the
+  source and sink limits, D the enable. `2655f.pdf`,
+  [source](https://www.analog.com/media/en/technical-documentation/data-sheets/2655f.pdf)
+- U10 and U11, LTC2485 — the two 24-bit analog-to-digital converters (ADCs):
+  U10 reads current, U11 reads voltage. Each also holds the die temperature
+  sensor used by the converter temperature work. `2485fd.pdf`,
+  [source](https://www.analog.com/media/en/technical-documentation/data-sheets/2485fd.pdf)
+- RN1, LT5400-3 — the matched 100k/10k quad network that sets both the
+  output gain and the voltage sense divider. `5400fc.pdf`,
+  [source](https://www.analog.com/media/en/technical-documentation/data-sheets/5400fc.pdf)
+- U8, LT1991 — the current sense amplifier across the 10 Ω shunt R23, at a
+  gain of 3 and referred to 3.3 V. `1991fh.pdf`,
+  [source](https://www.analog.com/media/en/technical-documentation/data-sheets/1991fh.pdf)
+- U9, LTC6655-3.3 — the 3.3 V reference for both converters and for the
+  sense paths. `ltc6655-6655ln.pdf`,
+  [source](https://www.analog.com/media/en/technical-documentation/data-sheets/ltc6655-6655ln.pdf)
+- U3, LTC2051 — a dual zero-drift op amp. U3A buffers the DAC's 2.048 V
+  reference into the gain network; U3B buffers the voltage sense divider into
+  U11. `20512fd.pdf`,
+  [source](https://www.analog.com/media/en/technical-documentation/data-sheets/20512fd.pdf)
+- U4, LTC4316 — the bus address translator. Its translation is set by the
+  three-way switch SW1 through R2–R7, read at power-on only. `4316fa.pdf`,
+  [source](https://www.analog.com/media/en/technical-documentation/data-sheets/4316fa.pdf)
+- U1, LTC3265 — makes the ±15 V rails from the 12 V input. `3265fa.pdf`,
+  [source](https://www.analog.com/media/en/technical-documentation/data-sheets/3265fa.pdf)
+- U7, LT3010 — the regulator for the board's 5 V logic supply. `lt3010-3010-5.pdf`,
+  [source](https://www.analog.com/media/en/technical-documentation/data-sheets/lt3010-3010-5.pdf)
+- U6, 24LC025 — the 256-byte calibration EEPROM (electrically erasable
+  programmable read-only memory), from Microchip. `21210N.pdf`,
+  [source](https://ww1.microchip.com/downloads/en/DeviceDoc/21210N.pdf)
+
+### What the schematic confirms, and one thing it adds
+
+Read against the schematic and the part datasheets on 2026-12-18:
+
+- **Shunt:** R23 is 10 Ω, 0.10 %, 0805, between U5's output and the output
+  terminal. Matches `ARCHITECTURE.md`.
+- **Gain of 11:** RN1A (100k) from the output to U5's inverting input, and
+  RN1B (10k) from there to U3A's 2.048 V.
+- **Voltage sense ÷11, zero at +3.3 V:** RN1D (100k) from the output and RN1C
+  (10k) to the 3.3 V reference, buffered by U3B into U11.
+- **DAC address:** U2's CA0, CA1 and CA2 are all tied to ground, which is the
+  LTC2655's 0x10. This matches `docs/i2cmap-2026-11-21.capture.txt`.
+- **One mismatch in labeling:** the schematic symbol for U5 reads
+  `LT1970-FE`, while the demo manual names the LT1970A. The marking on the
+  boards in hand has not been read, so which grade is fitted is unconfirmed.
+  Nothing in this repository depends on the difference.
+- **The disabled-output pull is explained by the schematic.** With U5
+  disabled its output is high impedance (LT1970A datasheet, page 1), which
+  leaves three paths from the output node: 110 kΩ to 2.048 V through RN1A and
+  RN1B; 110 kΩ to 3.3 V through RN1D and RN1C; and the two LT1991 gain-3
+  inputs, 600 kΩ each (LT1991 datasheet, typical) to the 3.3 V reference
+  through the 10 Ω shunt, which is 300 kΩ together. Their Thevenin
+  equivalent is **46.5 kΩ to 2.771 V**, sinking 59.6 µA into ground. Measured:
+  **47.47 kΩ, +2.76518 V and 58 µA** on slot 0
+  ([`docs/pull-impedance-2026-11-23.md`](../docs/pull-impedance-2026-11-23.md)),
+  and +2.77173 V on slot 1. The gap of 2 % in resistance is inside the LT1991's
+  input tolerance alone (420–780 kΩ), so the prediction cannot narrow the
+  slot 1 measurement still open in [`docs/open-items.md`](../docs/open-items.md).
+  It does say what that measurement should find, to within that tolerance.
+
+## UNO R4 WiFi (ABX00087), in `uno-r4-wifi/`
+
+The host board. Its RA4M1 is the coprocessor that owns the bus and the SMU
+driver, and its ESP32-S3 module is the web host. Board documents are at
+<https://docs.arduino.cc/hardware/uno-r4-wifi/>.
+
+- `ABX00087-datasheet.pdf` — the board datasheet.
+  [Source](https://docs.arduino.cc/resources/datasheets/ABX00087-datasheet.pdf)
+- `ABX00087-schematics.pdf` — the board schematic.
+  [Source](https://docs.arduino.cc/resources/schematics/ABX00087-schematics.pdf)
+- `ABX00087-full-pinout.pdf` — the full pinout.
+  [Source](https://docs.arduino.cc/resources/pinouts/ABX00087-full-pinout.pdf)
+- `r01ds0355ej0110-ra4m1.pdf` — Renesas RA4M1 group datasheet, revision 1.10.
+  [Source](https://www.renesas.com/en/document/dst/ra4m1-group-datasheet)
+- `r01uh0887ej0110-ra4m1.pdf` — Renesas RA4M1 hardware user's manual,
+  revision 1.10. It holds the ADC scan and die temperature sensor chapters
+  that the open coprocessor temperature item needs.
+  [Source](https://www.renesas.com/en/document/mah/renesas-ra4m1-group-users-manual-hardware)
+- `esp32-s3-mini-1_mini-1u_datasheet_en.pdf` — Espressif ESP32-S3-MINI-1
+  module datasheet, version 1.7.
+  [Source](https://www.espressif.com/sites/default/files/documentation/esp32-s3-mini-1_mini-1u_datasheet_en.pdf)
+- `esp32-s3_datasheet_en.pdf` — Espressif ESP32-S3 chip datasheet,
+  version 2.2.
+  [Source](https://www.espressif.com/sites/default/files/documentation/esp32-s3_datasheet_en.pdf)
+
+## Refreshing a document
+
+Fetch it from the source link and keep the vendor's file name. A new revision
+usually changes the suffix (`2655f` to `2655g`), so remove the old file in the
+same commit rather than keeping both. analog.com refuses scripted downloads,
+so its files have to come through a browser.

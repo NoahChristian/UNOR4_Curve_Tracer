@@ -219,6 +219,9 @@ alone and misunderstood.
   that are written and cannot yet be fired.
 - `docs/envelope-2026-11-21.md` — what the hardware actually does, as against
   what the datasheets say.
+- `datasheets/` — the EasySMU schematic and demo manual, every part
+  datasheet on it, and the UNO R4 WiFi board documents, each with its source
+  link. Its README records what the schematic confirms in the table above.
 - `docs/noise-floor-2026-11-22.md` — the floor, and the settling tail that was
   hiding it.
 - `docs/slave-ota.md`, `docs/slave-history-2026-11-22.md` — updating the RA4M1

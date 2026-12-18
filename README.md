@@ -108,6 +108,10 @@ Resolution is about 2.16 µV and 6.54 nA per code, against a 685 µV source
 step. Measuring is roughly 318× finer than sourcing, and that asymmetry drives
 the design.
 
+The board schematics, pinouts and part datasheets for both the EasySMU and the
+UNO R4 WiFi are in [`datasheets/`](datasheets/README.md), each with its
+source link.
+
 ## Getting started
 
 Everything operational is in [`Details.md`](Details.md):
@@ -139,6 +143,7 @@ esp32/esp32_host/  web host, sequencer, gates, run storage, OTA, web pages
 tools/           workstation side: flashing, OTA, run clients (Python and
                  MATLAB), reductions, fits, calibration
 docs/            measured results, raw captures kept beside the fits
+datasheets/      board schematics, pinouts and part datasheets, with sources
 ```
 
 **Never copy a file out of `shared/`.** Two copies of a transform that must
