@@ -4,6 +4,9 @@ What is not done, and what is known to be rough. The top-level README carries
 a one-line summary of the main ones; this is the full list. Paths are relative
 to the repository root.
 
+How each one gets closed, in what order, and what "done" means for it, is in
+[`closeout-2026-12-18.md`](closeout-2026-12-18.md).
+
 ## To do
 
 - **Measure the two tempco coefficients.** `tools/tempco.py` carries
@@ -63,12 +66,11 @@ to the repository root.
 
 ## Rough edges
 
-- **`seqEstimateMs()` undercounts a long-settle plan**, because `settle_ms` is
-  charged twice — once by `SQ_ENABLE` so the first point has the same thermal
-  history as the rest, then again by `SQ_SET` — and the estimate counts one.
-  Right for the measurement, wrong for the prediction.
-- `ADC_TIMEOUT_MS` is 400 — generous against a ~131 ms conversion, chosen to
-  avoid a false timeout rather than from a measurement.
+- **`seqEstimateMs()` misses one `settle_ms` per run** when no rest is set.
+  `SQ_ENABLE` waits a settle before the first point and `SQ_SET` waits
+  another, and the estimate counts one. With `cool_ms` set, the rest replaces
+  the first settle and the estimate is right. Right for the measurement,
+  wrong for the prediction.
 - **The host's own die sensor quantizes at about 1 °C**, measured: 82 samples
   over 60 s returned exactly two values a degree apart. It is logged and
   published because a coarse attributed temperature beats none, but it cannot
