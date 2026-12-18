@@ -1,7 +1,8 @@
 # Details — how to actually do things
 
-[`README.md`](README.md) is the summary: what the instrument is, what it has
-measured, and why it is built the way it is. This file is the other half —
+[`README.md`](README.md) is the summary: what the instrument is and what it has
+measured. [`ARCHITECTURE.md`](ARCHITECTURE.md) is why it is built the way it
+is. This file is the operational half —
 hooking the boards up, compiling, flashing, calibrating, deploying, running a
 measurement, and getting the results off the board.
 
@@ -391,6 +392,52 @@ to prove a specific image, give it a marker you can read back — the stock tric
 here is to change the slave's boot note and read `link.note` off `/api/status`.
 Full account: [`docs/slave-ota.md`](docs/slave-ota.md).
 
+### Which firmware is on the board
+
+```
+curl -s http://curvetracer.local/api/whoami              the host
+curl -s "http://curvetracer.local/api/whoami?dev=slave"  the RA4M1, relayed
+```
+
+Ungated. Each half has its own `appid`, so the two independently flashed
+images can be told apart. The report conforms to whoami schema 1.0005 or any
+later revision of major 1; `?major=<n>` negotiates, and a major the board
+cannot emit returns the two preamble lines and stops — a successful read, not
+an error. Validate a capture against the specification's own checker:
+
+```
+curl -s http://curvetracer.local/api/whoami > report.txt
+python <whoami-spec>/tools/whoami_check.py report report.txt
+```
+
+Fields worth knowing:
+
+- `image` — which OTA slot is running and whether it is confirmed.
+- `reset` — why this boot happened. On the RA4M1, `pin or unknown` is the
+  ordinary answer: the part has no flag for a pin reset, and both the OTA path
+  and the button reset it that way.
+- `previous` (host) — where the last run was when the host went down.
+- `slave` (host) — RA4M1 reboots seen since power-up, and whether its outputs
+  were armed at the time. The RA4M1 cannot keep that record itself; see
+  [`docs/slave-history-2026-11-22.md`](docs/slave-history-2026-11-22.md).
+
+### Which image has been misbehaving
+
+`GET /api/ota/slots` counts, per OTA slot, `boots`, how its runs `ends`, and
+`reverts`. An ending is charged to the image that was running, not the one
+that booted next — so after a push, the old image carries the `software`
+restart, and after a rollback the revert lands on the image that failed to
+confirm.
+
+- `ledger_off` should be 0. For the running slot, `boots - 1` should equal the
+  sum of `ends`, since its current run has not ended; for the other slot they
+  balance exactly. Non-zero means a write was lost, so the counts are a floor.
+- `nothing counted yet` is not `0 boots`: that slot has never run under a
+  firmware that counts, which is normal for the other slot of a board only
+  ever flashed over USB.
+
+`POST /api/ota/slots?token=&clear=yes` starts a fresh baseline.
+
 ---
 
 ## Running a measurement
@@ -414,9 +461,20 @@ so saving a diode plan after a thermal one keeps the thermal timings. What the
 form can show back is a different question, because the struct has one field
 where the page has several boxes — `vce_max` is the family's V_CE maximum, the
 thermal class's V_CE on, the linearity top *and* the diode's forward maximum.
-Only the saved class's reading of the ambiguous fields is loaded. The README's
-*Saving the sweep settings* section says which fields are which, and why
-getting that split wrong is not cosmetic.
+Only the saved class's reading of the ambiguous fields is loaded:
+
+- **Exclusive fields** — `base_s`, `step_s`, `relax_s`, `vce_low`,
+  `hold_power`, `n_samples`, `noise_v`, `selflin_ilim_a`, and the shared
+  grid-shape and thermal-rest boxes — have one box each and always load,
+  whatever class is selected.
+- **Ambiguous fields** — `vce_min`, `vce_max`, `n_vce`, `ilim_coll_a`,
+  `ilim_base_a`, `p_max_w`, `vbe` — load only for the saved class; the other
+  classes' boxes keep their built-in values.
+
+Getting that split wrong is not cosmetic: loading only the active class's
+fields once left `base_s=111` in flash while the thermal box showed the
+built-in 150, and starting a thermal sweep would have sent 150 and overwritten
+a stored value nobody could see.
 
 **Saving does not run the gates**, deliberately: they need the link up and the
 inventory read, neither of which is true at boot. A default that would be
@@ -460,6 +518,20 @@ A refused plan comes back with the gate's own words rather than a bare status:
 ```
 start refused - HTTP 422: gate=dut_power  why=p_max_w not declared
 ```
+
+### The diode class
+
+`mclass=4` is two-terminal I against V — a diode, a light-emitting diode
+(LED), a junction, a varistor. **The cathode returns through the second
+channel held at 0 V, not to ground**, because a disabled channel pulls to
+about 2.76 V. Both channels then measure their own current, so the two must
+be equal and opposite; any difference is current going somewhere neither
+accounts for.
+
+Use the piecewise grid: the interesting part of the curve is a few tens of
+millivolts wide. Past the knee the compliance limit is what sets the current,
+so the gate refuses a return limit below the forward one, which would
+otherwise make the instrument its own knee.
 
 ### The envelope the gates enforce
 
@@ -645,6 +717,30 @@ the run it started. To read one afterwards, use
 [`tools/rowreader.py`](tools/rowreader.py) — it reads **either** record shape,
 and **which shape a file is comes from its header, never from a column count**:
 both are 17 columns wide for two cards and the orders differ.
+
+**Record versions.** Every `meta.json` opens with what it is:
+
+```json
+{"schema":{"record":4,"dut":"diode","dut_ver":1}, "run_id":84, ...}
+```
+
+- **No `schema` key means record 0** — the fixed-width transistor-shaped CSV
+  written before 2026-11-22.
+- **From record 3**, columns are named by card (`c1_v`, `c0_i`, …) and
+  `meta.json` carries a `bind` table saying each card's role.
+  `/api/run?fmt=json` reshapes every version into one `ch:[{card,vcmd,v,i}]`
+  form.
+- **Record 4** added `steps.json`, the step list that actually ran. On a step
+  where nothing sweeps, `idx` is the row's position within that step. A 404
+  from `/api/run/steps` on an older run reads `record predates version 4`.
+- **`temp.csv`** holds the run's temperature anchors on a 30 s clock, plus the
+  first and last point. Converter temperatures are stored **as codes**,
+  because both calibration EEPROMs are blank; a ratio of codes is already a
+  temperature ratio. A 404 means never sampled, which is normal for a short
+  run. A missing anchor never fails a run.
+
+Format reasoning:
+[`docs/architecture-channels-and-steps.md`](docs/architecture-channels-and-steps.md).
 
 Reduce a curve family:
 

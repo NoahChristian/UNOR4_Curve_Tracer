@@ -8,8 +8,9 @@ Every abbreviation is expanded the first time this file uses it; the full list
 is in [`acronyms.md`](acronyms.md).
 
 **Current state: running instrument.** Both halves are written and flashed,
-both are updatable over the air, and all five measurement classes have run on
-hardware. Each board carries calibration in an electrically erasable
+both are updatable over the air, and four of the five measurement classes have
+run on hardware; self-linearity has only been dry-run, because it needs the two
+outputs tied together. Each board carries calibration in an electrically erasable
 programmable read-only memory (EEPROM) of its own. Runs are stored
 on LittleFS at record version 4, and the sequencer executes a step list it
 builds from the plan rather than branching on the measurement class.
@@ -33,6 +34,42 @@ trying to go faster.
 
 The instrument's job is to record what was actually measured, not what was
 planned, and to refuse to report numbers it cannot resolve.
+
+## What it can honestly claim
+
+**Precision is what makes a response repeatable. Accuracy is what makes it
+comparable** — across operators, instruments and domains. A measurement can
+have either without the other, and most results here currently have the first
+and not the second. The voltage reference on the board is reasonably stable;
+what is missing is a calibration standard. Calibration, with date and
+traceability, lives in each EasySMU board's own EEPROM.
+
+**Time constants come from the SHAPE of a curve, so every scale error
+cancels**: a 10% error in the current scale does not move where an exponential
+bends. They are limited by resolution and by the time base, both good here — a
+thermal relaxation on this bench fits to 13 m°C over 210 points, and its slow
+constant agrees within 3% with the same system measured under the opposite
+drive condition. The step response and the relaxation after it are one linear
+system under two drive conditions, which is why one engine can measure a
+thermal impedance, a settling time or a relaxation spectrum as well as draw a
+family. That formalism is domain-neutral: it assumes nothing about mechanism.
+
+**Absolute figures are a different matter**, because they depend on every scale
+factor between the quantity and the number. A junction-to-ambient thermal
+resistance in °C/W rests on the current scale, the voltage scale, and the
+coefficient that converts current into temperature. On this bench the first two
+are partly calibrated and the third is a textbook figure never measured on the
+DUT — so the thermal resistance moved 101 → 106 → 126 °C/W as the method
+improved, while the conversion factor underneath it never changed.
+
+The rule that follows: **report shapes and ratios freely; report absolutes
+with their calibration state attached.** The v2 record's provenance bitmap
+exists for exactly this, naming which constants were measured on the unit and
+which are carried-over typicals.
+
+The limits follow from the same frame. One conversion is 150 ms, so any
+process faster than that is outside the window entirely — no averaging, fitting
+or cleverness recovers information that was never sampled.
 
 ## The hardware, as documented
 
@@ -135,6 +172,13 @@ alone and misunderstood.
 | 33 | The thermometer is a **fifth mode of the live trace**, not a panel of its own | Watching a temperature move while turning a knob is the same act as watching a current move, so it belongs on the engine that already does that. It sends `Tm` where the others send `R`; both groups end with the same terminator, so the pump's completion test is unchanged. The four sample fields keep their converters and change their units, and the state block **declares** those units rather than letting a client infer them from the mode name — a chart with the wrong unit is read as a measurement, not as a bug. | `MON_MODE_TEMP`; `monPump()` |
 | 34 | One predicate answers **"does this mode close an output"** | It was written out as `mode != MON_MODE_METER_V` in three places — the `driving` flag, `limited_by`, and the current-limit check — and a fifth mode that enables nothing made all three wrong at once. The first reported `driving: true` for a thermometer, which is the panel asserting an output is live when nothing is enabled. Not the same question as `MON_MODE_IS_METER`: an ammeter is a meter **and** closes its burden onto the node. | `MON_MODE_ENABLES()` |
 | 35 | The temperatures appear **under the trace of the mode that causes them**, from the ring rather than the trace | The link has one owner and the trace is using it, so a second live read is not available — but the background ring already samples during a monitor run, and quadrupling its rate while the panel is up costs the trace about one sample in twenty. The line states its cadence and its sample's age instead of looking live and being a minute stale. | `THERM_PERIOD_WATCH_MS`; `mon-temp` |
+| 36 | `GET /api/whoami` is **ungated** | Identity is a claim — anything that can answer on this port can make it — so there is nothing in the report to protect, and requiring a token to learn what a board is defeats the point of asking. Nothing in it may ever carry a secret; `attest` is `none`, and that is honest. | `ctweb.h` route |
+| 37 | Every identity value is **assembled once, at boot**; a report is a format operation over bytes already in RAM | The format was implemented three times by hand elsewhere before a shared core existed, and all three independently put I/O on the request path — one of them a 31 KB flash cyclic redundancy check (CRC) on every call to an ungated endpoint. The bug was not in any of the three; it was in there being three. | `whoami.cpp`; `iowhoami.h` |
+| 38 | The identity core is **vendored, not depended on** | `shared/whoami_core.{c,h}` are byte-identical copies of the reference emitter, compiled into both images like `smucal.h`. A build that needed a neighboring checkout would break for anyone holding only this repository, and would silently change whenever the neighbor was edited. Kept honest by comparison: `tools/whoami_vendor_check.py`, where exit 2 means nothing was compared and is not a pass. | `shared/whoami_core.*` |
+| 39 | The host **relays the slave's report verbatim**, cached from discovery | A relay that reformats is a second emitter whose conformance nobody checks. Fetching per request would mean a synchronous wait inside a Hypertext Transfer Protocol (HTTP) handler for a reply with no terminator; discovery already runs at boot and on every detected slave reboot, which are exactly the moments the answer can change. | `GET /api/whoami?dev=slave` |
+| 40 | The slave has **no `previous` field; the host keeps a `slave` field for it** | Every RA4M1 reset runs the resident bootloader at `0x0000` first, and it owns the low static RAM a retained record needs — so that half can say why it restarted, but never how its last run ended. The host survives those resets and detects each one. Its `outputs` is the slave's own echo, because a reset does not reach the EasySMU boards: their DACs hold, so a slave that went while outputs were live left a DUT biased with nobody watching. | `docs/slave-history-2026-11-22.md` |
+| 41 | Per-slot reset counts live in **NVS, not real-time clock (RTC) memory**, and keep **two counters** | The slave reboot count is "since the rail came up", and RTC memory dying with the rail makes that true for free. Slot counts are "since this image was flashed", which outlives the rail — in RTC memory they would read zero every morning. `boots` is charged to the slot that started; `ends` to the slot that was running when a run finished (see 22); `reverts` is counted in `otaService()`, the only place that knows a reboot is a rollback. `ledger_off` is reported, never enforced. | `slotstat.cpp`; `otaService()` |
+| 42 | A saved default plan **merges** into one stored `CtPlan`, and **the struct size is the version** | `ctPlanFromArgs()` starts from the current defaults and overlays only posted fields, so saving a diode plan keeps the thermal timings. The record is guarded by a magic, a CRC32 and `sizeof(CtPlan)`: add a field and the stored record stops matching, so compiled defaults return rather than the new field reading stray bytes. Saving runs no gates — they need the link up — so a bad default is refused by name at dry run instead. | `seqPlanDefaults()` |
 
 ## Things that are easy to break
 
@@ -166,7 +210,9 @@ alone and misunderstood.
 
 ## Companion documents
 
-- `README.md` — what it does, how to build it, and the rough edges.
+- `README.md` — what it does, what it has measured, and where to go next.
+- `Details.md` — building, flashing, calibrating, running, and troubleshooting.
+- `docs/open-items.md` — what is not done, and the known rough edges.
 - `docs/` — measured results, with the raw captures kept beside the fits.
 - `docs/architecture-channels-and-steps.md` — the three-layer sequencer, stage
   by stage, including what each stage deleted and the four engine-tier refusals
