@@ -117,6 +117,51 @@ driver, and its ESP32-S3 module is the web host. Board documents are at
   version 2.2.
   [Source](https://www.espressif.com/sites/default/files/documentation/esp32-s3_datasheet_en.pdf)
 
+## Other host boards, local copies only
+
+Boards that could take the UNO R4 WiFi's place as host. The question they
+answer, whether each one's header bus tolerates the EasySMU's 5 V, is worked
+in [`docs/host-compatibility-2026-12-18.md`](../docs/host-compatibility-2026-12-18.md).
+
+**These PDFs are not in the repository.** They are ignored in `.gitignore`
+because of their size alone, about 140 MB together. The links below are what
+is tracked: fetch each into the folder named, under the file name given, to
+reproduce the local set.
+
+`uno-q/`, UNO Q (ABX00162, ABX00173):
+
+- `ABX00162-ABX00173-datasheet.pdf` — [source](https://docs.arduino.cc/resources/datasheets/ABX00162-ABX00173-datasheet.pdf)
+- `ABX00162-schematics.pdf` — [source](https://docs.arduino.cc/resources/schematics/ABX00162-schematics.pdf)
+- `ABX00162-full-pinout.pdf` — [source](https://docs.arduino.cc/resources/pinouts/ABX00162-full-pinout.pdf)
+- `stm32u585ai.pdf` — STM32U585 datasheet, DS13086 revision 10.
+  [Source](https://www.st.com/resource/en/datasheet/stm32u585ai.pdf)
+
+`ventuno-q/`, Ventuno Q (ABX00181):
+
+- `ABX00181-datasheet.pdf` — [source](https://docs.arduino.cc/resources/datasheets/ABX00181-datasheet.pdf)
+- `ABX00181-schematics.pdf` — [source](https://docs.arduino.cc/resources/schematics/ABX00181-schematics.pdf)
+- `ABX00181-full-pinout.pdf` — [source](https://docs.arduino.cc/resources/pinouts/ABX00181-full-pinout.pdf)
+- `stm32h5f5lj.pdf` — STM32H5F5 datasheet, DS14972 revision 1. The board
+  carries the STM32H5F5LJH7Q.
+  [Source](https://www.st.com/resource/en/datasheet/stm32h5f5lj.pdf)
+
+`giga-r1-wifi/`, Giga R1 WiFi (ABX00063):
+
+- `ABX00063-datasheet.pdf` — [source](https://docs.arduino.cc/resources/datasheets/ABX00063-datasheet.pdf)
+- `ABX00063-schematics.pdf` — [source](https://docs.arduino.cc/resources/schematics/ABX00063-schematics.pdf)
+- `ABX00063-full-pinout.pdf` — [source](https://docs.arduino.cc/resources/pinouts/ABX00063-full-pinout.pdf)
+- `stm32h747xi.pdf` — STM32H747 datasheet, DS12930 revision 3.
+  [Source](https://www.st.com/resource/en/datasheet/stm32h747xi.pdf)
+
+`mega-2560/`, Mega 2560 (A000067):
+
+- `A000067-datasheet.pdf` — [source](https://docs.arduino.cc/resources/datasheets/A000067-datasheet.pdf)
+- `A000067-schematics.pdf` — [source](https://docs.arduino.cc/resources/schematics/A000067-schematics.pdf)
+- `A000067-full-pinout.pdf` — [source](https://docs.arduino.cc/resources/pinouts/A000067-full-pinout.pdf)
+- `ATmega640-1280-1281-2560-2561-Datasheet-DS40002211A.pdf` — Microchip
+  ATmega2560 datasheet, DS40002211A.
+  [Source](https://ww1.microchip.com/downloads/en/DeviceDoc/ATmega640-1280-1281-2560-2561-Datasheet-DS40002211A.pdf)
+
 ## Refreshing a document
 
 Fetch it from the source link and keep the vendor's file name. A new revision

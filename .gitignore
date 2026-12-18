@@ -23,6 +23,14 @@ api_token.h
 # derived token into the generated header.
 tools/.apiseed
 
+# Other host boards' documents, kept locally and ignored because of their size:
+# about 140 MB together, one file 57 MB. Their source links are tracked in
+# datasheets/README.md, so a fresh clone can fetch them.
+datasheets/uno-q/*.pdf
+datasheets/ventuno-q/*.pdf
+datasheets/giga-r1-wifi/*.pdf
+datasheets/mega-2560/*.pdf
+
 # Bench captures land here before they are curated into docs/.
 captures/
 *.raw.txt
