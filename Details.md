@@ -519,6 +519,13 @@ A refused plan comes back with the gate's own words rather than a bare status:
 start refused - HTTP 422: gate=dut_power  why=p_max_w not declared
 ```
 
+The envelope gate walks every point of every step, so its refusal names the
+point rather than the axis:
+
+```
+step 0 point 11 commands 13.7500 V, window is -12.5..12.5
+```
+
 ### The diode class
 
 `mclass=4` is two-terminal I against V — a diode, a light-emitting diode
@@ -564,7 +571,10 @@ The **Live trace** panel is the thing you reach for before there is a plan:
 put a part on the bench, apply something or read something, and watch. Nothing
 it records is a run — the ring is in random-access memory (RAM) and is
 overwritten continuously — and
-it yields to a sweep the instant one arms.
+it yields to a sweep the instant one arms. A setpoint posted while a sweep runs
+returns `409` naming the run that owns the outputs. The ring holds 1024
+samples, about 390 s at the measured ~380 ms per sample; the buffer length on
+the page is clamped to that.
 
 Four modes, and the only difference between them is which cards are enabled.
 
