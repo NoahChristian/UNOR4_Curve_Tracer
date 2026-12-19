@@ -110,6 +110,12 @@ static uint16_t  gDone       = 0;
 static uint16_t  gTotal      = 0;
 static uint32_t  gStepEndMs  = 0;   // CT_STEP_TIME deadline
 static uint32_t  gTempAtMs   = 0;   // when the last temperature anchor fired
+// gDone when the last anchor fired, so the end of the run can tell whether a
+// reading was already taken after the final point.
+static uint16_t  gTempSeqAt  = 0;
+// Where SQ_TEMP_WAIT goes when the reading arrives or times out: SQ_ADVANCE
+// for an anchor taken mid-run, SQ_DISABLE for the one taken at the run's end.
+static SeqPhase  gTempNext   = SQ_ADVANCE;
 
 // Set once, and only where the engine walks off the end of the list.  It is
 // what "the run finished" means now; see SQ_SAFE_POST for what it replaced.
@@ -1437,6 +1443,8 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   // run began rather than after the first anchor.  Left at 0 so the clock
   // starts from the anchor that actually fires.
   gTempAtMs = 0;
+  gTempSeqAt = 0;
+  gTempNext  = SQ_ADVANCE;
   gOwns    = true;
 
   // Cleared per run, or the first rest of a new sweep would be sized by the
@@ -1891,6 +1899,8 @@ void seqPump(void) {
       const bool dueByClock = (uint32_t)(now - gTempAtMs) >= SEQ_TEMP_MS;
       if (linkSlotMask() && (firstPoint || lastPoint || dueByClock)) {
         gTempAtMs   = now;
+        gTempSeqAt  = gDone;
+        gTempNext   = SQ_ADVANCE;
         gGroupSeqAt = linkGroupSeq();
         linkReadTemp(linkSlotMask());
         gPhase = SQ_TEMP_REQ;
@@ -1919,7 +1929,10 @@ void seqPump(void) {
         memset(&t, 0, sizeof(t));
         t.t_ms     = millis();
         t.seq      = gDone;
-        t.curve    = gSteps.step[gStep].tag;
+        // Clamped: the end-of-run anchor fires after gStep has moved past
+        // the last step, and belongs to that last step.
+        t.curve    = gSteps.step[gStep < gSteps.n_step ? gStep
+                                                       : gSteps.n_step - 1].tag;
         t.host_c   = dieTempC();
         t.slotmask = linkSlotMask();
         for (uint8_t k = 0; k < LINK_MAX_SLOTS; k++) {
@@ -1932,7 +1945,7 @@ void seqPump(void) {
           if (lt->iok) t.okmask |= (uint16_t)(1u << (2 * k + 1));
         }
         runstoreTempRow(gRunId, &t);
-        gPhase = SQ_ADVANCE;
+        gPhase = gTempNext;
         break;
       }
       // A TEMPERATURE THAT DID NOT ARRIVE DOES NOT FAIL THE RUN.  It is a
@@ -1944,9 +1957,9 @@ void seqPump(void) {
       // explain.
       if (linkGroupTimedOut()) {
         snprintf(gRunWhy, sizeof(gRunWhy),
-                 "temperature anchor timed out at point %u; run continues",
-                 gDone);
-        gPhase = SQ_ADVANCE;
+                 "temperature anchor timed out at point %u; %s", gDone,
+                 gTempNext == SQ_DISABLE ? "run ended" : "run continues");
+        gPhase = gTempNext;
       }
       break;
 
@@ -2002,6 +2015,28 @@ void seqPump(void) {
         gRanToEnd = true;
         gVerdict  = CT_VERDICT_CLEAN;
         gPhase    = SQ_DISABLE;
+
+        // A FINAL ANCHOR, UNLESS ONE WAS ALREADY TAKEN AFTER THE LAST POINT.
+        //
+        // RECORD anchors the last point by count (gDone >= gTotal), but a
+        // timed step ends on the clock with fewer rows than its bound, so
+        // that test never fires for it and temp.csv ended on whatever the
+        // 30 s clock last produced.  Deciding it HERE, where the run actually
+        // ends, covers every way a step can end.  Testing the clock back in
+        // RECORD would race: the anchor itself takes ~550 ms, enough for the
+        // deadline to pass between RECORD and this branch.
+        //
+        // Before SQ_DISABLE, so the reading is taken at the last point's bias,
+        // the same as every other anchor.  The abort path does not come
+        // through here and is not delayed by it.
+        if (linkSlotMask() && gTempSeqAt != gDone) {
+          gTempAtMs   = now;
+          gTempSeqAt  = gDone;
+          gTempNext   = SQ_DISABLE;
+          gGroupSeqAt = linkGroupSeq();
+          linkReadTemp(linkSlotMask());
+          gPhase = SQ_TEMP_REQ;
+        }
         break;
       }
       if (seqRests(&gPlan) && gSteps.step[gStep].sweep_ix < gPlan.n_bind) {
