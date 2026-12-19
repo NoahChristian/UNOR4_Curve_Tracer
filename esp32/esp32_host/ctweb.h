@@ -706,6 +706,7 @@ static void ctwebRoutes(WebServer &server) {
   // reaches the EEPROM.  Four verbs and nothing else:
   //
   //   ?     status       C?    the record in use
+  //   B?    rediscover, which re-reads every slot's record from its EEPROM
   //   G     read a page  W     write a page
   //
   // REFUSED WHILE A RUN OR THE SUPPLY HOLDS THE OUTPUTS, because the relay
@@ -723,9 +724,10 @@ static void ctwebRoutes(WebServer &server) {
     const int sp = cmd.indexOf(' ');
     const String verb = (sp < 0) ? cmd : cmd.substring(0, sp);
     if (cmd.length() > 90 ||
-        !(verb == "?" || verb == "C?" || verb == "G" || verb == "W")) {
+        !(verb == "?" || verb == "C?" || verb == "B?" ||
+          verb == "G" || verb == "W")) {
       gCtSrv->send(400, "application/json",
-                   "{\"err\":\"cmd must be one line: ?, C?, G or W\"}");
+                   "{\"err\":\"cmd must be one line: ?, C?, B?, G or W\"}");
       return;
     }
     for (size_t k = 0; k < cmd.length(); k++) {

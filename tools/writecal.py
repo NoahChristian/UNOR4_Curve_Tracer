@@ -395,6 +395,11 @@ def main():
         # Does the SLAVE now use it?  That is the only question that matters:
         # a record that reads back correctly and is not in use is the worst
         # outcome available.
+        #
+        # B? FIRST.  The slave reads each record once, at discovery, and
+        # keeps it in RAM; without this, C? reports the record from BEFORE
+        # the write (found 2026-12-18, when it still said -2002).
+        send(sp, "B?", 2.0)
         for ln in send(sp, "C? %d" % args.slot, 1.0):
             if ln.startswith("c ") or ln.strip().startswith("cal slot"):
                 print("  " + ln)
