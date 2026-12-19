@@ -118,6 +118,21 @@ typedef struct {
   uint32_t at_ms;             // host millis() when the group terminated
 } LinkTemp;
 
+// The coprocessor's own die sensor, AS CODES, from the `rm` line of a Tm
+// group.  tcode/refcode is the sensor voltage over the RA4M1's internal
+// reference, with its 5 V supply canceled; cal125 is the factory value.
+// The conversion to degrees is in ra4m1/ra4m1_io/mcutemp.h, and needs one
+// thermometer reading for its offset.  An older coprocessor image sends no
+// `rm`, and then valid stays false.
+typedef struct {
+  int32_t  tcode, refcode;
+  int32_t  cal125;             // -1 when the coprocessor has none
+  bool     ok;                // the coprocessor's own value check
+  bool     valid;             // an `rm` arrived for the latest Tm
+} LinkMcuTemp;
+
+const LinkMcuTemp *linkMcuTemp(void);
+
 void     linkBegin(void);
 void     linkPump(void);               // call every loop pass; never blocks
 

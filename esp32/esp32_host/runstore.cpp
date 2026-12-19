@@ -303,7 +303,9 @@ bool runstoreTempRow(uint32_t runId, const RunTempRow *r) {
   File f = LittleFS.open(path, fresh ? FILE_WRITE : FILE_APPEND);
   if (!f) return false;
 
-  char buf[320];
+  // Eight slots of header is ~290 characters and the coprocessor's columns
+  // add ~45, so 320 would refuse the header of a fully populated stack.
+  char buf[400];
   int n = 0;
 
   if (fresh) {
@@ -312,6 +314,12 @@ bool runstoreTempRow(uint32_t runId, const RunTempRow *r) {
       if (!(r->slotmask & (1u << k))) continue;
       n += snprintf(buf + n, sizeof(buf) - n,
                     ",s%u_vcode,s%u_icode,s%u_vok,s%u_iok", k, k, k, k);
+    }
+    // LAST, so a reader that indexes the earlier columns by position is
+    // unchanged by them.
+    if (n > 0 && n < (int)sizeof(buf)) {
+      n += snprintf(buf + n, sizeof(buf) - n,
+                    ",mcu_tcode,mcu_refcode,mcu_cal125,mcu_ok");
     }
     if (n > 0 && n < (int)sizeof(buf)) {
       n += snprintf(buf + n, sizeof(buf) - n, "\n");
@@ -342,6 +350,17 @@ bool runstoreTempRow(uint32_t runId, const RunTempRow *r) {
                   (long)r->vcode[k], (long)r->icode[k],
                   (r->okmask & (1u << (2 * k))) ? 1u : 0u,
                   (r->okmask & (1u << (2 * k + 1))) ? 1u : 0u);
+  }
+
+  // Empty, not zero, when no reading came: the same rule as host_die_c.
+  if (n > 0 && n < (int)sizeof(buf)) {
+    if (r->mcu_valid) {
+      n += snprintf(buf + n, sizeof(buf) - n, ",%ld,%ld,%ld,%u",
+                    (long)r->mcu_tcode, (long)r->mcu_refcode,
+                    (long)r->mcu_cal125, r->mcu_ok ? 1u : 0u);
+    } else {
+      n += snprintf(buf + n, sizeof(buf) - n, ",,,,");
+    }
   }
 
   if (n > 0 && n < (int)sizeof(buf)) {

@@ -113,6 +113,10 @@ typedef struct {
   int32_t  vcode[LINK_MAX_SLOTS];
   int32_t  icode[LINK_MAX_SLOTS];
   uint16_t okmask;            // bit 2s = V plausible, bit 2s+1 = I plausible
+  // The coprocessor's die sensor, as codes (LinkMcuTemp in link.h).  mcu_valid
+  // false writes empty fields: an older coprocessor image sends no reading.
+  bool     mcu_valid, mcu_ok;
+  int32_t  mcu_tcode, mcu_refcode, mcu_cal125;
 } RunTempRow;
 
 bool     runstoreTempRow(uint32_t runId, const RunTempRow *row);

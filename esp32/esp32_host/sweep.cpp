@@ -1944,6 +1944,14 @@ void seqPump(void) {
           if (lt->vok) t.okmask |= (uint16_t)(1u << (2 * k));
           if (lt->iok) t.okmask |= (uint16_t)(1u << (2 * k + 1));
         }
+        const LinkMcuTemp *mt = linkMcuTemp();
+        if (mt && mt->valid) {
+          t.mcu_valid   = true;
+          t.mcu_ok      = mt->ok;
+          t.mcu_tcode   = mt->tcode;
+          t.mcu_refcode = mt->refcode;
+          t.mcu_cal125  = mt->cal125;
+        }
         runstoreTempRow(gRunId, &t);
         gPhase = gTempNext;
         break;

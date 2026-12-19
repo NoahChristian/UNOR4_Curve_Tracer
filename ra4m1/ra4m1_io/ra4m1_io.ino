@@ -198,6 +198,7 @@ static bool     gEverRx[2]   = { false, false };
 // this half is actually doing, and an .ino is one translation unit so the
 // declarations have to precede it.
 #include "iowhoami.h"
+#include "mcutemp.h"
 
 /* ----------------------------------------------------------------- note --- */
 
@@ -492,6 +493,7 @@ static void doTempRead(uint8_t mask) {
   mask &= gSlotMask;
   if (!mask) {
     note("temp read for no present slot");
+    mtReport(gOut);     // this chip's own sensor needs no slot
     gOut->print("rr "); gOut->print(gGroupSeq);
     gOut->print(" 0 0"); gOut->println();
     return;
@@ -564,6 +566,10 @@ static void doTempRead(uint8_t mask) {
     smuAdcReadNow(kSmuSlot[s].vadc, &junk);
     smuAdcReadNow(kSmuSlot[s].iadc, &junk);
   }
+
+  // This chip's own die sensor, inside the same group so it arrives with
+  // the converter temperatures and before the terminator.  See mcutemp.h.
+  mtReport(gOut);
 
   gGroupSeq++;
   gOut->print("rr ");

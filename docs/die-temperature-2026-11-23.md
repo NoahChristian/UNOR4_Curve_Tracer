@@ -75,6 +75,25 @@ this instrument waits on the answer.
 
 ## 2. The coprocessor's die — one number away
 
+> **2026-12-18: the number is in the manual, and the reader is written.** The
+> RA4M1 hardware manual (`datasheets/uno-r4-wifi/r01uh0887ej0110-ra4m1.pdf`,
+> section 37.3.1) defines `CAL125` as a 12-bit conversion taken at
+> **Tj = 125 °C with AVCC0 = 3.3 V**, and table 48.54 gives the slope as
+> −3.65 mV/°C typical with ±1.5 °C relative accuracy. So the missing
+> constant was documented, not unknowable.
+>
+> It does not remove the bench reading. This board runs AVCC0 at 5 V, so the
+> sensor is read against the internal reference to cancel the supply, and
+> that reference is specified only to 1.36–1.50 V: about ±14 °C absolute.
+> One thermometer reading still pins the offset; the trend needs none.
+>
+> `ra4m1/ra4m1_io/mcutemp.h` reads the sensor and the reference as codes
+> inside every `Tm` group, as an `rm` line, and runs record them in
+> `temp.csv` as `mcu_tcode`, `mcu_refcode`, `mcu_cal125` and `mcu_ok`. It
+> compiles on both sides. It has not run on hardware; it ships with the
+> firmware batch in [`closeout-2026-12-18.md`](closeout-2026-12-18.md). The
+> text below is the state before this, kept as written.
+
 This is the sensor worth having of the two microcontroller ones, because the
 RA4M1 sits with the cards and owns the bus to them.
 

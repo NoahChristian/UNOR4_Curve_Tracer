@@ -28,6 +28,7 @@ static uint16_t gCalChk[LINK_MAX_SLOTS];
 
 static LinkReading gRd[LINK_MAX_SLOTS];
 static LinkTemp    gTm[LINK_MAX_SLOTS];
+static LinkMcuTemp gMcuTm;
 static bool        gGroupIsTemp = false;
 
 static uint16_t gSetVa[LINK_MAX_SLOTS], gSetVb[LINK_MAX_SLOTS], gSetVc[LINK_MAX_SLOTS];
@@ -270,6 +271,20 @@ static void onTempReading(char *cur) {
   gTm[slot] = t;
 }
 
+// rm <tcode> <refcode> <cal125> <ok>  -  see LinkMcuTemp in link.h.
+static void onMcuTemp(char *cur) {
+  LinkMcuTemp m;
+  memset(&m, 0, sizeof(m));
+  int32_t ok = 0;
+  if (!tokI32(&cur, &m.tcode))   return;
+  if (!tokI32(&cur, &m.refcode)) return;
+  if (!tokI32(&cur, &m.cal125))  return;
+  if (!tokI32(&cur, &ok))        return;
+  m.ok    = (ok != 0);
+  m.valid = true;
+  gMcuTm  = m;
+}
+
 static void onGroupEnd(char *cur) {
   uint32_t seq = 0, ms = 0, n = 0;
   (void)tokU32(&cur, &seq);
@@ -342,6 +357,7 @@ static void handleLine(char *s) {
   else if (!strcmp(verb, "s"))  onSetpointEcho(cur);
   else if (!strcmp(verb, "r"))  onReading(cur);
   else if (!strcmp(verb, "rt")) onTempReading(cur);
+  else if (!strcmp(verb, "rm")) onMcuTemp(cur);
   else if (!strcmp(verb, "rr")) onGroupEnd(cur);
   else if (!strcmp(verb, "!"))  onNote(cur);
   else if (!strcmp(verb, "e"))  onEnable(cur);
@@ -527,6 +543,7 @@ bool linkReadTemp(uint8_t slotMask) {
   for (uint8_t s = 0; s < LINK_MAX_SLOTS; s++) {
     if (slotMask & (1u << s)) gTm[s].valid = false;
   }
+  gMcuTm.valid = false;   // a stale `rm` must not pass for this group's
   gGroupOpen   = true;
   gGroupTmo    = false;
   gGroupIsTemp = true;
@@ -543,6 +560,8 @@ const LinkTemp *linkTemp(uint8_t slot) {
 }
 
 bool linkTempPending(void) { return gGroupOpen && gGroupIsTemp; }
+
+const LinkMcuTemp *linkMcuTemp(void) { return &gMcuTm; }
 
 bool linkSafeAll(void) {
   SERIAL_AT.print("X\n");

@@ -14,8 +14,13 @@ How each one gets closed, in what order, and what "done" means for it, is in
   systematic. Time constants are unaffected, which is why they are the numbers
   worth quoting today. Blocked: the method steps the ambient temperature, and
   there is no temperature chamber on this bench.
-- **Read the coprocessor's own die temperature** — the better of the two
-  microcontroller sensors, since the RA4M1 sits with the cards. Less urgent
+- **Read the coprocessor's own die temperature** — written 2026-12-18 and
+  not yet run on hardware: `ra4m1/ra4m1_io/mcutemp.h`, recorded in
+  `temp.csv`. The calibration temperature turned out to be in the manual
+  (125 °C at AVCC0 = 3.3 V); one thermometer reading is still needed for the
+  absolute offset, because this board's 5 V supply is canceled against a
+  reference good only to ±5 %. The original entry follows. The better of the
+  two microcontroller sensors, since the RA4M1 sits with the cards. Less urgent
   than it was: the four converter sensors now read, and they are better still
   because each is inside the part doing its own conversion. The Flexible Software
   Package supplies both the slope and the factory calibration value at
