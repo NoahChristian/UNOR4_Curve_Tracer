@@ -99,6 +99,12 @@ How each one gets closed, in what order, and what "done" means for it, is in
   it cannot see:** a calibrated board and a blank one on the same setting,
   because the blank EEPROM's `0xFF` leaves the other record intact; the slot
   then reports one `unit_id` where two boards sit.
+- **The run-time estimate leaves out the temperature readings and the end of
+  the run** (found 2026-12-18, run 97). Its point time is inside 15 %, but a
+  12-point run took 12.2 s against 7 s estimated: two readings at about
+  0.7 s each, and about 3 s after the last reading not yet traced. Settle that
+  3 s from the sequencer's states before adding it to the estimate. See
+  [`closeout-2026-12-18.md`](closeout-2026-12-18.md).
 - **Resistance is reported, not yet checked on hardware** (2026-12-18):
   `c<N>_r` and `c<N>_r_sd` at the end of `points.csv`, and `r`, `r_sd` per
   slot in `/api/smu`. R = V/I on one card, with a noise-only SD from the
