@@ -94,6 +94,7 @@ static SeqPhase  gPhase      = SQ_IDLE;
 static CtVerdict gVerdict    = CT_VERDICT_RUNNING;
 static uint32_t  gRunId      = 0;
 static uint32_t  gStartMs    = 0;
+static uint32_t  gEndMs      = 0;   // when the run stopped; 0 while it runs
 static uint32_t  gDueMs      = 0;
 static uint32_t  gGroupSeqAt = 0;
 
@@ -1142,6 +1143,13 @@ uint32_t seqEstimateMs(const CtPlan *p) {
       ms += p->settle_ms + (uint32_t)s->n * 610UL;
     }
   }
+
+  // TEMPERATURE READINGS, which pause the run: one after the first point,
+  // one after the last, and one each SEQ_TEMP_MS between.  700 ms each,
+  // measured: run 97's gap after its first point was 1226 ms against
+  // ~505 ms for the others.  Leaving them out estimated run 97 at 7 s when
+  // it took about 8.7 s.
+  ms += (2UL + ms / SEQ_TEMP_MS) * 700UL;
   return ms;
 }
 
@@ -1446,6 +1454,7 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   // ends a timed step on the clock, never on this count.
   gTotal = (uint16_t)seqPlanPoints(&gPlan);
   gStartMs = millis();
+  gEndMs   = 0;
   gDueMs   = gStartMs;
   // Not gStartMs: the first point anchors unconditionally, and seeding this
   // to "now" would then make the second anchor fall SEQ_TEMP_MS after the
@@ -1467,6 +1476,7 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   gRunId = runstoreOpen(&gPlan);
   if (!gRunId) {
     gPhase   = SQ_FAULT;
+    gEndMs   = millis();
     gVerdict = CT_VERDICT_FAULTED;
     snprintf(gRunWhy, sizeof(gRunWhy), "could not open a run directory");
     return false;
@@ -1589,6 +1599,7 @@ void seqPanic(const char *why) {
   runstoreClose(gRunId, CT_VERDICT_FAULTED, gRunWhy);
   gVerdict = CT_VERDICT_FAULTED;
   gPhase   = SQ_FAULT;
+  gEndMs   = millis();
   gOwns    = false;
 }
 
@@ -2106,6 +2117,7 @@ void seqPump(void) {
       runstoreClose(gRunId, gVerdict, gRunWhy);
       gOwns  = false;
       gPhase = (gVerdict == CT_VERDICT_ABORTED) ? SQ_ABORT : SQ_DONE;
+      gEndMs = millis();
       break;
 
     default:
@@ -2121,7 +2133,13 @@ uint16_t seqPointsDone(void)   { return gDone; }
 uint16_t seqPointsTotal(void)  { return gTotal; }
 uint32_t seqCoolMaxSeenMs(void) { return gCoolMaxSeenMs; }
 
-uint32_t seqElapsedMs(void)    { return gStartMs ? (millis() - gStartMs) : 0; }
+// STOPS AT THE END OF THE RUN.  It used to be millis() - gStartMs at every
+// call, so a finished run's elapsed_ms was the time until someone asked:
+// run 97 read 12.2 s at a 3 s poll when it had ended at about 8.7 s.
+uint32_t seqElapsedMs(void) {
+  if (!gStartMs) return 0;
+  return (gEndMs ? gEndMs : millis()) - gStartMs;
+}
 CtVerdict seqVerdict(void)     { return gVerdict; }
 const char *seqWhy(void)       { return gRunWhy; }
 const CtPlan *seqPlan(void)    { return &gPlan; }
