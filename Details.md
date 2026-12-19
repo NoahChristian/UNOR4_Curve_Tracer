@@ -815,8 +815,9 @@ python tools/vendorcheck.py                 # vendored generator matches vendore
 ```
 
 `acrocheck.py`, `planargcheck.py` and `vendorcheck.py` run from this clone's
-pre-commit hook with `--staged`. The hook is not tracked, so a fresh clone has the checkers and no
-gate; each script's opening comment carries the lines to add.
+pre-commit hook with `--staged`. The hook is not tracked, so a fresh clone
+has the checkers and no gate; each script's opening comment carries the lines
+to add.
 
 **`whoami_vendor_check.py` exit 2 is not a pass** — it means no reference
 checkout was found and nothing was compared. A runner that reports that as
