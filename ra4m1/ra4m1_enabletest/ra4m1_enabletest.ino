@@ -63,12 +63,28 @@ static void siblingInit(uint8_t slot, uint8_t cmd) {
   dacWriteCmd(d, cmd, 3,   0xFFFF);   /* enable */
 }
 
+// The SPLIT read form: write the configuration and end with a STOP, which
+// starts a conversion; wait one conversion; then read the frame.  It was
+// smuAdcReadSplit() in shared/smuio.h until 61d1ec5 rewrote the reads, and
+// is rebuilt here from the primitives that replaced it, so this sketch keeps
+// testing the read form it was written to compare.  smuAdcSetConfig()
+// retries while the part NAKs as busy, which is what the old one did too.
+static void readSplit(uint8_t addr, uint8_t cfg, SmuReading *out) {
+  if (!smuAdcSetConfig(addr, cfg)) {
+    memset(out, 0, sizeof(*out));
+    out->rc = SMU_RC_TIMEOUT;
+    return;
+  }
+  delay(SMU_ADC_CONV_MS);
+  smuAdcReadNow(addr, out);
+}
+
 static void readBoth(uint8_t slot, const char *label) {
   SmuReading rv, ri, sv, si;
   smuAdcRead(kSmuSlot[slot].vadc, SMU_ADC_CFG, 400UL, &rv);
   smuAdcRead(kSmuSlot[slot].iadc, SMU_ADC_CFG, 400UL, &ri);
-  smuAdcReadSplit(kSmuSlot[slot].vadc, SMU_ADC_CFG_BOTH_REJ, SMU_ADC_CONV_MS, &sv);
-  smuAdcReadSplit(kSmuSlot[slot].iadc, SMU_ADC_CFG_BOTH_REJ, SMU_ADC_CONV_MS, &si);
+  readSplit(kSmuSlot[slot].vadc, SMU_ADC_CFG_BOTH_REJ, &sv);
+  readSplit(kSmuSlot[slot].iadc, SMU_ADC_CFG_BOTH_REJ, &si);
 
   Serial.print(F("cell ")); Serial.print(label);
   Serial.print(F(" slot")); Serial.print(slot);

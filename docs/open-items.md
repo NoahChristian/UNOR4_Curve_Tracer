@@ -99,9 +99,11 @@ How each one gets closed, in what order, and what "done" means for it, is in
   it cannot see:** a calibrated board and a blank one on the same setting,
   because the blank EEPROM's `0xFF` leaves the other record intact; the slot
   then reports one `unit_id` where two boards sit.
-- `ra4m1/ra4m1_enabletest` does not compile: it calls `smuAdcReadSplit()`,
-  which `shared/smuio.h` no longer has. Found 2026-12-18 while compiling every
-  sketch that uses that header; not changed.
+- **Report resistance as a measurement** (decided 2026-12-18), with a
+  resolution derived from the voltage and current resolutions at the
+  operating point, and a refusal where the current is too small to divide by.
+  Today it is arithmetic the reader does. See
+  [`closeout-2026-12-18.md`](closeout-2026-12-18.md), bench session.
 - **A current converter once stopped acknowledging and did not recover inside
   3000 ms** (`docs/bringup-2026-11-21.capture.txt`), unexplained at the time.
   The leading candidate is now known — a readout that starts and does not
