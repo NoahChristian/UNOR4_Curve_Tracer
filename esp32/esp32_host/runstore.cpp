@@ -6,6 +6,7 @@
 #include <Preferences.h>
 
 #include "link.h"
+#include "ctres.h"
 
 static bool gReady = false;
 
@@ -58,7 +59,14 @@ int runstoreCsvHeader(const CtPlan *p, char *b, size_t cap) {
                   ",c%u_vcmd,c%u_v,c%u_i,c%u_vcode,c%u_icode",
                   c, c, c, c, c);
   }
-  if (n > 0 && n < (int)cap) n += snprintf(b + n, cap - n, ",skew_ms,clamp\n");
+  if (n > 0 && n < (int)cap) n += snprintf(b + n, cap - n, ",skew_ms,clamp");
+  // Resistance per card, LAST so the columns before it keep their places;
+  // the readers go by header name in any case.  See ctres.h.
+  for (uint8_t k = 0; k < p->n_bind && n > 0 && n < (int)cap; k++) {
+    const unsigned c = p->bind[k].card;
+    n += snprintf(b + n, cap - n, ",c%u_r,c%u_r_sd", c, c);
+  }
+  if (n > 0 && n < (int)cap) n += snprintf(b + n, cap - n, "\n");
   return n;
 }
 
@@ -103,7 +111,7 @@ uint32_t runstoreOpen(const CtPlan *p) {
   File f = LittleFS.open(path, FILE_WRITE);
   if (!f) return 0;
   {
-    char hdr[320];
+    char hdr[640];   // eight cards with resistance columns is ~520 characters
     const int hn = runstoreCsvHeader(p, hdr, sizeof(hdr));
     if (hn <= 0 || hn >= (int)sizeof(hdr)) { f.close(); return 0; }
     f.write((const uint8_t *)hdr, (size_t)hn);
@@ -262,7 +270,9 @@ bool runstoreRow(uint32_t runId, const RunRow *r) {
   // current channel resolves 6.5 nA.  Rounding a column below what the
   // hardware resolves discards real measurement, and doing it in the stored
   // file discards it permanently.
-  char buf[448];          // eight channels at ~50 B each, plus the common head
+  // Static: eight channels at ~80 B each with resistance does not belong on
+  // the loop task's 8 kB stack, and rows are written one at a time.
+  static char buf[768];
   int n = snprintf(buf, sizeof(buf), "%u,%u,%u,%u,%lu",
                    r->seq, r->curve, r->visit, r->idx,
                    (unsigned long)r->t_ms);
@@ -275,8 +285,26 @@ bool runstoreRow(uint32_t runId, const RunRow *r) {
   }
 
   if (n > 0 && n < (int)sizeof(buf)) {
-    n += snprintf(buf + n, sizeof(buf) - n, ",%lu,%u\n",
+    n += snprintf(buf + n, sizeof(buf) - n, ",%lu,%u",
                   (unsigned long)r->skew_ms, r->clamp);
+  }
+
+  // Resistance and its noise SD, or two empty fields where ctResistance()
+  // refuses: an empty field reads as absent, a zero would read as a short.
+  // Six significant figures: the SD column says how many of them mean
+  // anything at that operating point.
+  for (uint8_t k = 0; k < r->n_ch && k < CT_MAX_BIND &&
+                      n > 0 && n < (int)sizeof(buf); k++) {
+    float ohms = 0.0f, sd = 0.0f;
+    if (ctResistance(r->v[k], r->i[k], &ohms, &sd)) {
+      n += snprintf(buf + n, sizeof(buf) - n, ",%.6g,%.3g",
+                    (double)ohms, (double)sd);
+    } else {
+      n += snprintf(buf + n, sizeof(buf) - n, ",,");
+    }
+  }
+  if (n > 0 && n < (int)sizeof(buf)) {
+    n += snprintf(buf + n, sizeof(buf) - n, "\n");
   }
 
   if (n <= 0 || n >= (int)sizeof(buf)) { f.close(); return false; }

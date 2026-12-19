@@ -31,6 +31,7 @@ lasting minutes.
 #include "otaweb.h"
 #include "runstore.h"
 #include "sweep.h"
+#include "ctres.h"
 
 #ifndef CTWEB_POLL_MS
 // The client takes its cadence from the server rather than choosing one.  A
@@ -640,7 +641,7 @@ static void ctwebRoutes(WebServer &server) {
         "%s{\"slot\":%u,\"cal_ok\":%s,\"cal_key\":%d,\"selfcheck\":%u,"
         "\"rec\":%d,\"unit_id\":%u,"
         "\"owned\":%s,\"valid\":%s,\"v\":%.6f,\"i\":%.9f,"
-        "\"vcode\":%ld,\"icode\":%ld}",
+        "\"vcode\":%ld,\"icode\":%ld",
         first ? "" : ",", s,
         linkCalValid(s) ? "true" : "false",
         c ? (int)c->cal_key : 0, (unsigned)linkCalSelfCheck(s),
@@ -651,6 +652,19 @@ static void ctwebRoutes(WebServer &server) {
         (r && r->valid) ? "true" : "false",
         (r ? (double)r->volts : 0.0), (r ? (double)r->amps : 0.0),
         (r ? (long)r->vcode : 0L), (r ? (long)r->icode : 0L));
+
+      // Resistance from this reading, and its noise SD.  null, not 0, where
+      // ctResistance() refuses or the reading is not valid: a zero would
+      // read as a short.  See ctres.h.
+      float ohms = 0.0f, rsd = 0.0f;
+      if (n > 0 && n < (int)sizeof(b)) {
+        if (r && r->valid && ctResistance(r->volts, r->amps, &ohms, &rsd)) {
+          n += snprintf(b + n, sizeof(b) - n, ",\"r\":%.6g,\"r_sd\":%.3g}",
+                        (double)ohms, (double)rsd);
+        } else {
+          n += snprintf(b + n, sizeof(b) - n, ",\"r\":null,\"r_sd\":null}");
+        }
+      }
       first = false;
       if (n <= 0 || n >= (int)sizeof(b)) break;
     }
