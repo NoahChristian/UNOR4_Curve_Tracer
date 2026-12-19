@@ -1069,8 +1069,13 @@ uint32_t seqEstimateMs(const CtPlan *p) {
   // not happened yet.  Over-stating it is the right direction: an estimate
   // that said 3 minutes for a run that took 40 would be worse than useless,
   // and the longest rest any point actually got is reported afterwards.
+  //
+  // ONLY WHEN cool_ms IS SET, because that is the only time the engine rests:
+  // every call to seqEnterCool() is behind `if (gPlan.cool_ms)`, so a plan
+  // with a per-watt rate and no floor gets no rest at all.  Charging one here
+  // would estimate a run the engine does not perform.
   uint32_t cool = p->cool_ms;
-  if (p->cool_per_w_ms) {
+  if (p->cool_ms && p->cool_per_w_ms) {
     const uint8_t rix = seqResultBind(p);
     const float worstW = fmaxf(fabsf(p->vce_max), fabsf(p->vce_min)) *
                          p->bind[rix].ilim_a;
@@ -1080,28 +1085,48 @@ uint32_t seqEstimateMs(const CtPlan *p) {
     if (cool > GATE_COOL_MAX_MS) cool = GATE_COOL_MAX_MS;
   }
 
-  uint32_t ms = 0;
+  const uint32_t rest = p->cool_ms ? cool : 0UL;
+
+  // THE ENGINE'S OWN RULES, ONE FOR ONE, so a plan's estimate and its run are
+  // the same sequence of waits:
+  //
+  //   - Before the first point, SQ_SAFE_PRE and SQ_LIMITS wait 50 ms each.
+  //     SQ_ENABLE then sets a settle_ms deadline, which seqEnterCool()
+  //     overwrites when a rest is configured: the run pays the first rest or
+  //     the enable settle, never both.
+  //   - Every step is entered through SQ_SET and pays one settle.
+  //   - A SWEPT step pays the setpoint write and the settle on every row, and
+  //     the rest between rows.  A rest is also taken before a swept step that
+  //     follows another step.
+  //   - A STATIC step goes straight from one reading to the next: no settle
+  //     and no rest after its first row (SQ_ADVANCE, "NOTHING SWEPT").
+  //
+  // Charging a settle to every row of a static step, as this did before,
+  // estimated run 50 of the 2026-11-22 noise floor (1024 rows, settle_ms
+  // 300 s) at about 85 hours.  Its last point landed at 1157 s.
+  //
+  // THE READ COST DIFFERS BY KIND, and both figures are measured.  A swept
+  // row's group read is a discard pass, one conversion and a collect pass,
+  // ~310 ms, plus 20 ms of setpoint write.  A static row is a collect pass
+  // back to back with the next: 523-605 ms per row across runs 47-50, so
+  // 610 ms is charged, which covers all four.
+  uint32_t ms = 50UL + 50UL + (p->cool_ms ? rest : p->settle_ms);
   for (uint8_t i = 0; i < gScratch.n_step; i++) {
     const CtStep *s = &gScratch.step[i];
+    const bool swept = s->sweep_ix < p->n_bind;
+    if (i > 0 && swept) ms += rest;
     if (s->kind == CT_STEP_TIME) {
       // Known exactly: the step runs for its duration, plus the one settle it
       // pays on the way in.
       ms += s->ms + p->settle_ms;
       continue;
     }
-    // Per row: the setpoint write, the settle, then a group read costing a
-    // discard pass, one conversion and a collect pass - ~310 ms on measured
-    // hardware, I2C-bound and not growing with channel count.  cool_ms is
-    // paid on every row including the first.
-    //
-    // CHARGED TO EVERY ROW EVEN WHERE THE ENGINE WILL NOT PAY IT.  A static
-    // step takes its settle once, so this over-states a 1024-sample noise run
-    // at about 750 s - and the measured figure is 619 s, far above the 338 s
-    // an "exact" formula would predict, because a collect pass on that class
-    // costs nearer 600 ms than 330.  The over-estimate is both the safe
-    // direction and the closer one, until the group read has been measured
-    // per class rather than once.
-    ms += (uint32_t)s->n * (p->settle_ms + cool + 310UL + 20UL);
+    if (swept) {
+      ms += (uint32_t)s->n * (p->settle_ms + 310UL + 20UL);
+      if (s->n > 1) ms += (uint32_t)(s->n - 1) * rest;
+    } else {
+      ms += p->settle_ms + (uint32_t)s->n * 610UL;
+    }
   }
   return ms;
 }

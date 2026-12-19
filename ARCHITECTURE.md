@@ -204,9 +204,9 @@ alone and misunderstood.
   which is why "did it finish" cannot be a row count, and is instead whether the
   engine walked off the end of the step list.
 - **`settle_ms` is charged twice**, once by `SQ_ENABLE` so the first point has
-  the same thermal history as every other one, and again by `SQ_SET`. Right for
-  the measurement and wrong for the estimate: `seqEstimateMs()` counts one of
-  the two, so a long-settle plan finishes later than it predicted.
+  the same thermal history as every other one, and again by `SQ_SET`.
+  `seqEstimateMs()` charges both, and follows the engine's other waits one for
+  one: a static step pays its settle once, not per row.
 
 ## Companion documents
 
