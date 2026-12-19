@@ -77,21 +77,16 @@ How each one gets closed, in what order, and what "done" means for it, is in
   published because a coarse attributed temperature beats none, but it cannot
   see what the converters see — during a 39 s sweep it reported one unchanged
   number while the converter dies rose 0.6–1.6 °C.
-- **The accepted plan arguments are a hand-maintained list**
-  (`kCtPlanArgs` in `ctweb.h`) and must stay in step with
-  `ctPlanFromArgs()` beside it. A name read there and missing from the list
-  makes that field unreachable; a name listed and not read is accepted and
-  does nothing. Both lists were derived independently and agreed when written,
-  and `web/app.js`'s `planParams()` is the third copy of the same set.
 - **The idle temperature ring has gaps by design.** Its sampler stands down
   whenever the sequencer is running, because the link has one owner and a
   sweep's temperatures belong in that run's own `temp.csv`. So the trend on
   the page is the *bench between runs*, and a run's thermal history is a
   separate record — `/api/temp` and `/api/run/temp` must not be conflated.
 - **Two copies of the asset generator now exist**, this repository's vendored
-  `tools/mkhtml.py` and the library's. They were byte-identical when taken and
-  nothing checks that they still are; the hazard and the refresh procedure are
-  in [`tools/vendored.md`](../tools/vendored.md).
+  `tools/mkhtml.py` and the library's. `tools/vendorcheck.py` refuses a local
+  edit to this copy; nothing can see the library moving on, so comparing
+  against it stays a refresh-time step. The hazard and the refresh procedure
+  are in [`tools/vendored.md`](../tools/vendored.md).
 - Slot presence is inferred from the EEPROM or DAC answering, because a
   converter mid-conversion answers not acknowledged (NAK), so one absent ping
   is not proof of an absent part.

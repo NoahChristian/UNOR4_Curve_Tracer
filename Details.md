@@ -814,8 +814,8 @@ python tools/planargcheck.py --selftest     # 6 planted differences, all refused
 python tools/vendorcheck.py                 # vendored generator matches vendored.md
 ```
 
-Both of those, and `acrocheck.py`, run from this clone's pre-commit hook with
-`--staged`. The hook is not tracked, so a fresh clone has the checkers and no
+`acrocheck.py`, `planargcheck.py` and `vendorcheck.py` run from this clone's
+pre-commit hook with `--staged`. The hook is not tracked, so a fresh clone has the checkers and no
 gate; each script's opening comment carries the lines to add.
 
 **`whoami_vendor_check.py` exit 2 is not a pass** — it means no reference
