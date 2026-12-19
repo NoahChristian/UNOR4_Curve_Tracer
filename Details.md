@@ -809,6 +809,8 @@ cd tools && python test_probe_parse.py      # the probe interpreter's own tests
 python tools/whoami_vendor_check.py         # 0 identical, 1 drifted, 2 NOT CHECKED
 python tools/acrocheck.py                   # abbreviations defined in acronyms.md
 python tools/acrocheck.py --selftest        # 30 cases, both directions
+python tools/planargcheck.py                # the three plan-argument lists agree
+python tools/planargcheck.py --selftest     # 6 planted differences, all refused
 ```
 
 **`whoami_vendor_check.py` exit 2 is not a pass** — it means no reference

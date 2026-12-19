@@ -113,8 +113,10 @@ static uint8_t ctParseVbeList(const String &s, float *out, uint8_t cap) {
 // KEEP THIS LIST IN STEP WITH ctPlanFromArgs() BELOW.  A name read there and
 // missing here is refused and the field becomes unreachable; a name here and
 // not read there is accepted and silently does nothing - the very failure
-// this exists to stop.  Both lists were checked against web/app.js's
-// planParams() when this was written, and they agreed exactly.
+// this exists to stop.  tools/planargcheck.py compares this list,
+// ctPlanFromArgs() and web/app.js's planParams() on every commit, and
+// refuses one where they differ.  It finds the route arguments that are not
+// plan fields by the "Not plan fields" comment below, so keep that comment.
 static const char *const kCtPlanArgs[] = {
   "base_s", "cool_ms", "cool_per_w_ms", "hold_power", "ilim_b", "ilim_c",
   "mclass", "n_samples", "n_vce", "noise_v", "order", "p_max_w", "relax_s",
