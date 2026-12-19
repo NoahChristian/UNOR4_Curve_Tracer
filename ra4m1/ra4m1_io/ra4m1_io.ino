@@ -110,6 +110,8 @@ static uint8_t  gSlotCount = 0;
 
 static SmuCal   gCal[8];
 static bool     gCalReal[8];       /* a real record, not the typicals */
+static uint8_t  gCalState[8];      /* SMU_REC_*: blank, real, corrupt, unread */
+static uint16_t gUnitId[8];        /* which board answered; 0 = unassigned */
 
 // Live commanded state per slot, so a setpoint change can re-apply the whole
 // register set atomically instead of poking one channel and leaving a window
@@ -203,6 +205,10 @@ static bool     gEverRx[2]   = { false, false };
 /* ----------------------------------------------------------------- note --- */
 
 static void note(const char *s) {
+  // setup() runs discover() BEFORE it sets gOut, and discover() notes a
+  // converter that refuses its configuration.  Without this, that note was a
+  // null dereference at boot, waiting for the first converter to refuse.
+  if (!gOut) return;
   gOut->print("! ");
   gOut->println(s);
 }
@@ -222,7 +228,9 @@ static void discover(void) {
       gSlotMask |= (uint8_t)(1u << s);
       gSlotCount++;
     }
-    gCalReal[s] = false;
+    gCalReal[s]  = false;
+    gCalState[s] = SMU_REC_UNREAD;
+    gUnitId[s]   = 0;
     smuCalDefaults(&gCal[s]);
   }
 
@@ -230,7 +238,8 @@ static void discover(void) {
   for (uint8_t s = 0; s < 8; s++) {
     if (!(gSlotMask & (1u << s))) continue;
 
-    gCalReal[s] = smuCalRead(s, &gCal[s]);
+    gCalState[s] = smuCalReadState(s, &gCal[s], &gUnitId[s]);
+    gCalReal[s]  = (gCalState[s] == SMU_REC_REAL);
 
     // Configure each converter ONCE.  Every read afterwards is a continuous
     // read with no config byte, so there is no config write in the
@@ -302,6 +311,14 @@ static void emitCal(uint8_t slot) {
   gOut->print(h[3]);                      gOut->print(' ');
   gOut->print(c->i_meas_offset);          gOut->print(' ');
   gOut->println(smuCalSelfCheck(c));
+
+  // u <slot> <state> <unit_id> - which board is at this slot, and what its
+  // record looked like (SMU_REC_* in shared/smuio.h).  Its own line so the
+  // `c` line's shape is unchanged; a host that does not know `u` drops it.
+  gOut->print("u ");
+  gOut->print(slot);            gOut->print(' ');
+  gOut->print(gCalState[slot]); gOut->print(' ');
+  gOut->println(gUnitId[slot]);
 }
 
 static void doSetpoint(uint8_t slot, float volts, float iSrc, float iSnk) {
@@ -349,6 +366,18 @@ static void doEnable(uint8_t slot, bool on, uint32_t holdMs) {
   // An enable that arrived before any S would push that into the DUT.
   if (on && !gSt[slot].armed) {
     note("enable refused: no setpoint has been applied to that slot yet");
+    return;
+  }
+
+  // A RECORD THAT IS THERE AND DOES NOT CHECK IS REFUSED.  Two boards set to
+  // the same DIP position read that way, and so would be driven by one set of
+  // DAC writes while one pair of converters fought over the bus.  Blank is
+  // not refused: that is a board nobody calibrated, and it runs on typicals
+  // with flag 0x0010 on every reading, as it always has.  See
+  // smuCalReadState() in shared/smuio.h.
+  if (on && gCalState[slot] == SMU_REC_CORRUPT) {
+    note("enable refused: that slot's calibration record fails its check - "
+         "two boards on one DIP setting read this way");
     return;
   }
 
@@ -954,6 +983,8 @@ static void handleLine(char *s) {
       // a scale factor, so which one is in use is the first thing to know
       // about any number this slave reports.
       gOut->print(F(" cal_real=")); gOut->print(gCalReal[s] ? 1 : 0);
+      gOut->print(F(" rec="));      gOut->print(gCalState[s]);
+      gOut->print(F(" unit_id="));  gOut->print(gUnitId[s]);
       gOut->print(F(" cal_key="));  gOut->print(gCal[s].cal_key);
       gOut->print(F(" selfcheck=")); gOut->print(smuCalSelfCheck(&gCal[s]));
       gOut->print(F(" armed="));    gOut->print(gSt[s].armed ? 1 : 0);
@@ -1061,6 +1092,14 @@ void setup(void) {
   gOut = &LINK;
   note("ra4m1 slave up");
   emitInventory();
+
+  // Said here, once gOut exists, rather than from inside discover().
+  for (uint8_t s = 0; s < 8; s++) {
+    if ((gSlotMask & (1u << s)) && gCalState[s] == SMU_REC_CORRUPT) {
+      note("a slot's calibration record fails its check; outputs refused "
+           "there - two boards on one DIP setting read this way");
+    }
+  }
 
   // THE HARDWARE WATCHDOG, AND THIS ONE HAS EARNED THE NAME.
   //

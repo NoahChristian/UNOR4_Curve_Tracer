@@ -449,21 +449,33 @@ static inline bool smuEepromRead(uint8_t addr, uint8_t off,
 // rather than absorb it: typicals produce a plausible curve that is wrong by
 // a scale factor, and a run recorded against them has to say so.  That is why
 // the slave reports cal_key in the `c` line instead of only the self-check.
-static inline bool smuCalRead(uint8_t slot, SmuCal *out) {
-  smuCalDefaults(out);
-  if (slot >= 8) return false;
+// What a slot's EEPROM held, as well as whether it gave a calibration.
+//
+// THE DIFFERENCE BETWEEN BLANK AND CORRUPT IS THE SLOT CHECK.  The LTC4316's
+// DIP switch is read only at power-on and nothing compares it with anything,
+// so two boards set to the same slot both answer at its addresses.  Their
+// EEPROMs then drive the bus together, the bits combine, and two different
+// v2 records read as one record that fails its CRC.  Before this, that fell
+// back to typicals silently, exactly as a never-calibrated board does.
+//
+//   SMU_REC_BLANK    every v2 byte is 0xFF and there is no v1 record: a
+//                    board nobody calibrated.  Runs on typicals, as before.
+//   SMU_REC_REAL     a v2 copy passed its CRC, or a v1 record is present.
+//   SMU_REC_CORRUPT  something is there and it does not check: two boards on
+//                    one slot, or a damaged record.  The caller refuses it.
+//   SMU_REC_UNREAD   the EEPROM did not answer at all.
+//
+// One case it cannot see: a written board and a BLANK board on one slot.
+// 0xFF combined with anything is that thing, so the written record reads
+// whole and passes.  unit_id is what catches it - the slot reports one board.
 
-  // THE v2 RECORD IS TRIED FIRST, both copies, then v1.
-  //
-  // Without this a v2 record would be written and silently ignored, since the
-  // v1 addresses hold whatever they held before - which on this bench is a
-  // blank EEPROM, so every conversion would go on using typicals while the
-  // record said otherwise.  That is the worst available outcome: a calibration
-  // that exists, reads back correctly, and is not in use.
-  //
-  // Primary then backup, and the backup is not a formality: the primary spans
-  // five page writes, so an interruption partway leaves it failing its CRC
-  // while the backup is still whole.
+static inline uint8_t smuCalReadState(uint8_t slot, SmuCal *out,
+                                      uint16_t *unitId) {
+  smuCalDefaults(out);
+  if (unitId) *unitId = 0;
+  if (slot >= 8) return SMU_REC_UNREAD;
+
+  bool anyRead = false, allFF = true;
   {
     uint8_t rec[SMU_CALREC_SIZE];
     const uint8_t at[2] = { SMU_CALREC_ADDR, SMU_CALREC_BACKUP_ADDR };
@@ -475,23 +487,51 @@ static inline bool smuCalRead(uint8_t slot, SmuCal *out) {
         got = smuEepromRead(kSmuSlot[slot].eeprom, (uint8_t)(at[k] + p),
                             rec + p, n);
       }
+      if (!got) continue;
+      anyRead = true;
       SmuCalRec r;
-      if (got && smuCalRecFromBlob(rec, &r)) { *out = r.cal; return true; }
+      if (smuCalRecFromBlob(rec, &r)) {
+        *out = r.cal;
+        if (unitId) *unitId = r.unit_id;
+        return SMU_REC_REAL;
+      }
+      for (uint8_t i = 0; i < SMU_CALREC_SIZE; i++) {
+        if (rec[i] != 0xFF) { allFF = false; break; }
+      }
     }
   }
 
   uint8_t blob[SMU_CAL_AVR_SIZE];
   const uint8_t addrs[2] = { SMU_CAL_ADDR, SMU_CAL_FACTORY_ADDR };
-
   for (uint8_t k = 0; k < 2; k++) {
     if (!smuEepromRead(kSmuSlot[slot].eeprom, addrs[k], blob, sizeof(blob))) {
       continue;
     }
+    anyRead = true;
     SmuCal c;
     smuCalFromAvrBlob(blob, &c);
-    if (smuCalIsCalibrated(&c)) { *out = c; return true; }
+    if (smuCalIsCalibrated(&c)) { *out = c; return SMU_REC_REAL; }
   }
-  return false;
+
+  smuCalDefaults(out);
+  if (!anyRead) return SMU_REC_UNREAD;
+  return allFF ? SMU_REC_BLANK : SMU_REC_CORRUPT;
+}
+
+// The calibration only, for callers that do not need the slot check.
+//
+// THE v2 RECORD IS TRIED FIRST, both copies, then v1 (in smuCalReadState()).
+// Without that order a v2 record would be written and silently ignored, since
+// the v1 addresses hold whatever they held before, so every conversion would
+// go on using typicals while the record said otherwise.  That is the worst
+// available outcome: a calibration that exists, reads back correctly, and is
+// not in use.
+//
+// Primary then backup, and the backup is not a formality: the primary spans
+// five page writes, so an interruption partway leaves it failing its CRC
+// while the backup is still whole.
+static inline bool smuCalRead(uint8_t slot, SmuCal *out) {
+  return smuCalReadState(slot, out, NULL) == SMU_REC_REAL;
 }
 
 // ---------------------------------------------------------------------------

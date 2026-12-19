@@ -51,6 +51,13 @@
 // 0xB0 + 80 = 0x100 exactly, so the backup ends on the last byte of the part.
 // ---------------------------------------------------------------------------
 #define SMU_CALREC_SIZE        80
+
+// What a slot's EEPROM held, as smuCalReadState() in smuio.h classifies it.
+// Here rather than there so the host, which never touches I2C, can name them.
+#define SMU_REC_BLANK    0
+#define SMU_REC_REAL     1
+#define SMU_REC_CORRUPT  2
+#define SMU_REC_UNREAD   3
 #define SMU_CALREC_ADDR        0x00
 #define SMU_CALREC_BACKUP_ADDR 0xB0
 

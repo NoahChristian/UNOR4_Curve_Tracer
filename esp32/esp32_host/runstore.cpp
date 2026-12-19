@@ -191,7 +191,7 @@ uint32_t runstoreOpen(const CtPlan *p) {
   // runstoreClose() below already records a 3 kB automatic buffer overflowing
   // it. A kilobyte was survivable; two on top of this function's other frames
   // is not worth finding out about.
-  static char buf[2048];
+  static char buf[3072];   // eight bound cards of cal snapshot is ~2 kB alone
   int n = snprintf(buf, sizeof(buf),
                    "{\"schema\":{\"record\":%u,\"dut\":\"%s\",\"dut_ver\":%u},"
                    "\"run_id\":%lu,\"verdict\":null,\"why\":\"\",\"plan\":",
@@ -219,11 +219,15 @@ uint32_t runstoreOpen(const CtPlan *p) {
     n += snprintf(buf + n, sizeof(buf) - n,
       "%s\"slot%u\":{\"key\":%d,\"v_src_lsb\":%.9g,\"v_meas_offset\":%ld,"
       "\"v_meas_lsb\":%.9g,\"i_meas_lsb\":%.9g,\"i_meas_rout\":%.9g,"
-      "\"i_meas_offset\":%d,\"selfcheck\":%u}",
+      "\"i_meas_offset\":%d,\"selfcheck\":%u,\"rec\":%d,\"unit_id\":%u}",
       k ? "," : "", s, (int)c->cal_key, (double)c->v_src_lsb,
       (long)c->v_meas_offset, (double)c->v_meas_lsb, (double)c->i_meas_lsb,
       (double)c->i_meas_rout, (int)c->i_meas_offset,
-      (unsigned)linkCalSelfCheck(s));
+      (unsigned)linkCalSelfCheck(s),
+      // WHICH BOARD, not just which slot: the slot is a DIP setting, so a run
+      // recorded after two boards traded places is told apart by this.
+      linkUnitKnown(s) ? (int)linkUnitState(s) : -1,
+      (unsigned)linkUnitId(s));
   }
 
   if (n > 0 && n < (int)sizeof(buf)) {

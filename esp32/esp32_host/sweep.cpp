@@ -582,6 +582,15 @@ static uint8_t gateHardware(const CtPlan *p) {
                "slot %u cal self-check returned 0x%04X", s, linkCalSelfCheck(s));
       return G_CAL;
     }
+    // A record that is there and fails its CRC is how two boards set to the
+    // same DIP position read.  The slave refuses to enable such a slot; this
+    // says so before the run starts, rather than as a refusal at enable.
+    if (linkUnitState(s) == SMU_REC_CORRUPT) {
+      snprintf(gWhy, sizeof(gWhy),
+               "slot %u calibration record fails its CRC - two boards on "
+               "one DIP setting read this way", s);
+      return G_CAL;
+    }
   }
 
   return G_OK;

@@ -61,6 +61,7 @@ FOUR PROPERTIES ENFORCED BY THE PROTOCOL'S SHAPE RATHER THAN BY COMMENT:
 
 #include <Arduino.h>
 #include <smucal.h>
+#include <smucalrec.h>   // SMU_REC_*, the slot record states
 
 // Keep this well inside the slave's own watchdog, which goes safe on host
 // silence.  A heartbeat costs three bytes.
@@ -168,6 +169,15 @@ uint8_t  linkSlotCount(void);
 const SmuCal *linkCal(uint8_t slot);
 bool     linkCalValid(uint8_t slot);
 uint16_t linkCalSelfCheck(uint8_t slot);
+
+// Which board is at a slot, from the slave's `u` line: the record state
+// (SMU_REC_* in shared/smuio.h - 0 blank, 1 real, 2 corrupt, 3 unread) and
+// the unit_id stored in it.  Corrupt is how two boards on one DIP setting
+// read, and the slave refuses to enable that slot.  linkUnitKnown() is false
+// until a `u` arrives, which an older slave image never sends.
+bool     linkUnitKnown(uint8_t slot);
+uint8_t  linkUnitState(uint8_t slot);
+uint16_t linkUnitId(uint8_t slot);
 
 // Commands.  Each returns false if the line could not be queued, which on
 // this link means the slave is not up rather than that the write failed.

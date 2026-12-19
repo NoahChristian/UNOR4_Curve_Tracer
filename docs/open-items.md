@@ -90,8 +90,18 @@ How each one gets closed, in what order, and what "done" means for it, is in
 - Slot presence is inferred from the EEPROM or DAC answering, because a
   converter mid-conversion answers not acknowledged (NAK), so one absent ping
   is not proof of an absent part.
-- Nothing yet verifies that a board's DIP switch matches the slot the firmware
-  believes it is addressing. Two boards set to the same slot would alias.
+- **The DIP switch check is written, not yet run on hardware** (2026-12-18).
+  Each slot's record is classified blank, real, corrupt or unread
+  (`smuCalReadState()` in `shared/smuio.h`), and its `unit_id` is reported on
+  a `u` line, in `/api/smu` and in every run's `meta.json`. A corrupt record
+  is how two calibrated boards on one DIP setting read, and the slave then
+  refuses to enable that slot and the host gate refuses the plan. **One case
+  it cannot see:** a calibrated board and a blank one on the same setting,
+  because the blank EEPROM's `0xFF` leaves the other record intact; the slot
+  then reports one `unit_id` where two boards sit.
+- `ra4m1/ra4m1_enabletest` does not compile: it calls `smuAdcReadSplit()`,
+  which `shared/smuio.h` no longer has. Found 2026-12-18 while compiling every
+  sketch that uses that header; not changed.
 - **A current converter once stopped acknowledging and did not recover inside
   3000 ms** (`docs/bringup-2026-11-21.capture.txt`), unexplained at the time.
   The leading candidate is now known — a readout that starts and does not

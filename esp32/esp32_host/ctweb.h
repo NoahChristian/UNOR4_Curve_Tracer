@@ -623,7 +623,7 @@ static void ctwebRoutes(WebServer &server) {
   // that stopped answering leaves its last value in place, and a frozen
   // plausible number is the most dangerous thing this endpoint could serve.
   server.on("/api/smu", HTTP_GET, []() {
-    char b[1280];
+    char b[2176];   // eight slots at ~230 B each, with rec and unit_id
     int n = snprintf(b, sizeof(b),
       "{\"link_up\":%s,\"mask\":%u,\"count\":%u,\"group_seq\":%lu,"
       "\"reading_age_ms\":%lu,\"slots\":[",
@@ -638,11 +638,15 @@ static void ctwebRoutes(WebServer &server) {
       const SmuCal *c = linkCal(s);
       n += snprintf(b + n, sizeof(b) - n,
         "%s{\"slot\":%u,\"cal_ok\":%s,\"cal_key\":%d,\"selfcheck\":%u,"
+        "\"rec\":%d,\"unit_id\":%u,"
         "\"owned\":%s,\"valid\":%s,\"v\":%.6f,\"i\":%.9f,"
         "\"vcode\":%ld,\"icode\":%ld}",
         first ? "" : ",", s,
         linkCalValid(s) ? "true" : "false",
         c ? (int)c->cal_key : 0, (unsigned)linkCalSelfCheck(s),
+        // -1 when the slave sent no `u` line (an older image).
+        linkUnitKnown(s) ? (int)linkUnitState(s) : -1,
+        (unsigned)linkUnitId(s),
         seqOwns(s) ? "true" : "false",
         (r && r->valid) ? "true" : "false",
         (r ? (double)r->volts : 0.0), (r ? (double)r->amps : 0.0),

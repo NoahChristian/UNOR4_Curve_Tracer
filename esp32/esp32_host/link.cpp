@@ -25,6 +25,9 @@ static bool     gInvValid  = false;
 static SmuCal   gCal[LINK_MAX_SLOTS];
 static bool     gCalOk[LINK_MAX_SLOTS];
 static uint16_t gCalChk[LINK_MAX_SLOTS];
+static bool     gUnitKnown[LINK_MAX_SLOTS];
+static uint8_t  gUnitState[LINK_MAX_SLOTS];
+static uint16_t gUnitId[LINK_MAX_SLOTS];
 
 static LinkReading gRd[LINK_MAX_SLOTS];
 static LinkTemp    gTm[LINK_MAX_SLOTS];
@@ -202,6 +205,17 @@ static void onCal(char *cur) {
   gCalOk[slot] = (chk == 0);
 }
 
+// u <slot> <state> <unit_id>
+static void onUnit(char *cur) {
+  int32_t slot = 0, state = 0, unit = 0;
+  if (!tokI32(&cur, &slot) || !slotOk(slot)) return;
+  if (!tokI32(&cur, &state) || state < 0 || state > 255) return;
+  if (!tokI32(&cur, &unit)  || unit < 0  || unit > 0xFFFF) return;
+  gUnitState[slot] = (uint8_t)state;
+  gUnitId[slot]    = (uint16_t)unit;
+  gUnitKnown[slot] = true;
+}
+
 static void onSetpointEcho(char *cur) {
   int32_t slot = 0, va = 0, vb = 0, vc = 0;
   if (!tokI32(&cur, &slot) || !slotOk(slot)) return;
@@ -354,6 +368,7 @@ static void handleLine(char *s) {
   if (!strcmp(verb, "p"))       onPing(cur);
   else if (!strcmp(verb, "b"))  onInventory(cur);
   else if (!strcmp(verb, "c"))  onCal(cur);
+  else if (!strcmp(verb, "u"))  onUnit(cur);
   else if (!strcmp(verb, "s"))  onSetpointEcho(cur);
   else if (!strcmp(verb, "r"))  onReading(cur);
   else if (!strcmp(verb, "rt")) onTempReading(cur);
@@ -373,6 +388,7 @@ void linkBegin(void) {
   gOverrun = false;
   memset(gRd, 0, sizeof(gRd));
   memset(gCalOk, 0, sizeof(gCalOk));
+  memset(gUnitKnown, 0, sizeof(gUnitKnown));
   memset(gSetOk, 0, sizeof(gSetOk));
   gNote[0] = '\0';
 }
@@ -497,6 +513,15 @@ bool linkCalValid(uint8_t slot) {
 }
 uint16_t linkCalSelfCheck(uint8_t slot) {
   return slot < LINK_MAX_SLOTS ? gCalChk[slot] : 0xFFFF;
+}
+bool linkUnitKnown(uint8_t slot) {
+  return slot < LINK_MAX_SLOTS && gUnitKnown[slot];
+}
+uint8_t linkUnitState(uint8_t slot) {
+  return linkUnitKnown(slot) ? gUnitState[slot] : 0xFF;
+}
+uint16_t linkUnitId(uint8_t slot) {
+  return linkUnitKnown(slot) ? gUnitId[slot] : 0;
 }
 
 bool linkSetpoint(uint8_t slot, float volts, float iSrcA, float iSnkA) {
