@@ -80,10 +80,12 @@ host flashed in the same pass.
   hardware — the refusal path needs a source holding one card's terminal, so
   `tools/metercheck.py --stiff <slot>` is the way, and until it has been run
   that gate is code nobody has watched work.
-- **Run the self-linearity class on hardware.** It needs the two outputs tied
-  to each other and a DUT is wired, and there is no fixture declaration that
-  enforces the tie — so the class is dry-run only and nothing refuses it if the
-  wiring is wrong.
+- **Self-linearity ran on hardware** (run 101, 2026-12-19): about 2 ppm of
+  span left after offset, gain and the shunt taps, in
+  [`bench-2026-12-18.md`](bench-2026-12-18.md) section 5. Wiring is still not
+  declared, but a run with an output in its limit is now `invalid` rather
+  than `clean`. **Not yet checked: that a miswired run reads `invalid`**; the
+  check was written after run 100 and has not seen one.
 - **Per-device power accounting beyond two cards.** The anchor and drift logic
   still assumes one swept axis.
 - `CLASS_GAIN` — op-amp open-loop gain and PSRR. Needs a buffering fixture, and
