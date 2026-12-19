@@ -27,8 +27,8 @@ host flashed in the same pass.
   for all four converters. With each converter's own code, temperature is
   absolute, `298 K × code / tdie_code`, and a change in it is about 5 % larger
   than the borrowed slope reports (2272596 / 2157500 = 1.053 on slot 0's
-  voltage converter). The RA4M1's own sensor wants its reference fixed at
-  1.493 V in the same pass.
+  voltage converter). Nothing converts the RA4M1's own sensor codes yet;
+  the same pass can, with its reference at 1.493 V from the cold start.
 
 ## To do
 
