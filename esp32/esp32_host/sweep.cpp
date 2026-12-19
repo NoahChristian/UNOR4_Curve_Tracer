@@ -1070,12 +1070,10 @@ uint32_t seqEstimateMs(const CtPlan *p) {
   // that said 3 minutes for a run that took 40 would be worse than useless,
   // and the longest rest any point actually got is reported afterwards.
   //
-  // ONLY WHEN cool_ms IS SET, because that is the only time the engine rests:
-  // every call to seqEnterCool() is behind `if (gPlan.cool_ms)`, so a plan
-  // with a per-watt rate and no floor gets no rest at all.  Charging one here
-  // would estimate a run the engine does not perform.
+  // The engine rests between points when EITHER term is set (seqRests()), so
+  // the estimate charges a rest under the same condition.
   uint32_t cool = p->cool_ms;
-  if (p->cool_ms && p->cool_per_w_ms) {
+  if (p->cool_per_w_ms) {
     const uint8_t rix = seqResultBind(p);
     const float worstW = fmaxf(fabsf(p->vce_max), fabsf(p->vce_min)) *
                          p->bind[rix].ilim_a;
@@ -1085,15 +1083,16 @@ uint32_t seqEstimateMs(const CtPlan *p) {
     if (cool > GATE_COOL_MAX_MS) cool = GATE_COOL_MAX_MS;
   }
 
-  const uint32_t rest = p->cool_ms ? cool : 0UL;
+  const uint32_t rest = (p->cool_ms || p->cool_per_w_ms) ? cool : 0UL;
 
   // THE ENGINE'S OWN RULES, ONE FOR ONE, so a plan's estimate and its run are
   // the same sequence of waits:
   //
   //   - Before the first point, SQ_SAFE_PRE and SQ_LIMITS wait 50 ms each.
   //     SQ_ENABLE then sets a settle_ms deadline, which seqEnterCool()
-  //     overwrites when a rest is configured: the run pays the first rest or
-  //     the enable settle, never both.
+  //     overwrites when cool_ms is set: the run pays the first rest or the
+  //     enable settle, never both.  A per-watt-only plan pays the settle,
+  //     because its first rest would be 0 ms (see SQ_ENABLE).
   //   - Every step is entered through SQ_SET and pays one settle.
   //   - A SWEPT step pays the setpoint write and the settle on every row, and
   //     the rest between rows.  A rest is also taken before a swept step that
@@ -1522,6 +1521,14 @@ static void seqDrive(uint8_t i, float volts) {
 // voltages into a step by role once, and the engine drives bind[k] for every
 // k without ever asking what k is for.
 
+// Whether a plan rests between points: either term asks for it.  A per-watt
+// rate with no fixed floor is a rest that scales with the power just put out,
+// and it is taken.  (Before 2026-12-18 only cool_ms switched rests on, so that
+// plan was accepted and then never rested.)
+static bool seqRests(const CtPlan *p) {
+  return p->cool_ms != 0UL || p->cool_per_w_ms != 0UL;
+}
+
 static void seqEnterCool(uint32_t now) {
   seqAllToZero();
 
@@ -1625,6 +1632,11 @@ void seqPump(void) {
       // The FIRST point gets a rest too, so it has the same thermal history
       // as every other one.  Without this the first point of each run is the
       // only one measured from cold, and it would sit off the curve.
+      //
+      // THE FIXED FLOOR ONLY, not seqRests().  gLastPowerW is reset at run
+      // start, so a per-watt-only rest is 0 ms here, and entering it would
+      // overwrite the settle deadline just set with nothing.  That plan pays
+      // the enable settle instead, the same as a plan with no rest.
       if (gPlan.cool_ms) seqEnterCool(now); else gPhase = SQ_SET;
       break;
 
@@ -1975,7 +1987,7 @@ void seqPump(void) {
         // cycling.  The rest exists to make a MOVED bias start from a
         // comparable thermal state.
         if (s->sweep_ix >= gPlan.n_bind) { gPhase = SQ_READ_REQ; break; }
-        if (gPlan.cool_ms) seqEnterCool(now); else gPhase = SQ_SET;
+        if (seqRests(&gPlan)) seqEnterCool(now); else gPhase = SQ_SET;
         break;
       }
 
@@ -1992,7 +2004,7 @@ void seqPump(void) {
         gPhase    = SQ_DISABLE;
         break;
       }
-      if (gPlan.cool_ms && gSteps.step[gStep].sweep_ix < gPlan.n_bind) {
+      if (seqRests(&gPlan) && gSteps.step[gStep].sweep_ix < gPlan.n_bind) {
         seqEnterCool(now);
       } else {
         gDueMs = now;

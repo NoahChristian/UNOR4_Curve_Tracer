@@ -67,11 +67,6 @@ How each one gets closed, in what order, and what "done" means for it, is in
 
 ## Rough edges
 
-- **A per-watt rest with no fixed rest is accepted and never taken.** Every
-  call to `seqEnterCool()` is behind `if (gPlan.cool_ms)`, so a plan with
-  `cool_per_w_ms` set and `cool_ms` 0 runs with no rest at all, and nothing
-  says so. Either the gate refuses that combination, or the engine rests on
-  either term. `seqEstimateMs()` follows the engine as it is.
 - **The host's own die sensor quantizes at about 1 °C**, measured: 82 samples
   over 60 s returned exactly two values a degree apart. It is logged and
   published because a coarse attributed temperature beats none, but it cannot
