@@ -571,15 +571,17 @@ static void ctwebRoutes(WebServer &server) {
     gCtSrv->setContentLength(CONTENT_LENGTH_UNKNOWN);
     gCtSrv->send(200, "application/json", "");
 
-    char h[224];
+    char h[288];
     int hn = snprintf(h, sizeof(h),
                       "{\"period_ms\":%lu,\"ring\":%u,\"n\":%u,"
                       "\"samples\":%lu,\"lost\":%lu,\"slotmask\":%u,"
-                      "\"units\":{\"host_c\":\"degC\",\"conv\":\"code\"},"
+                      "\"units\":{\"host_c\":\"degC\",\"conv\":\"code\",\"mcu\":\"code\"},"
+                      "\"mcu_cal125\":%ld,"
                       "\"rows\":[",
                       (unsigned long)THERM_PERIOD_MS, (unsigned)THERM_RING,
                       (unsigned)cnt, (unsigned long)gThermTaken,
-                      (unsigned long)gThermLost, (unsigned)mask);
+                      (unsigned long)gThermLost, (unsigned)mask,
+                      (long)(linkMcuTemp() ? linkMcuTemp()->cal125 : -1));
     gCtSrv->sendContent(h, hn);
 
     char out[512];
@@ -588,7 +590,7 @@ static void ctwebRoutes(WebServer &server) {
       const ThermSample *s = thermAt(i);
       if (!s) break;
 
-      char row[192];
+      char row[224];
       int rn = snprintf(row, sizeof(row), "%s[%lu,", i ? "," : "",
                         (unsigned long)s->at_ms);
       if (isnan(s->host_c)) rn += snprintf(row + rn, sizeof(row) - rn, "null");
@@ -603,6 +605,13 @@ static void ctwebRoutes(WebServer &server) {
           rn += snprintf(row + rn, sizeof(row) - rn, ",%ld", (long)s->icode[k]);
         else rn += snprintf(row + rn, sizeof(row) - rn, ",null");
       }
+      // The RA4M1's die code and reference code, LAST so the slot columns
+      // keep their positions for the page.  null where none arrived or its
+      // own check failed: a failed check must never be read as a temperature.
+      if ((s->mcu_state & 3u) == 3u)
+        rn += snprintf(row + rn, sizeof(row) - rn, ",%d,%d",
+                       (int)s->mcu_tcode, (int)s->mcu_refcode);
+      else rn += snprintf(row + rn, sizeof(row) - rn, ",null,null");
       rn += snprintf(row + rn, sizeof(row) - rn, "]");
 
       // Flush a whole row at a time, never a partial one - a torn row is

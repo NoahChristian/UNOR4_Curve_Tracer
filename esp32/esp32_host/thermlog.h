@@ -95,6 +95,11 @@ typedef struct {
   int32_t  icode[LINK_MAX_SLOTS];
   uint16_t okmask;                     // bit 2s = V valid, bit 2s+1 = I valid
   uint8_t  slotmask;                   // which slots this sample asked for
+  // The RA4M1 die sensor and its internal reference, raw 14-bit codes from
+  // the same Tm group.  In every sample, not only the latest, because the
+  // one that calibrates it is the FIRST after a cold power-up.
+  int16_t  mcu_tcode, mcu_refcode;
+  uint8_t  mcu_state;                  // bit 0 = an rm arrived, bit 1 = its check passed
 } ThermSample;
 
 static ThermSample gThermRing[THERM_RING];
@@ -141,6 +146,13 @@ static void thermAppend(uint8_t mask) {
     // being plotted as a temperature, which is what okmask is for.
     if (t->vok) s->okmask |= (uint16_t)(1u << (2 * i));
     if (t->iok) s->okmask |= (uint16_t)(1u << (2 * i + 1));
+  }
+
+  const LinkMcuTemp *m = linkMcuTemp();
+  if (m && m->valid) {
+    s->mcu_tcode   = (int16_t)m->tcode;
+    s->mcu_refcode = (int16_t)m->refcode;
+    s->mcu_state   = (uint8_t)(1u | (m->ok ? 2u : 0u));
   }
 
   gThermHead = (uint16_t)((gThermHead + 1) % THERM_RING);
