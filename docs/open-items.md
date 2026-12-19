@@ -7,28 +7,27 @@ to the repository root.
 How each one gets closed, in what order, and what "done" means for it, is in
 [`closeout-2026-12-18.md`](closeout-2026-12-18.md).
 
-## Next RA4M1 flash
+## Next flash
 
-Batched, so the coprocessor is flashed once for all of it. Each needs the
-host flashed in the same pass.
+Flashed 2026-12-19: the waveform mode, a memory line in `?`, and each
+converter's temperature code at 298 K at the end of the `c` line. Still to go:
 
-- **Report free memory.** The build says 9,996 of 32,768 bytes are taken by
-  globals, leaving 22,772 for the stack and heap, but nothing measures what
-  the running firmware uses. Add free memory at startup and the lowest seen
-  since to the `?` status reply.
-- **Report each converter's temperature code at 298 K.** Both records now
-  carry them (`tdie_vadc_code`, `tdie_iadc_code`; written 2026-12-19,
-  [`bench-2026-12-18.md`](bench-2026-12-18.md)), but `C?` does not send them,
-  so the host cannot use them. Append the two to the `c` line, after the
-  fields the host already parses.
-- **Then, on the host, use them.** `MON_TEMP_MK_PER_CODE` in
+- **Measure how deep the stack really goes.** The first memory line reported
+  0 of the 1 KB stack block untouched within 40 s of boot: the stack had
+  reached the bottom of its block at least once. The block ends at
+  `0x20007B00` and nothing stops it there; below it is the heap's region,
+  almost all unused (44 bytes allocated, at the far end), so nothing has been
+  hit yet. `ra4m1/ra4m1_io/iomem.h` now paints down to the heap's top and
+  reports the true peak; built, not flashed.
+- **Use the temperature codes on the host.** `MON_TEMP_MK_PER_CODE` in
   `esp32/esp32_host/monitor.h` and `TEMP_MK_PER_CODE` in
   `esp32/esp32_host/web/app.js` are one borrowed value, `298000 / 2272596`,
-  for all four converters. With each converter's own code, temperature is
-  absolute, `298 K × code / tdie_code`, and a change in it is about 5 % larger
-  than the borrowed slope reports (2272596 / 2157500 = 1.053 on slot 0's
-  voltage converter). Nothing converts the RA4M1's own sensor codes yet;
-  the same pass can, with its reference at 1.493 V from the cold start.
+  for all four converters. With each converter's own code, which now arrives
+  on the `c` line, temperature is absolute, `298 K × code / tdie_code`, and a
+  change in it is about 5 % larger than the borrowed slope reports
+  (2272596 / 2157500 = 1.053 on slot 0's voltage converter). Nothing
+  converts the RA4M1's own sensor codes yet; the same pass can, with its
+  reference at 1.493 V from the cold start.
 
 ## To do
 

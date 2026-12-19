@@ -697,6 +697,47 @@ The admission window comes from the board, as `off_state_v` and
 `off_state_tol_v` on `/api/monitor`, so retuning the threshold cannot leave
 the script checking an old copy of it and reporting a pass.
 
+### As a waveform generator
+
+One card plays a repeating waveform on its output while the other is held at
+0 V as the return, as in the supply. The RA4M1 generates it
+(`ra4m1/ra4m1_io/wavegen.h`); the host starts and stops it
+(`esp32/esp32_host/wave.h`). **Nothing is measured while it runs**: a
+converter read holds the bus for about 160 ms, which would stall the wave.
+
+`POST /api/wave` with the token and:
+
+| Field | Meaning |
+|---|---|
+| `on` | 1 starts, 0 stops |
+| `slot`, `ret` | the driven card, and the card held at 0 V (default: the other) |
+| `shape` | `sine`, `triangle`, `square`, `exp` or `ramp` |
+| `freq` | 0.01 to 5000 Hz |
+| `amp` | peak volts, at most 12.5 |
+| `mode` | `uni`: 0 to `amp`; `bi`: −`amp` to +`amp` |
+| `ilim` | 0.001 to 0.040 A, both cards |
+| `tau` | `exp` only: the time constant in half-periods, default 0.2 |
+
+`GET /api/wave` reports the settings and the generator's own count: writes,
+writes per second over the last second, and failed writes.
+
+- **Every shape starts at its low point.** `exp` is a resistor-capacitor
+  node driven by a square wave, in its steady state, stretched to fill the
+  span.
+- **The top speed is the bus.** Each point is one four-byte write to the
+  digital-to-analog converter (DAC); the bus runs at 400 kHz while a wave
+  runs and back at 100 kHz after. Measured 2026-12-19: about **10,000 writes
+  per second**. One period is 256 points, and the phase comes from the clock,
+  so a faster wave than that keeps its frequency and drops points: a sine at
+  1 kHz gets about 10 points a period. A held level costs nothing, so a
+  square wave uses two writes a period and runs cleanly to 5 kHz.
+- **The current limit still works, unseen.** It is hardware and stays set,
+  so a short is limited; but with no readback, a clipped point is invisible.
+- **While a wave runs**, sweeps, the live trace and the calibration relay are
+  refused, the temperature sampler stands down, and the RA4M1 refuses any
+  command that would use the bus. Safe-all, the host going quiet, a dropped
+  link and 20 failed writes in a row each stop it and take the outputs safe.
+
 ---
 
 ## Getting the results off the board
