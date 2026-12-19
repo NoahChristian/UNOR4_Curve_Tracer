@@ -123,8 +123,14 @@ MEASURED = {
         # reproduces an earlier off-state fit on this board to four figures
         # (0.005569 against 0.005567), which is the only cross-check either
         # measurement has.
-        "i_meas_rout": 0.005569,
-        "i_meas_offset": -1483,
+        # 2026-12-18: FROM A REAL CURRENT, as a pair.  10 kohm 0.01 % on
+        # slot 0, 201 points over -12..+12 V, true current v / R.  The
+        # 11-21 pair (0.005569, -1483) left -105 nA and -7.7 nA/V; this
+        # pair fits that sweep flat, 59 nA rms.  About -16 nA/V of the
+        # slope is current gain error, folded in here.  Written on request
+        # although near the run-to-run wander; see docs/bench-2026-12-18.md.
+        "i_meas_rout": 0.005566,
+        "i_meas_offset": -1463,
         "ilim_scale": None,
         "ilim_offset_a": None,
         "note": "slot 0: cross-coupling pair measured; offset NOT separated "
