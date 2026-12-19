@@ -195,6 +195,14 @@ const LinkTemp *linkTemp(uint8_t slot);
 bool     linkTempPending(void);     // a Tm group is open, not an R group
 bool     linkSafeAll(void);
 
+// ONE LINE TO THE RA4M1, AND ITS REPLY LINES BACK, for calibration only.
+// Sends `line`, pumps the link for waitMs, and copies every line that
+// arrived in that window into `out`, newline-separated, leaving out the
+// link's own traffic (pings, readings, temperatures).  BLOCKS for waitMs;
+// the caller decides when that is acceptable and which verbs may pass.
+// Returns the number of bytes in `out`, or -1 if the link is quiesced.
+int      linkRelay(const char *line, uint32_t waitMs, char *out, size_t cap);
+
 // The outcome of the most recent R.  linkGroupPending() is true from the
 // moment R goes out until `rr` arrives or the timeout lapses.
 bool     linkGroupPending(void);

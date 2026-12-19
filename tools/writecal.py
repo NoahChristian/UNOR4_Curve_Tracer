@@ -3,6 +3,10 @@
 
     python tools/writecal.py <port> <slot> --backup-dir docs --dry-run
     python tools/writecal.py <port> <slot> --backup-dir docs --commit
+    python tools/writecal.py --host <board> <slot> --backup-dir docs [--commit]
+
+WITH NO USB PATH TO THE RA4M1, --host sends the same lines through the
+host's /api/cal/cmd relay, token derived as tools/otapush.py derives it.
 
 DRY RUN BY DEFAULT.  --commit is required to write anything, because the cal
 EEPROM is the one thing on a board that cannot be regenerated from anything
@@ -240,7 +244,46 @@ def readlines_for(sp, seconds):
     return out
 
 
+class NetLink:
+    """The same lines, through the host's /api/cal/cmd relay.
+
+    For when there is no USB path to the RA4M1, only the network.  The host
+    forwards one line and returns the lines that came back within wait_ms;
+    the token is derived the way tools/otapush.py derives it, never typed.
+    """
+
+    def __init__(self, host):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import otapush
+        self.host = host
+        self.token = otapush.derive_token(host, otapush.DEFAULT_SEED)
+        if otapush.verify_token(self.token) is False:
+            raise RuntimeError("derived token does not match api_token.h")
+
+    def send(self, cmd, wait):
+        import urllib.parse
+        import urllib.request
+        # X, safe-all, is not a calibration verb and the relay refuses it;
+        # the host's own safe route does the same thing and says so.
+        path = "/api/smu/safe" if cmd == "X" else "/api/cal/cmd"
+        body = urllib.parse.urlencode({
+            "token": self.token, "cmd": cmd,
+            "wait_ms": str(int(wait * 1000))}).encode("ascii")
+        req = urllib.request.Request("http://%s%s" % (self.host, path),
+                                     data=body, method="POST")
+        if cmd == "X":
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return [r.read().decode("ascii", "replace")]
+        with urllib.request.urlopen(req, timeout=wait + 10) as r:
+            return json.loads(r.read().decode("ascii", "replace"))["lines"]
+
+    def close(self):
+        pass
+
+
 def send(sp, cmd, wait=0.5):
+    if isinstance(sp, NetLink):
+        return sp.send(cmd, wait)
     sp.write((cmd + "\n").encode("ascii"))
     sp.flush()
     return readlines_for(sp, wait)
@@ -256,7 +299,8 @@ def ee_read(sp, slot, off, n):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("port")
+    ap.add_argument("port", nargs="?", help="serial port to the RA4M1")
+    ap.add_argument("--host", help="instead of a port: the board, through the host relay")
     ap.add_argument("slot", type=int)
     ap.add_argument("--backup-dir", default="docs")
     ap.add_argument("--commit", action="store_true")
@@ -276,9 +320,16 @@ def main():
     print("  " + MEASURED[args.slot]["note"])
     print()
 
-    sp = serial.Serial(args.port, 115200, timeout=0.15)
-    time.sleep(0.4)
-    sp.reset_input_buffer()
+    if bool(args.port) == bool(args.host):
+        print("writecal: give a serial port or --host, not both",
+              file=sys.stderr)
+        return 2
+    if args.host:
+        sp = NetLink(args.host)
+    else:
+        sp = serial.Serial(args.port, 115200, timeout=0.15)
+        time.sleep(0.4)
+        sp.reset_input_buffer()
     try:
         st = send(sp, "?", 1.0)
         if [l for l in st if l.startswith("# slot") and "en=1" in l]:

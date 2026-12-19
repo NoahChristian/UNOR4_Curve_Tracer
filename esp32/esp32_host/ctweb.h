@@ -701,6 +701,76 @@ static void ctwebRoutes(WebServer &server) {
     gCtSrv->send(200, "application/json", "{\"safe\":true}");
   });
 
+  // THE CALIBRATION RELAY: one line to the RA4M1, its reply lines back.
+  // With no USB path to the RA4M1 this is the only way tools/writecal.py
+  // reaches the EEPROM.  Four verbs and nothing else:
+  //
+  //   ?     status       C?    the record in use
+  //   G     read a page  W     write a page
+  //
+  // REFUSED WHILE A RUN OR THE SUPPLY HOLDS THE OUTPUTS, because the relay
+  // blocks the loop for its wait and a write takes the I2C bus.  The RA4M1
+  // refuses W on its own while any output is enabled, and refuses the
+  // protected pages; this route adds nothing to either and removes neither.
+  server.on("/api/cal/cmd", HTTP_POST, []() {
+    if (!ctTokenOk()) { ctDeny(); return; }
+    if (seqRunning() || monOn()) {
+      gCtSrv->send(409, "application/json",
+                   "{\"err\":\"a run or the supply holds the outputs\"}");
+      return;
+    }
+    const String cmd = gCtSrv->arg("cmd");
+    const int sp = cmd.indexOf(' ');
+    const String verb = (sp < 0) ? cmd : cmd.substring(0, sp);
+    if (cmd.length() > 90 ||
+        !(verb == "?" || verb == "C?" || verb == "G" || verb == "W")) {
+      gCtSrv->send(400, "application/json",
+                   "{\"err\":\"cmd must be one line: ?, C?, G or W\"}");
+      return;
+    }
+    for (size_t k = 0; k < cmd.length(); k++) {
+      const char ch = cmd[k];
+      if (ch < 0x20 || ch > 0x7E) {
+        gCtSrv->send(400, "application/json",
+                     "{\"err\":\"cmd must be printable ASCII\"}");
+        return;
+      }
+    }
+    uint32_t wait = gCtSrv->hasArg("wait_ms")
+                  ? (uint32_t)gCtSrv->arg("wait_ms").toInt() : 800UL;
+    if (wait < 100UL)  wait = 100UL;
+    if (wait > 3000UL) wait = 3000UL;
+
+    static char raw[1536];
+    const int rn = linkRelay(cmd.c_str(), wait, raw, sizeof(raw));
+    if (rn < 0) {
+      gCtSrv->send(503, "application/json",
+                   "{\"err\":\"the link is quiesced\"}");
+      return;
+    }
+
+    // Lines as a JSON array of strings.  The RA4M1 sends printable ASCII,
+    // so only the quote and the backslash need escaping.
+    static char b[3200];
+    int n = snprintf(b, sizeof(b), "{\"cmd\":\"%s\",\"lines\":[", verb.c_str());
+    bool first = true;
+    const char *p = raw;
+    while (*p && n > 0 && n < (int)sizeof(b) - 8) {
+      const char *e = strchr(p, '\n');
+      const size_t len = e ? (size_t)(e - p) : strlen(p);
+      n += snprintf(b + n, sizeof(b) - n, "%s\"", first ? "" : ",");
+      for (size_t k = 0; k < len && n < (int)sizeof(b) - 8; k++) {
+        if (p[k] == '"' || p[k] == '\\') b[n++] = '\\';
+        b[n++] = p[k];
+      }
+      b[n++] = '"';
+      first = false;
+      p += len + (e ? 1 : 0);
+    }
+    n += snprintf(b + n, sizeof(b) - n, "]}");
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
   server.on("/api/sweep/dryrun", HTTP_POST, []() {
     if (!ctTokenOk()) { ctDeny(); return; }
     // Checked HERE TOO, and not only on the route that drives an output.  A

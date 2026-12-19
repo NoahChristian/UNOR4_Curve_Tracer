@@ -314,6 +314,20 @@ static void onNote(char *cur) {
   snprintf(gNote, sizeof(gNote), "%s", cur);
 }
 
+// linkRelay()'s capture.  Static and bounded: an EEPROM page read is one
+// line of about 50 characters, and `?` is under a kilobyte.
+static bool     gRelayCap = false;
+static char     gRelayBuf[1536];
+static uint16_t gRelayLen = 0;
+
+static bool relayIsTraffic(const char *s) {
+  static const char *const kTraffic[] = { "p ", "r ", "rt ", "rm ", "rr " };
+  for (const char *t : kTraffic) {
+    if (!strncmp(s, t, strlen(t))) return true;
+  }
+  return false;
+}
+
 static void handleLine(char *s) {
   // Strip a trailing CR, so a slave that sends CRLF is not a different
   // protocol from one that sends LF.
@@ -323,6 +337,18 @@ static void handleLine(char *s) {
 
   gLastRx = millis();
   gEverRx = true;
+
+  // A RELAY IN PROGRESS takes a copy of the line whole, before anything
+  // below splits it.  The link's own traffic is left out, so the caller
+  // sees the reply to what it sent and not the pings that crossed it.
+  if (gRelayCap && !relayIsTraffic(s)) {
+    if (gRelayLen + n + 2 < sizeof(gRelayBuf)) {
+      memcpy(gRelayBuf + gRelayLen, s, n);
+      gRelayLen += (uint16_t)n;
+      gRelayBuf[gRelayLen++] = '\n';
+      gRelayBuf[gRelayLen]   = '\0';
+    }
+  }
 
   // THE SLAVE'S IDENTITY REPORT, captured whole before nextTok() gets to it -
   // that call writes NULs into the line to split it, and a whoami line's
@@ -475,6 +501,25 @@ void linkPump(void) {
     gGroupOpen = false;
     gGroupTmo  = true;
   }
+}
+
+int linkRelay(const char *line, uint32_t waitMs, char *out, size_t cap) {
+  if (gQuiet || !line || !out || !cap) return -1;
+  gRelayLen    = 0;
+  gRelayBuf[0] = '\0';
+  gRelayCap    = true;
+  SERIAL_AT.print(line);
+  SERIAL_AT.print("\n");
+  const uint32_t t0 = millis();
+  while ((uint32_t)(millis() - t0) < waitMs) {
+    linkPump();
+    delay(2);
+  }
+  gRelayCap = false;
+  const size_t n = (gRelayLen < cap - 1) ? gRelayLen : cap - 1;
+  memcpy(out, gRelayBuf, n);
+  out[n] = '\0';
+  return (int)n;
 }
 
 bool linkUp(void) {
