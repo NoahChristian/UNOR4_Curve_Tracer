@@ -25,7 +25,9 @@ python tools/mkhtml.py --src web --out . --registry ct_vars.h   # from the sketc
 ```
 
 Then regenerate and **compile**, because a generator change can alter every
-asset header, and update the table above. Copy them; never edit them here.
+asset header, and update the table above. `tools/vendorcheck.py` reads that
+table and refuses a commit where either file differs from it, so the table
+and the copies are updated in the same commit. Copy them; never edit them here.
 A local edit makes this repository's generator a different program from the
 library's, silently, which is the whole hazard below.
 

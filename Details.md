@@ -811,7 +811,12 @@ python tools/acrocheck.py                   # abbreviations defined in acronyms.
 python tools/acrocheck.py --selftest        # 30 cases, both directions
 python tools/planargcheck.py                # the three plan-argument lists agree
 python tools/planargcheck.py --selftest     # 6 planted differences, all refused
+python tools/vendorcheck.py                 # vendored generator matches vendored.md
 ```
+
+Both of those, and `acrocheck.py`, run from this clone's pre-commit hook with
+`--staged`. The hook is not tracked, so a fresh clone has the checkers and no
+gate; each script's opening comment carries the lines to add.
 
 **`whoami_vendor_check.py` exit 2 is not a pass** — it means no reference
 checkout was found and nothing was compared. A runner that reports that as
