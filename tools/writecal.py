@@ -34,7 +34,9 @@ Left typical on purpose:
   v_meas_lsb      the gain error is not apportioned between source and
                   measure, so all of it goes into v_src_lsb and this stays
                   typical.  SMU_PROV_GAIN_LUMPED records that.
-  tdie_*          there is no Tm verb, so no die temperature can be read.
+  tdie_*          (filled 2026-12-18) each converter's code at 298.000 K, from two
+                  cold starts against a room thermometer; see
+                  docs/bench-2026-12-18.md.
 """
 
 import argparse
@@ -110,6 +112,13 @@ MEASURED = {
         # Section 5: the limiter into a short, where V_out is near zero.
         "ilim_scale": 0.99351,
         "ilim_offset_a": -149.28e-6,
+        # 2026-12-18 bench: code at 298.000 K from two cold starts at
+        # 293.71 K room air; no logged temperature for the 12-18 current
+        # sweep, so cal_temp_c is left unset rather than guessed.
+        "tdie_vadc_code": 2150802,
+        "tdie_iadc_code": 2148745,
+        "cal_temp_c": None,
+        "ref_uncert_ppm": 100,       # the 10 kohm, 0.01 %
         "note": "slot 1: offsets separated by a short; limiter swept 1..40 mA",
     },
     0: {
@@ -133,6 +142,12 @@ MEASURED = {
         "i_meas_offset": -1463,
         "ilim_scale": None,
         "ilim_offset_a": None,
+        # 2026-12-18 bench: as slot 1.  cal_temp_c is the mean of both
+        # converters over the 10 kohm sweep, 21.5..27.4 C.
+        "tdie_vadc_code": 2157500,
+        "tdie_iadc_code": 2130249,
+        "cal_temp_c": 25.32,
+        "ref_uncert_ppm": 100,       # the 10 kohm, 0.01 %
         "note": "slot 0: cross-coupling pair measured; offset NOT separated "
                 "(no short applied); limiter not swept",
     },
@@ -143,6 +158,7 @@ P_V_SRC_OFF, P_V_SRC_LSB = 1 << 0, 1 << 1
 P_I_PU_OFF, P_I_PU_LSB = 1 << 2, 1 << 3
 P_V_MEAS_OFF, P_V_MEAS_LSB = 1 << 6, 1 << 7
 P_I_MEAS_ROUT, P_I_MEAS_OFF = 1 << 9, 1 << 10
+P_TDIE_V, P_TDIE_I, P_CAL_TEMP = 1 << 11, 1 << 12, 1 << 13
 P_GAIN_LUMPED = 1 << 14
 
 MAGIC, VERSION, METHOD_VER = 0x5343, 2, 1
@@ -216,6 +232,25 @@ def build(slot):
                      "offset %d (valid near V_out = 0)"
                      % ((G - 1) * 100.0, B * 1e6, lsb2, off2))
 
+    # --- die temperature and traceability ----------------------------------
+    # Each converter's code at 298.000 K, the convention the firmware's
+    # fixed 298000 mK / 2272596 already uses, so a reading can be scaled
+    # by the record's value in place of the borrowed one.
+    if m.get("tdie_vadc_code") and m.get("tdie_iadc_code"):
+        c["tdie_vadc_code"] = m["tdie_vadc_code"]
+        c["tdie_iadc_code"] = m["tdie_iadc_code"]
+        prov |= P_TDIE_V | P_TDIE_I
+        notes.append("die temperature codes at 298 K: V %d, I %d"
+                     % (m["tdie_vadc_code"], m["tdie_iadc_code"]))
+    cal_temp_c100 = 0
+    if m.get("cal_temp_c") is not None:
+        cal_temp_c100 = int(round(m["cal_temp_c"] * 100))
+        prov |= P_CAL_TEMP
+        notes.append("calibrated at %.2f C die temperature" % m["cal_temp_c"])
+    ref_ppm = int(m.get("ref_uncert_ppm") or 0)
+    if ref_ppm:
+        notes.append("reference uncertainty %d ppm" % ref_ppm)
+
     b = bytearray(REC_SIZE)
     struct.pack_into("<H", b, 0, MAGIC)
     b[2] = VERSION
@@ -235,8 +270,8 @@ def build(slot):
     struct.pack_into("<i", b, 46, c["tdie_vadc_code"])
     struct.pack_into("<i", b, 50, c["tdie_iadc_code"])
     struct.pack_into("<I", b, 54, int(time.time()))
-    struct.pack_into("<h", b, 58, 0)            # no die temperature available
-    struct.pack_into("<H", b, 60, 0)            # no traceable reference yet
+    struct.pack_into("<h", b, 58, cal_temp_c100)   # 0 unless P_CAL_TEMP
+    struct.pack_into("<H", b, 60, ref_ppm)         # 0 = not recorded
     struct.pack_into("<H", b, 62, 1000 + slot)  # unit_id, provisional
     struct.pack_into("<I", b, 76, zlib.crc32(bytes(b[:76])) & 0xFFFFFFFF)
     return bytes(b), c, prov, notes
