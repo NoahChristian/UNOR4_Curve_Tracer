@@ -12,7 +12,8 @@ How each one gets closed, in what order, and what "done" means for it, is in
 - **Measure the two tempco coefficients.** `tools/tempco.py` carries
   placeholders, and every absolute °C and °C/W figure rests on them at ≥10%
   systematic. Time constants are unaffected, which is why they are the numbers
-  worth quoting today.
+  worth quoting today. Blocked: the method steps the ambient temperature, and
+  there is no temperature chamber on this bench.
 - **Read the coprocessor's own die temperature** — the better of the two
   microcontroller sensors, since the RA4M1 sits with the cards. Less urgent
   than it was: the four converter sensors now read, and they are better still
