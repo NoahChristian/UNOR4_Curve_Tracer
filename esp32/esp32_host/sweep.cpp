@@ -121,6 +121,8 @@ static SeqPhase  gTempNext   = SQ_ADVANCE;
 // Set once, and only where the engine walks off the end of the list.  It is
 // what "the run finished" means now; see SQ_SAFE_POST for what it replaced.
 static bool      gRanToEnd   = false;
+// Rows where an output missed its commanded voltage; see CT_VERDICT_INVALID.
+static uint16_t  gClampRows  = 0;
 
 // SCRATCH FOR EVERY CALLER THAT NEEDS A LIST WITHOUT RUNNING ONE - the gate,
 // the point count, the estimate.  Static rather than automatic because a
@@ -1472,6 +1474,7 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   gServoTarget   = 0.0f;
   gStepEndMs     = gStartMs;
   gRunWhy[0] = '\0';
+  gClampRows = 0;
 
   gRunId = runstoreOpen(&gPlan);
   if (!gRunId) {
@@ -1898,6 +1901,20 @@ void seqPump(void) {
       // real device property.
       row.clamp     = (fabsf(c->volts - gVNow[rix]) > 0.050f) ? 1 : 0;
 
+      // SELF-LINEARITY HAS NO RESULT CARD TO SPEAK FOR THE PAIR: both are
+      // peers, and either one held in its limit means the outputs are
+      // pushing against something other than each other.  So any channel
+      // counts, and the count decides the verdict at the end of the run.
+      if (gPlan.mclass == CT_CLASS_SELFLIN) {
+        for (uint8_t k = 0; k < row.n_ch; k++) {
+          const LinkReading *rd = linkReading(gPlan.bind[k].card);
+          if (rd && rd->valid && fabsf(rd->volts - gVNow[k]) > 0.050f) {
+            row.clamp = 1;
+          }
+        }
+      }
+      if (row.clamp && gClampRows < 0xFFFF) gClampRows++;
+
       runstoreRow(gRunId, &row);
       gDone++;
 
@@ -2114,6 +2131,17 @@ void seqPump(void) {
                    gStep, gSteps.n_step, gDone);
         }
       }
+
+      // A SELF-LINEARITY RUN WITH A LIMITED OUTPUT IS NOT CLEAN.  Run 100
+      // was: slot 0 jumpered to ground rather than to slot 1, current-limited
+      // on all 49 rows, recorded `clean`, and its rows a 1.5 ohm load.
+      if (gPlan.mclass == CT_CLASS_SELFLIN && gClampRows > 0 &&
+          gVerdict == CT_VERDICT_CLEAN) {
+        gVerdict = CT_VERDICT_INVALID;
+        snprintf(gRunWhy, sizeof(gRunWhy),
+                 "%u of %u rows current-limited: are the two outputs tied "
+                 "to each other and nothing else?", gClampRows, gDone);
+      }
       runstoreClose(gRunId, gVerdict, gRunWhy);
       gOwns  = false;
       gPhase = (gVerdict == CT_VERDICT_ABORTED) ? SQ_ABORT : SQ_DONE;
@@ -2161,6 +2189,7 @@ const char *seqVerdictName(CtVerdict v) {
     case CT_VERDICT_PARTIAL: return "partial";
     case CT_VERDICT_ABORTED: return "aborted";
     case CT_VERDICT_FAULTED: return "faulted";
+    case CT_VERDICT_INVALID: return "invalid";
   }
   return "unknown";
 }

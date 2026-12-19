@@ -134,7 +134,14 @@ typedef enum {
 
 typedef enum {
   CT_VERDICT_RUNNING = 0, CT_VERDICT_CLEAN, CT_VERDICT_PARTIAL,
-  CT_VERDICT_ABORTED, CT_VERDICT_FAULTED
+  CT_VERDICT_ABORTED, CT_VERDICT_FAULTED,
+
+  // FINISHED, AND THE ROWS DO NOT MEASURE WHAT THE CLASS SAYS.  Today only a
+  // self-linearity run where an output sat in its current limit: tied
+  // outputs agree, so a limited one means they are not tied, or not only to
+  // each other, and the difference recorded is a load, not a linearity.
+  // Appended, so the values above keep their numbers.
+  CT_VERDICT_INVALID
 } CtVerdict;
 
 // WHICH MEASUREMENT THIS PLAN IS, which decides the gates and the reduction
