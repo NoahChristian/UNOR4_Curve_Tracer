@@ -7,6 +7,29 @@ to the repository root.
 How each one gets closed, in what order, and what "done" means for it, is in
 [`closeout-2026-12-18.md`](closeout-2026-12-18.md).
 
+## Next RA4M1 flash
+
+Batched, so the coprocessor is flashed once for all of it. Each needs the
+host flashed in the same pass.
+
+- **Report free memory.** The build says 9,996 of 32,768 bytes are taken by
+  globals, leaving 22,772 for the stack and heap, but nothing measures what
+  the running firmware uses. Add free memory at startup and the lowest seen
+  since to the `?` status reply.
+- **Report each converter's temperature code at 298 K.** Both records now
+  carry them (`tdie_vadc_code`, `tdie_iadc_code`; written 2026-12-19,
+  [`bench-2026-12-18.md`](bench-2026-12-18.md)), but `C?` does not send them,
+  so the host cannot use them. Append the two to the `c` line, after the
+  fields the host already parses.
+- **Then, on the host, use them.** `MON_TEMP_MK_PER_CODE` in
+  `esp32/esp32_host/monitor.h` and `TEMP_MK_PER_CODE` in
+  `esp32/esp32_host/web/app.js` are one borrowed value, `298000 / 2272596`,
+  for all four converters. With each converter's own code, temperature is
+  absolute, `298 K × code / tdie_code`, and a change in it is about 5 % larger
+  than the borrowed slope reports (2272596 / 2157500 = 1.053 on slot 0's
+  voltage converter). The RA4M1's own sensor wants its reference fixed at
+  1.493 V in the same pass.
+
 ## To do
 
 - **Measure the two tempco coefficients.** `tools/tempco.py` carries
