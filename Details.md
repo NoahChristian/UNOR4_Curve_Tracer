@@ -730,7 +730,8 @@ writes per second over the last second, and failed writes.
   per second**. One period is 256 points, and the phase comes from the clock,
   so a faster wave than that keeps its frequency and drops points: a sine at
   1 kHz gets about 10 points a period. A held level costs nothing, so a
-  square wave uses two writes a period and runs cleanly to 5 kHz.
+  square wave uses two writes a period: 1,993 a second at 1 kHz, measured.
+  At 5 kHz it would need all 10,000, untested.
 - **The current limit still works, unseen.** It is hardware and stays set,
   so a short is limited; but with no readback, a clipped point is invisible.
 - **While a wave runs**, sweeps, the live trace and the calibration relay are
