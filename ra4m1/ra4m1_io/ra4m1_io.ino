@@ -201,6 +201,7 @@ static bool     gEverRx[2]   = { false, false };
 // declarations have to precede it.
 #include "iowhoami.h"
 #include "mcutemp.h"
+#include "iomem.h"
 
 /* ----------------------------------------------------------------- note --- */
 
@@ -310,7 +311,10 @@ static void emitCal(uint8_t slot) {
   gOut->print(h[2]);                      gOut->print(' ');
   gOut->print(h[3]);                      gOut->print(' ');
   gOut->print(c->i_meas_offset);          gOut->print(' ');
-  gOut->println(smuCalSelfCheck(c));
+  gOut->print(smuCalSelfCheck(c));       gOut->print(' ');
+  // Appended, so a host that stops after the check still parses the line.
+  gOut->print(c->tdie_vadc_code);         gOut->print(' ');
+  gOut->println(c->tdie_iadc_code);
 
   // u <slot> <state> <unit_id> - which board is at this slot, and what its
   // record looked like (SMU_REC_* in shared/smuio.h).  Its own line so the
@@ -607,7 +611,10 @@ static void doTempRead(uint8_t mask) {
   gOut->println(n);
 }
 
+static void waveHalt(void);      // wavegen.h, included below the parsers
+
 static void doSafeAll(const char *why) {
+  waveHalt();
   smuSafeAll();
   for (uint8_t s = 0; s < 8; s++) { gSt[s].en = false; }
   gOut->println("x");
@@ -688,6 +695,9 @@ static bool parseHex(const char *s, uint8_t *out, uint8_t cap, uint8_t *nOut) {
   return n > 0;
 }
 
+// After the parsers it calls and before handleLine(), which dispatches to it.
+#include "wavegen.h"
+
 static void handleLine(char *s) {
   size_t n = strlen(s);
   while (n && (s[n - 1] == '\r' || s[n - 1] == ' ')) s[--n] = '\0';
@@ -722,6 +732,19 @@ static void handleLine(char *s) {
   char *cur = s;
   const char *verb = nextTok(&cur);
   if (!verb) return;
+
+  // A RUNNING WAVE OWNS THE BUS.  Anything that would use it is refused by
+  // name rather than queued: a converter read would stall the wave for its
+  // whole conversion, and a setpoint on the driven card would fight it.
+  if (waveOn() && !waveVerbAllowed(verb)) {
+    note("refused: a waveform is running; AX stops it");
+    return;
+  }
+  // A refused start still answers with an `a` line, so the host is told
+  // it is not running rather than left to time out.
+  if (!strcmp(verb, "A"))  { waveStart(&cur); if (!waveOn()) waveStatus(); return; }
+  if (!strcmp(verb, "AX")) { waveStop();      return; }
+  if (!strcmp(verb, "A?")) { waveStatus();    return; }
 
   if (!strcmp(verb, "P?")) { emitPing(); return; }
 
@@ -949,6 +972,7 @@ static void handleLine(char *s) {
     gOut->print(F("# slots=0x"));   gOut->println(gSlotMask, HEX);
     gOut->print(F("# count="));     gOut->println(gSlotCount);
     gOut->print(F("# uptime_ms=")); gOut->println(millis());
+    memReport(gOut);
     gOut->print(F("# group_seq=")); gOut->println(gGroupSeq);
     gOut->print(F("# heard_host="));gOut->print(gEverHeard ? 1 : 0);
     gOut->print(F(" ms_since="));   gOut->println(millis() - gLastHostMs);
@@ -1047,6 +1071,7 @@ void setup(void) {
   // flags are sticky and have to be read before they are cleared.  Nothing
   // here needs a peripheral, so there is no reason for it to be later.
   ioResetBegin();
+  memPaint();     // before anything deep runs; see iomem.h
 
   // USB console first, so a board that cannot talk to its host can still say
   // why.  Bounded wait: nothing here depends on anyone being attached.
@@ -1166,6 +1191,7 @@ void loop(void) {
   const uint32_t loopT0 = micros();
 
   pumpLink();
+  waveTick();
 
   const uint32_t now = millis();
 
@@ -1206,6 +1232,7 @@ void loop(void) {
     }
     if (quiet != 0xFF) {
       gSafeByLease = true;
+      waveHalt();
       smuSafeAll();
       for (uint8_t s = 0; s < 8; s++) gSt[s].en = false;
       gOut = &LINK;

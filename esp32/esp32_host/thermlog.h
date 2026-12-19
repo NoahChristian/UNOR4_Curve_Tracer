@@ -59,6 +59,7 @@ sequence numbers, so a skipped sample is visible rather than silent.
 // THE DEPENDENCY RUNS ONE WAY: monitor.h mentions the thermometer only in
 // prose and uses nothing from here, so this include cannot close a cycle.
 #include "monitor.h"
+#include "wave.h"
 
 // Two hours at the default cadence.  9 kB of static RAM against 184 kB free;
 // the trend is worth more than the bytes, and a ring that only covers minutes
@@ -188,6 +189,9 @@ static void thermPump(void) {
   // THE INTERLOCK.  A sweep owns the link; its temperatures belong at its
   // anchors and in its record, not in this ring.
   if (seqRunning())        return;
+  // A running wave owns the bus; the RA4M1 refuses reads, and asking would
+  // only collect refusals.  See wave.h.
+  if (waveOn())            return;
   if (!linkUp())           return;
   if (linkGroupPending())  return;
 

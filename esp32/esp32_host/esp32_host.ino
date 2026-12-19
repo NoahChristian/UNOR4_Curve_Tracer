@@ -52,6 +52,7 @@ told to roll back would never be told.
 
 #include "ct_vars.h"
 #include "monitor.h"
+#include "wave.h"
 #include "ctweb.h"
 
 // NO secrets.h, AND THAT IS THE POINT.  WiFi credentials live in NVS and are
@@ -348,6 +349,10 @@ void loop(void) {
   // pass a sweep starts on is exactly when a stale answer would let both
   // drive the link at once.
   monPump();
+
+  // After monPump(), for the same reason: it stands down when a sweep has
+  // started on this pass.
+  wavePump();
 
   // AFTER monPump(), for the reason monPump() runs after seqPump(): so the
   // thermal sampler sees this pass's state rather than the previous one's.

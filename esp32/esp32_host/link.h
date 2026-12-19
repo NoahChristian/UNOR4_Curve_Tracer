@@ -220,6 +220,27 @@ bool     linkTakeSlaveReboot(void);
 // The slave's last log line, for the diagnostics page.  Not parsed.
 const char *linkLastNote(void);
 
+// THE WAVEFORM GENERATOR on the RA4M1 (ra4m1/ra4m1_io/wavegen.h).  The host
+// sends start, stop and status; the RA4M1 writes the points.  `a` lines carry
+// its state back: running or not, the driven slot, the shape, writes so far,
+// the write rate over the last second, and failed writes.
+typedef struct {
+  bool     valid;          // an `a` line has arrived since boot
+  bool     on;
+  uint8_t  slot, shape;
+  uint32_t writes;
+  int32_t  rate;           // writes per second
+  uint32_t errs;
+  uint32_t seq;            // bumps on every `a` line
+  uint32_t t_ms;           // host millis() when it arrived
+} LinkWave;
+
+bool            linkWaveStart(uint8_t slot, uint8_t shape, float freq,
+                              float vlo, float vhi, float ilim, float tau);
+bool            linkWaveStop(void);
+bool            linkWaveQuery(void);
+const LinkWave *linkWave(void);
+
 // WHAT THE SLAVE SAYS IS LIVE, AND HOW LONG IT HAS BEEN UP.  Both come from
 // the slave's own lines - the `e` echo and `p`'s millis() - rather than from
 // what this side commanded, and both exist because THE SLAVE CANNOT KEEP ITS

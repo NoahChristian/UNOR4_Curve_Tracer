@@ -32,6 +32,7 @@ lasting minutes.
 #include "runstore.h"
 #include "sweep.h"
 #include "ctres.h"
+#include "wave.h"
 
 #ifndef CTWEB_POLL_MS
 // The client takes its cadence from the server rather than choosing one.  A
@@ -696,6 +697,7 @@ static void ctwebRoutes(WebServer &server) {
     // says why rather than going quiet, because a mode that stopped on its
     // own and one that was never started look identical otherwise.
     if (monOn()) monRefuse("stopped: a safe-all was requested");
+    if (waveOn()) waveStop("stopped: a safe-all was requested");
 
     linkSafeAll();
     gCtSrv->send(200, "application/json", "{\"safe\":true}");
@@ -715,9 +717,9 @@ static void ctwebRoutes(WebServer &server) {
   // protected pages; this route adds nothing to either and removes neither.
   server.on("/api/cal/cmd", HTTP_POST, []() {
     if (!ctTokenOk()) { ctDeny(); return; }
-    if (seqRunning() || monOn()) {
+    if (seqRunning() || monOn() || waveOn()) {
       gCtSrv->send(409, "application/json",
-                   "{\"err\":\"a run or the supply holds the outputs\"}");
+                   "{\"err\":\"a run, the supply or a waveform holds the outputs\"}");
       return;
     }
     const String cmd = gCtSrv->arg("cmd");
@@ -800,6 +802,11 @@ static void ctwebRoutes(WebServer &server) {
     // something happens to be running.  A 409 for a request that was also
     // malformed would send the caller to look at the wrong thing.
     if (!ctPlanArgsOk()) return;
+    if (waveOn()) {
+      gCtSrv->send(409, "application/json",
+                   "{\"err\":\"a waveform owns the outputs; stop it first\"}");
+      return;
+    }
     if (seqRunning()) {
       char b[96];
       const int n = snprintf(b, sizeof(b),
@@ -1050,6 +1057,56 @@ static void ctwebRoutes(WebServer &server) {
   // THE LIVE TRACE.  Ungated for reading - it is a view of what the outputs
   // are already doing - and token-gated for anything that drives them, which
   // is the same line every other route here draws.
+  // THE WAVEFORM MODE.  See wave.h, and ra4m1/ra4m1_io/wavegen.h for the
+  // generator.  POST on=1 starts, on=0 stops; GET reports.
+  //
+  //   slot   the driven card            ret    held at 0 V (default the other)
+  //   shape  sine|triangle|square|exp|ramp
+  //   freq   0.01..5000 Hz             amp    peak volts, at most 12.5
+  //   mode   uni: 0..amp   bi: -amp..+amp
+  //   ilim   0.001..0.040 A, both cards     tau    exp only, in half-periods
+  server.on("/api/wave", HTTP_GET, []() {
+    char b[512];
+    const int n = waveStateJson(b, sizeof(b));
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
+  server.on("/api/wave", HTTP_POST, []() {
+    if (!ctTokenOk()) { ctDeny(); return; }
+    const bool on = (gCtSrv->arg("on") != "0");
+    if (!on) {
+      waveStop("stopped on request");
+    } else {
+      const uint8_t slot = (uint8_t)gCtSrv->arg("slot").toInt();
+      const uint8_t ret  = gCtSrv->hasArg("ret")
+                         ? (uint8_t)gCtSrv->arg("ret").toInt() : (uint8_t)(slot ^ 1);
+      const int shape = waveShapeIndex(gCtSrv->hasArg("shape")
+                                       ? gCtSrv->arg("shape") : String("sine"));
+      const String md = gCtSrv->hasArg("mode") ? gCtSrv->arg("mode") : String("uni");
+      if (shape < 0 || (md != "uni" && md != "bi")) {
+        gCtSrv->send(400, "application/json",
+                     "{\"err\":\"shape is sine|triangle|square|exp|ramp, "
+                     "mode is uni|bi\"}");
+        return;
+      }
+      const float freq = gCtSrv->hasArg("freq") ? gCtSrv->arg("freq").toFloat() : 1.0f;
+      const float amp  = gCtSrv->hasArg("amp")  ? gCtSrv->arg("amp").toFloat()  : 1.0f;
+      const float ilim = gCtSrv->hasArg("ilim") ? gCtSrv->arg("ilim").toFloat() : 0.005f;
+      const float tau  = gCtSrv->hasArg("tau")  ? gCtSrv->arg("tau").toFloat()  : 0.2f;
+      const char *why = waveStart(slot, ret, (uint8_t)shape, freq, amp,
+                                  md == "bi", ilim, tau);
+      if (why) {
+        char e[160];
+        const int n = snprintf(e, sizeof(e), "{\"err\":\"%s\"}", why);
+        ctSendJson(409, e, n, sizeof(e));
+        return;
+      }
+    }
+    char b[512];
+    const int n = waveStateJson(b, sizeof(b));
+    ctSendJson(200, b, n, sizeof(b));
+  });
+
   server.on("/api/monitor", HTTP_GET, []() {
     char b[768];      // the refusal text is part of the state, and it is long
     const int n = monStateJson(b, sizeof(b));
@@ -1135,6 +1192,11 @@ static void ctwebRoutes(WebServer &server) {
       }
     }
 
+    if (on && waveOn()) {
+      gCtSrv->send(409, "application/json",
+                   "{\"err\":\"a waveform owns the outputs; stop it first\"}");
+      return;
+    }
     if (!monSet(on, slot, ret, mode, v, ilim, win)) {
       char e[96];
       snprintf(e, sizeof(e),

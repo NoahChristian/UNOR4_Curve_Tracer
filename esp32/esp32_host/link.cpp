@@ -314,6 +314,27 @@ static void onNote(char *cur) {
   snprintf(gNote, sizeof(gNote), "%s", cur);
 }
 
+// a <on> <slot> <shape> <writes> <rate> <errs>
+static LinkWave gWave = {};
+
+static void onWave(char *cur) {
+  int32_t on = 0, slot = 0, shape = 0, rate = 0;
+  uint32_t writes = 0, errs = 0;
+  if (!tokI32(&cur, &on) || !tokI32(&cur, &slot) || !tokI32(&cur, &shape) ||
+      !tokU32(&cur, &writes) || !tokI32(&cur, &rate) || !tokU32(&cur, &errs)) {
+    return;
+  }
+  gWave.valid  = true;
+  gWave.on     = on != 0;
+  gWave.slot   = (uint8_t)slot;
+  gWave.shape  = (uint8_t)shape;
+  gWave.writes = writes;
+  gWave.rate   = rate;
+  gWave.errs   = errs;
+  gWave.seq++;
+  gWave.t_ms   = millis();
+}
+
 // linkRelay()'s capture.  Static and bounded: an EEPROM page read is one
 // line of about 50 characters, and `?` is under a kilobyte.
 static bool     gRelayCap = false;
@@ -402,7 +423,8 @@ static void handleLine(char *s) {
   else if (!strcmp(verb, "rr")) onGroupEnd(cur);
   else if (!strcmp(verb, "!"))  onNote(cur);
   else if (!strcmp(verb, "e"))  onEnable(cur);
-  else if (!strcmp(verb, "x"))  gEnMask = 0;
+  else if (!strcmp(verb, "a"))  onWave(cur);
+  else if (!strcmp(verb, "x"))  { gEnMask = 0; gWave.on = false; }
   // Anything else is dropped in silence.  Answering an unrecognized line
   // would have the two sides generating traffic at each other.
 }
@@ -661,6 +683,31 @@ bool linkTakeSlaveReboot(void) {
 }
 
 const char *linkLastNote(void) { return gNote; }
+
+bool linkWaveStart(uint8_t slot, uint8_t shape, float freq,
+                   float vlo, float vhi, float ilim, float tau) {
+  if (gQuiet || slot >= LINK_MAX_SLOTS) return false;
+  char b[112];
+  snprintf(b, sizeof(b), "A %u %u %.4f %.5f %.5f %.6f %.4f\n",
+           (unsigned)slot, (unsigned)shape, (double)freq, (double)vlo,
+           (double)vhi, (double)ilim, (double)tau);
+  SERIAL_AT.print(b);
+  return true;
+}
+
+bool linkWaveStop(void) {
+  if (gQuiet) return false;
+  SERIAL_AT.print("AX\n");
+  return true;
+}
+
+bool linkWaveQuery(void) {
+  if (gQuiet) return false;
+  SERIAL_AT.print("A?\n");
+  return true;
+}
+
+const LinkWave *linkWave(void) { return &gWave; }
 
 uint8_t  linkEnableMask(void)    { return gEnMask; }
 uint32_t linkSlaveUptimeMs(void) { return gSlaveMs; }

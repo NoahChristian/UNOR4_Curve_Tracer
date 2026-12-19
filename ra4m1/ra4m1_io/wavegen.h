@@ -1,0 +1,238 @@
+// wavegen.h - a repeating waveform on one card's voltage DAC, no readback.
+//
+// Included from ra4m1_io.ino after the globals, applySlot() and note() it
+// uses; an .ino is one translation unit, so the order is the declaration.
+//
+// WHAT IT IS.  One period of the shape is computed once into a table of DAC
+// codes, and each loop pass writes the entry for the current instant to the
+// voltage channel and nothing else.  The phase comes from elapsed time, not
+// from a count of writes, so the frequency is right whatever the write rate
+// turns out to be: a slow bus drops points, it does not slow the wave.
+//
+// WHY NO READBACK.  A converter read takes about 160 ms and holds the bus, so
+// one read per point would cap the wave near 6 Hz.  The cost is that a point
+// clipped by the current limit is invisible here.  The limit itself is still
+// hardware and still set, so a short is limited; what is lost is knowing.
+//
+// THE BUS RUNS AT 400 kHz WHILE A WAVE RUNS, and drops back to 100 kHz when
+// it stops.  400 kHz is the rated maximum of the LTC2655 and the LTC4316 on
+// every card, and one update is a four-byte write: about 100 us at 400 kHz,
+// about 400 us at 100 kHz, before the Wire library's own overhead.
+//
+// EVERYTHING ELSE ON THE BUS IS REFUSED WHILE A WAVE RUNS (see
+// waveVerbAllowed()), because a converter read would stall the wave for its
+// whole conversion and a setpoint on the driven card would fight it.
+//
+// SAFETY IS THE SAME AS ANY OTHER ENABLED OUTPUT.  The driven card holds a
+// lease from the stream that started it, renewed by that stream's traffic;
+// X, the lease expiring, and repeated write failures all stop the wave and
+// take the outputs safe.
+
+#define WAVE_N           256          // table points per period
+#define WAVE_PHASE_BITS  40           // phase accumulator: one period = 2^40
+#define WAVE_BURST_US    1000UL       // longest a pass stays here
+#define WAVE_FAIL_MAX    20           // consecutive failed writes before safe
+#define WAVE_I2C_FAST    400000UL
+#define WAVE_I2C_NORMAL  100000UL
+
+enum { WAVE_SINE = 0, WAVE_TRIANGLE, WAVE_SQUARE, WAVE_EXP, WAVE_RAMP,
+       WAVE__COUNT };
+
+typedef struct {
+  bool     on;
+  uint8_t  slot, shape;
+  float    freq, vlo, vhi, tau;
+  uint64_t phase, inc;        // inc: phase per microsecond
+  uint32_t lastUs;
+  uint16_t last;              // the code now on the DAC
+  uint32_t writes, errs, fails;
+  uint32_t rateT0, rateN;     // for the measured write rate
+  float    rate;              // writes per second, last full second
+} WaveState;
+
+static WaveState gW;
+static uint16_t  gWaveTab[WAVE_N];
+
+static bool waveOn(void) { return gW.on; }
+
+// One period, 0..1, starting at its low point so a wave begins where an
+// output held at the bottom of its span already is.
+static float waveShape(uint8_t shape, float x, float tau) {
+  switch (shape) {
+    case WAVE_SINE:     return 0.5f - 0.5f * cosf(6.2831853f * x);
+    case WAVE_TRIANGLE: return (x < 0.5f) ? 2.0f * x : 2.0f - 2.0f * x;
+    case WAVE_SQUARE:   return (x < 0.5f) ? 0.0f : 1.0f;
+    case WAVE_RAMP:     return x;
+    case WAVE_EXP: {
+      // AN RC NODE DRIVEN BY A SQUARE WAVE, in its steady state, stretched
+      // to fill the span.  tau is in half-periods.  The node charges for
+      // half a period and discharges for the other; in steady state it
+      // swings between a and b = 1 - a, never reaching either rail, and
+      // those two are what map to vlo and vhi.
+      const float k = expf(-1.0f / tau);
+      const float b = 1.0f / (1.0f + k);
+      const float a = 1.0f - b;
+      float y;
+      if (x < 0.5f) y = 1.0f - (1.0f - a) * expf(-(x * 2.0f) / tau);
+      else          y = b * expf(-((x - 0.5f) * 2.0f) / tau);
+      return (y - a) / (b - a);
+    }
+  }
+  return 0.0f;
+}
+
+// Stop generating.  Leaves the output where it is; the caller decides what
+// happens to it next.  Restores the bus speed every other path assumes.
+static void waveHalt(void) {
+  if (!gW.on) return;
+  gW.on = false;
+  Wire.setClock(WAVE_I2C_NORMAL);
+}
+
+static void waveStatus(void) {
+  gOut->print("a ");
+  gOut->print(gW.on ? 1 : 0);   gOut->print(' ');
+  gOut->print(gW.slot);         gOut->print(' ');
+  gOut->print(gW.shape);        gOut->print(' ');
+  gOut->print(gW.writes);       gOut->print(' ');
+  gOut->print((long)lrintf(gW.rate)); gOut->print(' ');
+  gOut->println(gW.errs);
+}
+
+// A <slot> <shape> <freq_hz> <v_lo> <v_hi> <ilim_a> <tau>
+static void waveStart(char **cur) {
+  long slot = -1, shape = -1;
+  float f = 0, vlo = 0, vhi = 0, ilim = 0, tau = 0.2f;
+  if (!tokLong(cur, &slot) || !tokLong(cur, &shape) || !tokFloat(cur, &f) ||
+      !tokFloat(cur, &vlo) || !tokFloat(cur, &vhi) || !tokFloat(cur, &ilim)) {
+    note("A refused: A <slot> <shape> <freq> <v_lo> <v_hi> <ilim> [tau]");
+    return;
+  }
+  tokFloat(cur, &tau);
+
+  if (gW.on) { note("A refused: a wave is already running; AX first"); return; }
+  if (slot < 0 || slot > 7 || !(gSlotMask & (1u << (uint8_t)slot))) {
+    note("A refused: that slot is not present");
+    return;
+  }
+  if (gCalState[slot] == SMU_REC_CORRUPT) {
+    note("A refused: that slot's calibration record fails its check");
+    return;
+  }
+  if (shape < 0 || shape >= WAVE__COUNT) { note("A refused: shape 0..4"); return; }
+  if (!(f >= 0.01f && f <= 20000.0f)) { note("A refused: freq 0.01..20000 Hz"); return; }
+  if (!(vhi > vlo)) { note("A refused: v_hi must be above v_lo"); return; }
+  if (!(ilim > 0.0f)) { note("A refused: ilim must be above 0"); return; }
+  if (!(tau >= 0.01f && tau <= 10.0f)) { note("A refused: tau 0.01..10"); return; }
+
+  // EVERY POINT IS CHECKED BEFORE ANY IS WRITTEN.  Refused, not clamped,
+  // for doSetpoint()'s reason: a clipped wave is a different wave.
+  const SmuCal *c = &gCal[slot];
+  for (uint16_t k = 0; k < WAVE_N; k++) {
+    const float y = waveShape((uint8_t)shape, (float)k / WAVE_N, tau);
+    const int32_t code = smuCodeFromVolts(c, vlo + (vhi - vlo) * y);
+    if (!smuCodeInRange(code)) {
+      note("A refused: a point falls outside the DAC code range");
+      return;
+    }
+    gWaveTab[k] = (uint16_t)code;
+  }
+  const int32_t hi = smuCodeFromAmpsHi(c, ilim);
+  const int32_t lo = smuCodeFromAmpsLo(c, ilim);
+  if (!smuCodeInRange(hi) || !smuCodeInRange(lo)) {
+    note("A refused: ilim outside the DAC code range");
+    return;
+  }
+
+  // Limits and the first point together, then enabled: doEnable()'s order.
+  SlotState *st = &gSt[slot];
+  st->v = gWaveTab[0];
+  st->hi = (uint16_t)hi;
+  st->lo = (uint16_t)lo;
+  st->armed = true;
+  st->en = true;
+  st->by      = (gOut == (Print *)&LINK) ? IO_STREAM_LINK : IO_STREAM_USB;
+  st->lease   = IO_LEASE_DEFAULT_MS;
+  st->expires = millis() + st->lease;
+  if (!applySlot((uint8_t)slot)) {
+    smuSafeAll();
+    for (uint8_t s = 0; s < 8; s++) gSt[s].en = false;
+    note("A refused: the first write failed; outputs safe");
+    return;
+  }
+
+  memset(&gW, 0, sizeof(gW));
+  gW.slot  = (uint8_t)slot;
+  gW.shape = (uint8_t)shape;
+  gW.freq = f; gW.vlo = vlo; gW.vhi = vhi; gW.tau = tau;
+  gW.inc   = (uint64_t)((double)f * (double)(1ULL << WAVE_PHASE_BITS) / 1e6 + 0.5);
+  gW.last  = gWaveTab[0];
+  gW.lastUs = micros();
+  gW.rateT0 = millis();
+  Wire.setClock(WAVE_I2C_FAST);
+  gW.on = true;
+  gOut->print("e "); gOut->print(gW.slot); gOut->println(" 1");
+  waveStatus();
+}
+
+// AX: stop, and bring the output to 0 V, still enabled; the host disables.
+static void waveStop(void) {
+  if (gW.on) {
+    const uint8_t s = gW.slot;
+    waveHalt();
+    const int32_t z = smuCodeFromVolts(&gCal[s], 0.0f);
+    if (smuCodeInRange(z)) {
+      gSt[s].v = (uint16_t)z;
+      applySlot(s);
+    }
+  }
+  waveStatus();
+}
+
+// Called every loop pass.  Writes for at most WAVE_BURST_US, then returns
+// so the loop can refresh the watchdog, answer the link and check leases.
+static void waveTick(void) {
+  if (!gW.on) return;
+  const uint8_t dac = kSmuSlot[gW.slot].dac;
+  const uint64_t mask = (1ULL << WAVE_PHASE_BITS) - 1ULL;
+  const uint32_t t0 = micros();
+  do {
+    const uint32_t now = micros();
+    gW.phase = (gW.phase + (uint64_t)(uint32_t)(now - gW.lastUs) * gW.inc) & mask;
+    gW.lastUs = now;
+    const uint16_t code =
+        gWaveTab[(uint32_t)(gW.phase >> (WAVE_PHASE_BITS - 8)) & (WAVE_N - 1)];
+    if (code == gW.last) continue;     // a held level costs no bus time
+    if (smuDacWrite(dac, SMU_DAC_V, code) != 0) {
+      gW.errs++;
+      if (++gW.fails >= WAVE_FAIL_MAX) {
+        waveHalt();
+        smuSafeAll();
+        for (uint8_t s = 0; s < 8; s++) gSt[s].en = false;
+        note("wave stopped: DAC writes failing; outputs safe");
+        waveStatus();
+        return;
+      }
+      continue;
+    }
+    gW.fails = 0;
+    gW.last = code;
+    gSt[gW.slot].v = code;
+    gW.writes++;
+    gW.rateN++;
+  } while ((uint32_t)(micros() - t0) < WAVE_BURST_US);
+
+  const uint32_t ms = millis();
+  if ((uint32_t)(ms - gW.rateT0) >= 1000UL) {
+    gW.rate = gW.rateN * 1000.0f / (float)(ms - gW.rateT0);
+    gW.rateN = 0;
+    gW.rateT0 = ms;
+  }
+}
+
+// What may run beside a wave: nothing that uses the bus, except stopping.
+static bool waveVerbAllowed(const char *verb) {
+  static const char *const kOk[] = { "P?", "W?", "?", "C?", "A?", "AX", "X" };
+  for (const char *v : kOk) if (!strcmp(verb, v)) return true;
+  return false;
+}
