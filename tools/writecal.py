@@ -76,11 +76,16 @@ MEASURED = {
         # Section 4b: the short is a 0 V reference, so these are separated.
         "adc_offset_v": 1.685e-3,
         "src_offset_v": 11.503e-3,
-        # NOW FROM THE OFF-STATE FIT, as a PAIR - see tools/offstatefit.py and
+        # 2026-12-18: FROM A REAL CURRENT, as a pair.  10 kohm 0.01 % on
+        # slot 1, 201 points over -12..+12 V, true current v / R.  The
+        # 11-21 pair (0.006104, -2002, open output) left +305 nA and
+        # -47.8 nA/V across that sweep; this pair fits it flat, 65 nA rms.
+        # See docs/bench-2026-12-18.md.
+        "i_meas_rout": 0.006088,
+        "i_meas_offset": -2025,
+        # 11-21: FROM THE OFF-STATE FIT - see tools/offstatefit.py and
         # docs/offstatefit-2026-11-21.capture.txt.  25 points, residual 40 nA
         # rms, which is the instrument's own noise floor.
-        "i_meas_rout": 0.006104,
-        "i_meas_offset": -2002,
         #
         # The history is worth keeping, because the failure is instructive.
         # i_meas_rout was first written as 0.005236, derived from a 1 kohm load
@@ -183,7 +188,7 @@ def build(slot):
         c["i_meas_offset"] = m["i_meas_offset"]
         prov |= P_I_MEAS_ROUT | P_I_MEAS_OFF
         notes.append("i_meas_rout %.6f (was %.6f) and i_meas_offset %+d "
-                     "(was %+d), from one off-state fit"
+                     "(was %+d), from one fit"
                      % (m["i_meas_rout"], TYP["i_meas_rout"],
                         m["i_meas_offset"], TYP["i_meas_offset"]))
     elif m.get("i_meas_rout") is not None or m.get("i_meas_offset") is not None:
