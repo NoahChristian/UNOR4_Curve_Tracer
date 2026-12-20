@@ -63,8 +63,8 @@ Taken off this list; each result is in
     (PCLKB) with the noise filter on (function enable register ICFER 77): a
     clock-line (SCL) low of about 0.85 us where fast mode asks for 1.3 us,
     so the bus runs out of spec at roughly 485 to 535 kHz. Sweeping BRL 16
-    to 31 gave
-    0, 14, 0, 0, 0 failures in about 1.3 to 1.6 million writes each: no
+    to 31 gave 0, 14, 0, 0, 0 failures in about 1.3 to 1.6 million writes
+    each: no
     trend, and none at the core's own value. Running in spec (BRL 28, about
     1.33 us) is still worth doing; it costs about 14% of the write rate.
   - **The LTC2655 cannot be read back**, so whether a refused write landed
