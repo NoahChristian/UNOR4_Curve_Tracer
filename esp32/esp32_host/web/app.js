@@ -642,6 +642,11 @@ function monReadoutShow(pts, xlo) {
       (n2(last.v2) ? `   difference ${fmtSI(last.v - last.v2, 'V', 6)}` : '') +
       `   loading ${fmtSI(last.i, 'A', 3)} / ${f2(last.i2, 'A', 3)}` +
       tail;
+  } else if (monState.mode === 'probe') {
+    $('mon-read').textContent =
+      `drive ${fmtSI(last.v, 'V', 4)} at ${fmtSI(last.i, 'A', 4)}` +
+      `   watch slot ${monState.ret} ${f2(last.v2, 'V', 6)}` +
+      `, its own pull ${f2(last.i2, 'A', 3)}` + tail;
   } else if (monState.mode === 'meter_i') {
     $('mon-read').textContent =
       `I ${fmtSI(last.i, 'A', 6)}   other end ${f2(last.i2, 'A', 6)}` +
@@ -686,6 +691,10 @@ async function monPoll() {
         s += iReg
           ? ' - AT THE LIMIT, so this is the limit and not the source'
           : ', burden closed at 0 V';
+      } else if (st.mode === 'probe') {
+        s += iReg
+          ? ' - drive AT THE CURRENT LIMIT, so V is NOT what was asked for'
+          : ', driving; the watch card only reads';
       } else if (st.mode === 'force_i') {
         s += iReg
           ? ', regulating current'
@@ -1021,6 +1030,18 @@ const MON_MODES = {
     ilim: 'I limit (A)',
     ilimhint: 'unused while nothing is driven; it is what the cards would '
             + 'come up on',
+  },
+  probe: {
+    vshow: true,
+    vlabel: 'V set (V)',
+    vhint: 'what the drive channel holds; nothing returns through the other '
+         + 'card',
+    slot: 'Drive slot',
+    ret: 'watch slot: disabled, only reads. It is not high impedance: it '
+       + 'pulls toward 2.77 V through about 48 kohm, about 58 uA at 0 V',
+    ilim: 'I limit (A)',
+    ilimhint: 'the drive card only; the watching card passes no current of '
+            + 'its own beyond its pull',
   },
   meter_i: {
     vshow: false,

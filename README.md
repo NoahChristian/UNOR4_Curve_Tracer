@@ -169,7 +169,6 @@ The main ones:
   reason not yet known. Each is retried at the next tick, about 130 us later.
 - The RA4M1's stack peaks 432 bytes past its 1 KB block, into unused heap.
 - A miswired self-linearity run has not yet been seen to read `invalid`.
-- There is no live-trace mode that drives one card while another only watches.
 - Op-amp gain and PSRR (`CLASS_GAIN`) need a buffering fixture.
 
 Full list, with rough edges: [`docs/open-items.md`](docs/open-items.md).

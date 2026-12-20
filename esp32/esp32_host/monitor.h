@@ -188,9 +188,22 @@ true rather than latched once.
 // convenience.
 #define MON_MODE_TEMP     4
 
-#define MON_MODE_IS_METER(m) ((m) >= MON_MODE_METER_V)
+// THE PROBE: the drive card forces a voltage and the other card stays
+// DISABLED and only reads - the asymmetric case no other mode covers, and
+// what the plan called ROLE_PROBE.  The watching card is not a
+// high-impedance probe: disabled, this hardware pulls to about 2.77 V
+// through about 48 kOhm, so it loads the node it watches by
+// (2.77 V - V) / 48 kOhm, about 58 uA at 0 V.  Its reading carries that, and
+// the page says so.  Every group reads both cards, as in every other mode,
+// so the probe costs no read time the others do not.
+#define MON_MODE_PROBE    5
 
-// DOES THIS MODE CLOSE AN OUTPUT?  Two of the five do not: the voltmeter
+// Listed, not a range: a range of mode numbers silently took in every mode
+// added after it, and the probe, which forces, is one.
+#define MON_MODE_IS_METER(m) ((m) == MON_MODE_METER_V || \
+                              (m) == MON_MODE_METER_I || (m) == MON_MODE_TEMP)
+
+// DOES THIS MODE CLOSE AN OUTPUT?  Two of the six do not: the voltmeter
 // listens on both cards and the thermometer reads converters.
 //
 // EVERYTHING THAT ASKS "IS AN OUTPUT LIVE" GOES THROUGH THIS, because what
@@ -265,6 +278,7 @@ static const char *monModeName(uint8_t m) {
     case MON_MODE_METER_V: return "meter_v";
     case MON_MODE_METER_I: return "meter_i";
     case MON_MODE_TEMP:    return "temp";
+    case MON_MODE_PROBE:   return "probe";
     default:               return "force_v";
   }
 }
@@ -350,6 +364,10 @@ static bool monSet(bool on, uint8_t slot, uint8_t ret, uint8_t mode,
     linkEnable(gMonSlot, false);
     linkEnable(gMonRet, false);
   }
+  // The probe's watching card goes off for the same reason: switching from a
+  // supply, it was live at 0 V, and a probe that stayed enabled would be a
+  // stiff 0 V source on the node it claims to only watch.
+  if (mode == MON_MODE_PROBE) linkEnable(gMonRet, false);
 
   // Limits before enable, and the return channel first, so there is no
   // instant where the driven side is live against an undriven return.
@@ -361,15 +379,18 @@ static bool monSet(bool on, uint8_t slot, uint8_t ret, uint8_t mode,
   linkSetpoint(gMonRet, 0.0f, gMonIlim, gMonIlim);
   linkSetpoint(gMonSlot, gMonV, gMonIlim, gMonIlim);
 
-  // WHICH CARDS ARE LIVE IS THE WHOLE DIFFERENCE BETWEEN THE FOUR MODES, and
-  // it is three lines of data rather than a branch per mode:
+  // WHICH CARDS ARE LIVE IS THE WHOLE DIFFERENCE BETWEEN THE MODES:
   //
   //   force V, force I   both live; the drive card holds gMonV
+  //   probe              the drive card live at gMonV; the other only reads
   //   voltmeter          neither live; the cards only listen
   //   ammeter            both live at 0 V - but not yet.  The admission test
   //                      needs an open-terminal reading first, so the enable
   //                      happens in monArmCheck() when that reading lands.
-  if (!MON_MODE_IS_METER(mode)) {
+  if (mode == MON_MODE_PROBE) {
+    linkEnable(gMonSlot, true);
+    gMonArm = MON_ARM_LIVE;
+  } else if (!MON_MODE_IS_METER(mode)) {
     linkEnable(gMonRet, true);
     linkEnable(gMonSlot, true);
     gMonArm = MON_ARM_LIVE;

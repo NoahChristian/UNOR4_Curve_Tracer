@@ -67,6 +67,14 @@ Taken off this list; each result is in
   The top frequency came down from 5,000 to 3,800 Hz, two points a cycle;
   5,000 had been accepted while the old tick gave it only 1.8, so it
   aliased.
+- **A live-trace mode drives one card while the other only watches**:
+  `mode=probe`, what the plan called `ROLE_PROBE`. The drive card forces V;
+  the other stays disabled and reads. Before it, every live-trace mode was
+  symmetric and `tools/pullfit.py` had to reach the coprocessor over
+  Universal Serial Bus (USB) for this measurement. Seen on hardware: slot 0
+  at 1.000969 V into 10 kΩ at 101.18 µA, slot 1 watching at 2.770 V, its
+  off state, one sample every 383 ms. The watching card is not high
+  impedance: it pulls toward 2.77 V through about 48 kΩ.
 - **Run metadata records each card's R0 pair** as `tdie_v` and `tdie_i`, so
   a stored run's `temp.csv` converts by itself. Seen in run 102 (a 5-point
   diode-class sweep into 10 kΩ on slot 0): both pairs, equal to the records.
@@ -140,13 +148,6 @@ Taken off this list; each result is in
   6 of the closeout note). The slot check reports `unit_id` 1000 and 1001 on
   slots 0 and 1 today (check 1). The swap test, check 5, is dropped: the
   slot check is for collisions, not for following a board that moved.
-- **A mode that drives one card while another only watches**, which is what
-  the plan called `ROLE_PROBE`. Every live-trace mode is symmetric — the
-  supply pair drive both cards, the voltmeter neither, the ammeter both — and
-  the waveform holds its return card at 0 V, so the asymmetric case has no
-  route through the web interface at all. `tools/pullfit.py` had to go at
-  the coprocessor over Universal Serial Bus (USB) to take a measurement the
-  instrument should be able to take of itself.
 - **Per-device power accounting beyond two cards.** The anchor and drift logic
   still assumes one swept axis.
 - `CLASS_GAIN` — op-amp open-loop gain and power-supply rejection ratio

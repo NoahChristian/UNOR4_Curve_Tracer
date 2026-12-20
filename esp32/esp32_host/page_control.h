@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "90c7f3cc"
-#define PAGE_CONTROL_BYTES 26324
+#define PAGE_CONTROL_BUILD "c03515d4"
+#define PAGE_CONTROL_BYTES 26408
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -151,6 +151,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
         <option value="i">supply, constant current - the current loop regulates at the limit</option>
         <option value="meter_v">voltmeter - read an external source, nothing driven</option>
         <option value="meter_i">ammeter - read an external current across a 0 V burden</option>
+        <option value="probe">probe - drive one card, the other only reads</option>
         <option value="temp">thermometer - trace the converters' own die temperature, nothing driven</option>
       </select></label>
     <label><span id="m-slotlabel">Drive slot</span> <input id="m-slot" value="0"></label>
@@ -589,7 +590,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.88da2f.js"></script>
+<script src="/a/app.60aaf8.js"></script>
 </body>
 </html>
 )HTMLTPL";

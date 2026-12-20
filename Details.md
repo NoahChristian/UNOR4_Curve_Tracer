@@ -598,15 +598,22 @@ returns `409` naming the run that owns the outputs. The ring holds 1024
 samples, about 390 s at the measured ~380 ms per sample; the buffer length on
 the page is clamped to that.
 
-Four modes, and the only difference between them is which cards are enabled.
+Six modes, and the only difference between them is which cards are enabled.
 
 | Mode | Drive card | Return card |
 |---|---|---|
 | supply, constant voltage | on, at the setpoint | on, at 0 V |
 | supply, constant current | on, at a rail past where the device will sit | on, at 0 V |
+| probe | on, at the setpoint | off, reading |
 | voltmeter | off | off |
 | ammeter | on, at 0 V | on, at 0 V |
 | thermometer | off | off |
+
+The probe drives one card and only reads the other: a node driven through a
+device, watched from its far side, with nothing returning through the second
+card. The watching card is not high impedance. Disabled, it pulls toward
+2.77 V through about 48 kΩ, so it loads what it watches by about 58 µA at
+0 V, and an open watch terminal reads 2.770 V.
 
 The thermometer traces the four converters' own die temperature instead of the
 device, in millikelvin from the start of the trace, each converter on its own

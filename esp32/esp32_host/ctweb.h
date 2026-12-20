@@ -1165,6 +1165,7 @@ static void ctwebRoutes(WebServer &server) {
                        : (ms == "meter_v") ? MON_MODE_METER_V
                        : (ms == "meter_i") ? MON_MODE_METER_I
                        : (ms == "temp")    ? MON_MODE_TEMP
+                       : (ms == "probe")   ? MON_MODE_PROBE
                                            : MON_MODE_V;
     const float   v    = gCtSrv->arg("v").toFloat();
     const float   ilim = gCtSrv->arg("ilim").toFloat();
