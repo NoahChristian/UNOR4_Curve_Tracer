@@ -101,7 +101,7 @@ the page has a **waveform generator**:
 sine, triangle, square, exponential or ramp from 0.01 Hz to 5 kHz on one
 card, up to ±12.5 V, with nothing measured while it runs. A slow wave keeps
 the full resolution of the digital-to-analog converter (DAC); a fast one is
-a staircase of about 10,000 points a second.
+a staircase of up to about 9,000 points a second, paced by a hardware timer.
 
 ## Hardware
 

@@ -106,7 +106,7 @@ an LTC6655-3.3 reference.
 | Converter die, absolute | each converter's code at 298 K, in its board's record | **measured**, cold start against a thermometer, `docs/bench-2026-12-18.md` §1; the host still converts with one borrowed R0, 14 to 17 °C low |
 | RA4M1 internal reference | 1.4930 V | **measured**, same cold start, with the manual's typical sensor slope |
 | Self-linearity, both channels summed | 44.5 µV RMS over 24 V, about 2 ppm of span | **measured**, run 101, `docs/bench-2026-12-18.md` §5 |
-| Waveform write rate | about 10,000 DAC writes/s at 400 kHz | **measured**, `Details.md`, "As a waveform generator" |
+| Waveform write rate | at most one DAC write per tick of at least 110 µs, about 9,090/s, at 400 kHz; ticks 115–125 µs apart at worst | **measured** 2026-12-20, `Details.md`, "As a waveform generator" |
 | Converter warming, 39 s sweep | **+0.6 to +1.6 K**, I converters ~2× the V converters | **measured**, `docs/anchor-temp-2026-11-24.md` |
 | Host die temperature | ~1 °C quantization | **measured**, 82 samples, `docs/die-temperature-2026-11-23.md` §1 |
 | `Tm` group, 2 slots | 550 ms, four conversion windows | **measured**, `docs/converter-die-temp-2026-11-24.md` |
@@ -187,7 +187,8 @@ alone and misunderstood.
 | 45 | The calibration relay passes **five verbs and nothing else**, and is refused while anything holds the outputs | With no Universal Serial Bus (USB) path to the RA4M1, the record can only be written through the host. A general passthrough would be a second control path around every gate, so the relay names its verbs (`?`, `C?`, `B?`, `G`, `W`); it blocks the loop for its wait and a write takes the bus, so it yields to a run, the supply and a wave. The RA4M1's own refusals of `W` stand unchanged. | `POST /api/cal/cmd`; `tools/writecal.py --host` |
 | 46 | The waveform is **generated on the RA4M1, with no readback**, and the host only starts and stops it | A converter read holds the bus for about 160 ms, and a link round trip per point would cap the rate far below the bus. So the host sends one plan and watches a status line. The bus runs at 400 kHz **only while a wave runs**, because raising it changes every transaction on the stacked bus, and no other mode has been verified at that speed. | `wavegen.h`; `wave.h` |
 | 47 | Every waveform point is **computed when it is written**, not looked up | A 256-point table caps a slow wave at about 7 effective bits however many writes a period it gets, and the RA4M1's floating-point hardware computes a point in a few microseconds against a 100 µs write. Computed, a slow wave steps one DAC code at a time. | `waveShape()`; `waveCode()` |
-| 48 | While a wave runs, the RA4M1's replies **go through the serial driver's interrupt**, from a ring | The board core's serial write waits until its last character has gone, and that wait ran in the loop that writes the points: every reply held the wave flat for about 2 ms, seen on a scope. The driver handle is private in the core's class and is reached through an explicit template instantiation, so this depends on the core's layout (see below). | `linktx.h` |
+| 48 | While a wave runs, the RA4M1's replies **go through the serial driver's interrupt**, from a ring | The board core's serial write waits until its last character has gone, and that wait ran in the loop that then wrote the points: every reply held the wave flat for about 2 ms, seen on a scope. The driver handle is private in the core's class and is reached through an explicit template instantiation, so this depends on the core's layout (see below). The driver does not refuse a transfer while one is in flight (its busy check is compiled out with parameter checking), so the ring checks the driver's unsent count itself; without that, back-to-back replies were cut at 16 bytes. | `linktx.h` |
+| 49 | Waveform points are **paced by a hardware timer**, and each write is started without waiting | Written from the main loop, the wave stood still for up to about 390 µs whenever the loop answered the host or did its other work, about 0.3 times a second, measured 2026-12-20. A timer interrupt now advances the phase by a fixed step, computes the point and starts its I2C write through the driver directly; the next tick collects the result. From 9 Hz up the tick is stretched so every cycle has a whole number of points. The interrupt runs below the I2C and serial-port (universal asynchronous receiver-transmitter, UART) interrupts, so it never delays a transfer. It reaches the Wire object's private driver handle and status the same way `linktx.h` reaches the UART's. | `wavegen.h`, `waveIsr()` |
 
 ## Things that are easy to break
 
@@ -216,14 +217,17 @@ alone and misunderstood.
   the same thermal history as every other one, and again by `SQ_SET`.
   `seqEstimateMs()` charges both, and follows the engine's other waits one for
   one: a static step pays its settle once, not per row.
-- **The RA4M1 must never wait on its serial port while a wave runs.** The
-  board core's write waits for each character to leave, and the waveform's
-  points are written by the same loop. `linktx.h` routes output through the
-  driver's interrupt instead, reaching the driver handle that the core keeps
-  private. A board-core update that renames or moves that member breaks the
-  build, which is the safe way for it to fail; one that changes how the
-  driver sends would show as flat steps on a scope, and the status line's
-  `gaps` count is the check.
+- **The waveform leans on three private members of the board core**: the
+  UART's driver handle (`linktx.h`), and the Wire object's driver handle and
+  transfer status (`wavegen.h`). A core update that renames or moves one
+  breaks the build, which is the safe way for it to fail. One that changes
+  how the drivers behave would not: the UART driver starting to refuse a
+  busy write is harmless, but Wire's callback no longer setting its status
+  would leave every tick finding a write still running. The status line's
+  `gaps` count and `errs` are the checks.
+- **Nothing else may use the I2C bus while a wave runs**, because the timer
+  interrupt starts writes on it at any moment. `waveVerbAllowed()` is the
+  gate, and anything added to it must not touch the bus.
 - **The RA4M1's stack overruns its 1 KB block** into unused heap, by 432
   bytes at the identity report. Anything that starts using the heap, or
   deepens that path, can corrupt memory with no fault; the `?` memory line

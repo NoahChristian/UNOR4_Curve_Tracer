@@ -746,14 +746,23 @@ writes per second over the last second, and failed writes.
 - **Every shape starts at its low point.** `exp` is a resistor-capacitor
   node driven by a square wave, in its steady state, stretched to fill the
   span.
-- **The top speed is the bus.** Each point is one four-byte write to the
-  digital-to-analog converter (DAC); the bus runs at 400 kHz while a wave
-  runs and back at 100 kHz after. Measured 2026-12-19: about **10,000 writes
-  per second**. The phase comes from the clock, so a wave keeps its
-  frequency whatever the write rate, and a fast one drops points: a sine at
-  1 kHz gets about 10 points a period, about 2 effective bits. A held level
-  costs nothing, so a square wave uses two writes a period: 1,993 a second
-  at 1 kHz, measured. At 5 kHz it would need all 10,000, untested.
+- **A hardware timer sets the pace.** Each tick computes one point and
+  starts its write, a four-byte write to the digital-to-analog converter
+  (DAC) that takes about 99 us at the 400 kHz the bus runs at during a wave
+  (100 kHz after). The tick is at least 110 us, so at most about 9,090
+  points a second. Nothing the RA4M1's main loop does reaches the output's
+  timing; before the timer, the loop held the output flat for up to about
+  390 us at a time between bursts of writes.
+- **From 9 Hz up, every cycle has a whole number of points.** The tick is
+  stretched, by less than a factor of two, to fit: a 1 kHz sine gets 9
+  points a cycle on a 111 us tick, a 4 kHz square 2 on a 125 us tick. So
+  every cycle is drawn from the same points. Below 9 Hz the tick is 110 us
+  and there are too many points a period for where they fall to show. A
+  fast wave is still coarse: 9 points a cycle is about 2 effective bits.
+- **A held level costs nothing.** A tick whose point equals the last skips
+  its write. Measured 2026-12-20: a 1 kHz sine wrote 7,999 times a second,
+  8 a cycle, because the two points either side of its peak are equal; a
+  4 kHz square wrote 8,000, every tick.
 - **Every point is computed at the moment it is written**, not looked up, so
   a slow wave steps one DAC code at a time and keeps the converter's
   resolution. That holds while the steepest slope moves less than one code
@@ -763,7 +772,7 @@ writes per second over the last second, and failed writes.
   line a setting is on.
 - **Above that line a scope shows a staircase**, and that is the waveform,
   not a fault: the output stage follows each step and holds it until the
-  next write, about 106 us later at 1 kHz. Firmware cannot add points,
+  next write, one tick later: 111 us at 1 kHz. Firmware cannot add points,
   because the bus is already at the parts' rated 400 kHz. A smooth fast wave
   needs an analog low-pass filter between the output and the load, with its
   corner between the wave and the write rate: one resistor-capacitor stage
@@ -772,17 +781,26 @@ writes per second over the last second, and failed writes.
   only for a measurement taken through it.
 - **Replies to the host never stop the wave.** The board core's serial write
   waits for its last character to leave, about 87 us each at 115,200 baud,
-  and the loop that waits is the loop that writes the points: every reply
-  held the wave flat for about 2 ms, seen on a scope 2026-12-19. While a
-  wave runs, replies go into a ring and are handed to the UART driver
-  between writes, which sends them from its interrupt
-  (`ra4m1/ra4m1_io/linktx.h`). Measured after: longest gap between writes
-  266 us, none over 300 us, with replies flowing.
-- **The status line carries the stall counters**: the longest gap between
-  writing passes since the last report, how many passes came more than
-  300 us late, and the characters sent and lines received during the wave.
-  `GET /api/wave` gives them as `gen.gap_max_us`, `gen.gaps`, `gen.tx_bytes`
-  and `gen.rx_lines`, and the page shows the first two.
+  and before the timer the loop that waited was the loop that wrote the
+  points: every reply held the wave flat for about 2 ms, seen on a scope
+  2026-12-19. While a
+  wave runs, replies go into a ring and are handed to the UART driver, which
+  sends them from its interrupt (`ra4m1/ra4m1_io/linktx.h`). **The driver
+  does not refuse a new transfer while one is still sending**: the core
+  builds it with parameter checking off, and its busy check is part of that.
+  So the ring waits for the driver's own count of unsent bytes to reach
+  zero. Before that check, a reply followed closely by another lost
+  everything past the 16 bytes in the transmit buffer, newline included.
+- **The status line carries the timing counters**: the longest time between
+  two ticks since the last report, which is the timer's jitter (115 to
+  125 us measured); how many ticks found the previous write still running,
+  so skipped their point; and the characters sent and lines received during
+  the wave. `GET /api/wave` gives them as `gen.gap_max_us`, `gen.gaps`,
+  `gen.tx_bytes` and `gen.rx_lines`, and the page shows the first two.
+- **A failed write is retried at the next tick**, and the output holds the
+  old level one tick longer. Each failure sends a note, at most one per
+  50 ms, with the code tried, the code on the DAC and the transfer's length.
+  The cause is open; see `docs/open-items.md`.
 - **The current limit still works, unseen.** It is hardware and stays set,
   so a short is limited; but with no readback, a clipped point is invisible.
 - **While a wave runs**, sweeps, the live trace and the calibration relay are

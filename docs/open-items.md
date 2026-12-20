@@ -28,6 +28,21 @@ Taken off this list; each result is in
 - **A timed step's final temperature anchor**: a `CT_STEP_TIME` run's
   `temp.csv` now ends after its last point (closeout note, check 2).
 
+## Closed 2026-12-20
+
+- **The wave stood still for up to about 390 us between write bursts**,
+  about 0.3 times a second: the 3 to 4 times longer flat step seen on the
+  scope. Measured: the link pump answering the host's `A?` poll took up to
+  202 us, the bookkeeping after each burst 118 us, the rest of the loop
+  59 us. A hardware timer now paces the writes (`wavegen.h`); the longest
+  time between ticks measured 115 to 125 us, and 2 ticks in three minutes
+  found the previous write still running.
+- **Notes from the RA4M1 reached the host cut to 14 or 15 characters.** The
+  UART driver does not refuse a transfer while one is in flight; its busy
+  check is compiled out with parameter checking. `linkTxPump()` now checks
+  the driver's unsent count first (`linktx.h`). Every note in the runs since
+  arrived whole.
+
 ## Next firmware work
 
 - **Use the temperature codes on the host.** `MON_TEMP_MK_PER_CODE` in
@@ -41,10 +56,11 @@ Taken off this list; each result is in
   temperature on the page and in a run is a **change**. Nothing converts the
   RA4M1's own sensor codes yet either; the same pass can, with its reference
   at 1.4930 V and the formula in the bench note, section 1.
-- **Failed DAC writes in a wave.** A failed point is retried on the next
-  pass, about 100 us later, and 20 in a row take the outputs safe, so the
-  output holds the old level one write longer. Cause still unknown. What
-  2026-12-20 established, at 1 kHz ±5 V on slot 0 unless said:
+- **Failed DAC writes in a wave.** A failed point is retried at the next
+  tick, about 110 us later, and 20 in a row take the outputs safe, so the
+  output holds the old level one tick longer. Cause still unknown. What
+  2026-12-20 established, at 1 kHz ±5 V on slot 0 unless said (all but the
+  last two points with the loop-paced writer the timer replaced):
   - **Rate swings from run to run**: 0 to 53 in about 600,000 writes under
     the same conditions, and 351 in 50.9 million over one 90-minute run.
   - **Each failure is a full-length transfer**, about 99 us, that
@@ -69,20 +85,18 @@ Taken off this list; each result is in
     write rate.
   - **The LTC2655 cannot be read back**, so whether a refused write landed
     is not known.
-  - **Next**: the firmware pulses D7 for 2 us after each failed write, so a
-    scope triggered on it can show SCL and the data line (SDA) of the failing
-    transfer.
-- **The wave stands still between write bursts, for up to about 390 us.**
-  Measured 2026-12-20: the link pump answering the host's `A?` poll takes
-  up to 202 us, the bookkeeping after each burst 118 us, the rest of the
-  loop 59 us; no single write exceeded 104 us. That is the 3 to 4 times
-  longer flat step seen on the scope, about 0.3 a second. D7 carries a
-  10 us pulse at the end of each. Pacing the writes from a hardware timer
-  would take the loop out of the output's timing altogether.
-- **Notes from the RA4M1 reach the host cut short when a lot is queued.**
-  During a run with many failures, every note after the first few arrived
-  as its first 14 or 15 characters. Status lines still parse, so normal use
-  looks unaffected, but the path through `linktx.h` is the suspect.
+  - **The timer did not change them.** Timer-paced, one minute each: 17 in
+    485,000 writes on the 1 kHz sine, 6 in 355,000 on a 1 Hz ±1 V sine, 0 in
+    489,000 on a 4 kHz ±5 V square.
+  - **One-code steps fail too.** On the 1 Hz sine the failing writes were
+    29024 → 29025 and 29185 → 29186, and 29025 failed at least three times
+    in that minute. So the size of the step does not matter at all; whether
+    particular codes do is not yet shown.
+  - **For a scope or logic analyzer**: D7 pulses for 2 us after each failed
+    write (and 10 us at a tick that found a write still running), so a
+    capture triggered on it shows SCL and the data line (SDA) of the failing
+    transfer just before the edge. Needs more capture depth than the bench
+    scope has.
 
 ## To do
 

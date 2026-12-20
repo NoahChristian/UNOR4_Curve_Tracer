@@ -56,10 +56,20 @@ static uint32_t  gTxBytes = 0;               // characters queued while queuing
 static inline bool linkTxEmpty(void) { return gTxHead == gTxTail; }
 
 // Never waits.  Starts the next chunk if the driver has taken the last one.
-// A chunk handed over stays untouched until the driver accepts another,
-// which it does only once the previous one is fully in the hardware - so
-// two buffers, alternating, are enough.
+// A chunk handed over stays untouched until the driver has moved all of it
+// into the hardware, so two buffers, alternating, are enough.
+//
+// THE DRIVER DOES NOT REFUSE A WRITE WHILE ONE IS IN FLIGHT, so this checks
+// first.  R_SCI_UART_Write()'s busy check sits inside its parameter-checking
+// block, and the core builds with that off (BSP_CFG_PARAM_CHECKING_ENABLE 0).
+// A second write then replaces the transfer in progress: before this check,
+// a line followed closely by another lost everything past the 16 bytes
+// already in the transmit FIFO, newline included, and the host read the two
+// as one.  Seen 2026-12-20 as notes arriving 14 or 15 characters long.
+// tx_src_bytes is the driver's count of bytes not yet in the hardware, the
+// same thing linkTxFlush() waits on.
 static void linkTxPump(void) {
+  if (linkCtrl()->tx_src_bytes) return;
   if (!gTxPend) {
     if (linkTxEmpty()) return;
     uint8_t *c = gTxChunk[gTxCur];

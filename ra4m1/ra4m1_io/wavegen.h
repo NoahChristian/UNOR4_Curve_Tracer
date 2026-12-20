@@ -3,19 +3,32 @@
 // Included from ra4m1_io.ino after the globals, applySlot() and note() it
 // uses; an .ino is one translation unit, so the order is the declaration.
 //
-// WHAT IT IS.  Each loop pass computes the DAC code for the current instant
-// and writes it to the voltage channel, and nothing else.  The phase comes
-// from elapsed time, not from a count of writes, so the frequency is right
-// whatever the write rate turns out to be: a slow bus drops points, it does
-// not slow the wave.
+// WHAT IT IS.  A hardware timer interrupts every tick, a fixed period of at
+// least WAVE_TICK_MIN_US.  Each tick advances the phase by a fixed step,
+// computes the DAC code for that instant, and starts a write of it to the
+// voltage channel - without waiting for the write to finish.  The I2C driver
+// sends it from its own interrupts, and the next tick collects the result.
+//
+// WHY A TIMER, NOT THE MAIN LOOP.  This used to write from loop(), in bursts
+// of 1 ms, and between bursts the loop answered the host, checked leases and
+// refreshed the watchdog.  Measured 2026-12-20, that held the output flat for
+// up to about 390 us at a time, about 0.3 times a second: the 3 to 4 times
+// longer step seen on the scope.  Paced by a timer, nothing the loop does
+// reaches the output's timing; the loop only reports.
+//
+// A WHOLE NUMBER OF POINTS PER PERIOD where that is possible.  At or above
+// WAVE_LOCK_HZ the tick is stretched, by at most a factor of two, to fit a
+// whole number of ticks into one period, so every cycle is drawn from the
+// same points and looks the same.  Below it the tick is WAVE_TICK_MIN_US
+// and the points fall where they fall, which at that many points per
+// period is no longer visible.
 //
 // EVERY POINT IS COMPUTED, NOT LOOKED UP.  A table of 256 points capped the
 // wave at about 7 effective bits however slow it ran, because there were only
 // 256 distinct values to send.  Computed per write, a slow wave steps one DAC
-// code at a time and keeps the converter's full resolution; a fast one is
-// limited by the bus instead, about 10,000 writes a second.  The cost is one
-// cosf() or expf() per write, a few microseconds beside a write of about
-// 100 us.
+// code at a time and keeps the converter's full resolution.  The cost is one
+// cosf() or expf() per tick, a few microseconds inside the timer interrupt,
+// which runs below the I2C and UART interrupts so it never delays them.
 //
 // WHY NO READBACK.  A converter read takes about 160 ms and holds the bus, so
 // one read per point would cap the wave near 6 Hz.  The cost is that a point
@@ -23,111 +36,102 @@
 // hardware and still set, so a short is limited; what is lost is knowing.
 //
 // THE BUS RUNS AT 400 kHz WHILE A WAVE RUNS, and drops back to 100 kHz when
-// it stops.  400 kHz is the rated maximum of the LTC2655 and the LTC4316 on
-// every card, and one update is a four-byte write: about 100 us at 400 kHz,
-// about 400 us at 100 kHz, before the Wire library's own overhead.
+// it stops.  One update is a four-byte write, about 99 us measured.  The
+// core's 400 kHz setting is faster than the name (see docs/open-items.md);
+// it is left as it is because a sweep of the clock's low time showed no
+// effect on the failures.
 //
 // EVERYTHING ELSE ON THE BUS IS REFUSED WHILE A WAVE RUNS (see
-// waveVerbAllowed()), because a converter read would stall the wave for its
-// whole conversion and a setpoint on the driven card would fight it.
+// waveVerbAllowed()), because the timer owns it: a converter read would
+// collide with a write in flight, and a setpoint on the driven card would
+// fight the wave.
 //
 // SAFETY IS THE SAME AS ANY OTHER ENABLED OUTPUT.  The driven card holds a
 // lease from the stream that started it, renewed by that stream's traffic;
-// X, the lease expiring, and repeated write failures all stop the wave and
-// take the outputs safe.
+// X, the lease expiring, and WAVE_FAIL_MAX failed writes in a row all stop
+// the wave and take the outputs safe.  The interrupt cannot do that itself -
+// going safe uses the blocking Wire calls - so it asks, and waveTick() does it
+// on the loop's next pass.
 
-#define WAVE_PHASE_BITS  40           // phase accumulator: one period = 2^40
-#define WAVE_BURST_US    1000UL       // longest a pass stays here
-#define WAVE_FAIL_MAX    20           // consecutive failed writes before safe
-#define WAVE_GAP_US      300UL        // a pass this late is a stall, not jitter
-#define WAVE_I2C_FAST    400000UL
-#define WAVE_I2C_NORMAL  100000UL
-#define WAVE_SWEEP_N     1            // SCL low-time settings, kWaveBrl[]
-#define WAVE_TRIG_PIN    7            // scope trigger: D7, unused by the cards
-#define WAVE_LONG_CYC    (200UL * 48UL)  // a write longer than 200 us
-#define WAVE_SWEEP_MS    1000UL       // time on each setting
+#define WAVE_PHASE_BITS   40          // phase accumulator: one period = 2^40
+#define WAVE_TICK_MIN_US  110.0       // a write takes about 99 us
+#define WAVE_LOCK_HZ      9.0f        // whole points per period at or above this
+#define WAVE_FAIL_MAX     20          // consecutive failed writes before safe
+#define WAVE_TIMER_IPL    14          // below I2C (12), so it never delays a transfer
+#define WAVE_I2C_FAST     400000UL
+#define WAVE_I2C_NORMAL   100000UL
+#define WAVE_TRIG_PIN     7           // scope trigger: D7, unused by the cards
 
-// THE SCL LOW-TIME SWEEP (diagnostic).  Wire.setClock(400000) programs a
-// fixed BRL of 16 at PCLKB = 24 MHz, which by the RA4M1 manual's formula is
-// an SCL low of roughly 0.85 us; fast mode asks for at least 1.3 us.  These
-// step BRL up from that value, about 0.17 us a step, and the failures are
-// counted for each.  BRH is left where the core set it.
-// Held at the core's own value for now: the sweep over { 16, 20, 24, 28, 31 }
-// found no trend (2026-12-20).
-static const uint8_t kWaveBrl[WAVE_SWEEP_N] = { 16 };
+// THE DRIVER'S HANDLE AND STATUS, from inside the core's Wire object.  Both
+// are private.  An explicit template instantiation may name a private member
+// (the access check does not apply there), as linktx.h does for the UART, so
+// these yield pointers to them without editing the core.  If the core renames
+// either, this stops compiling rather than doing something else.
+struct WaveCtrlTag { typedef iic_master_instance_ctrl_t TwoWire::*type; };
+struct WaveStatTag { typedef volatile WireStatus_t TwoWire::*type; };
+template <typename Tag, typename Tag::type M> struct WaveRob {
+  friend typename Tag::type waveMember(Tag) { return M; }
+};
+typename WaveCtrlTag::type waveMember(WaveCtrlTag);
+typename WaveStatTag::type waveMember(WaveStatTag);
+template struct WaveRob<WaveCtrlTag, &TwoWire::m_i2c_ctrl>;
+template struct WaveRob<WaveStatTag, &TwoWire::bus_status>;
 
-// A pulse on D7 for the scope: 2 us after a failed write, 10 us at the end
-// of a pass that came more than WAVE_GAP_US after the last.  Trigger on pulse
-// width to tell them apart, and look back from the edge for the cause.
+static iic_master_instance_ctrl_t *waveI2c(void) {
+  return &(Wire.*waveMember(WaveCtrlTag()));
+}
+static volatile WireStatus_t *waveBusStatus(void) {
+  return &(Wire.*waveMember(WaveStatTag()));
+}
+
+// The CPU's cycle counter: one register read.  Enabled in waveStart().
+static inline uint32_t waveCyc(void) { return DWT->CYCCNT; }
+
+// A pulse on D7 for a scope: 2 us after a failed write, 10 us at a tick that
+// found the previous write still running.  Trigger on pulse width to tell
+// them apart.
 static void waveTrig(uint32_t us) {
   digitalWrite(WAVE_TRIG_PIN, HIGH);
   delayMicroseconds(us);
   digitalWrite(WAVE_TRIG_PIN, LOW);
 }
 
-// Write one BRL setting into the bus's ICBRL; the top three bits read as 1
-// and are written as 1.  Called only between bursts, when no transfer runs.
-static void waveSetBrl(uint8_t brl) {
-  R_IIC1->ICBRL = (uint8_t)(0xE0 | (brl & 0x1F));
-}
-#define WAVE_SUM_MS      5000UL       // how often a per-setting total goes out
-
-// The CPU's cycle counter: one register read, so timing a write with it does
-// not itself add the microseconds being tested.  Enabled in waveStart().
-static inline uint32_t waveCyc(void) { return DWT->CYCCNT; }
-
 enum { WAVE_SINE = 0, WAVE_TRIANGLE, WAVE_SQUARE, WAVE_EXP, WAVE_RAMP,
        WAVE__COUNT };
 
 typedef struct {
-  bool     on;
-  uint8_t  slot, shape;
+  volatile bool on;           // the timer is generating
+  volatile bool stopReq;      // the interrupt asks the loop to go safe
+  uint8_t  slot, shape, dac;
   float    freq, vlo, vhi, tau;
   float    ea, eb;            // exp: the RC node's steady-state swing
-  uint64_t phase, inc;        // inc: phase per microsecond
-  uint32_t lastUs;
+  uint64_t phase, inc;        // inc: phase per tick
+  double   tickUs;            // the tick actually used
+  uint8_t  buf[3];            // the write in flight; the driver reads from here
+  volatile bool busy;         // a write is in flight
+  uint16_t pend;              // the code being written
   uint16_t last;              // the code now on the DAC
-  uint32_t writes, errs, fails;
-  uint32_t rateT0, rateN;     // for the measured write rate
+  uint32_t startCyc, tickCyc; // when the write in flight began; the last tick
+  volatile uint32_t writes, errs, fails;
+  volatile uint32_t rateN;    // writes since rateT0
+  uint32_t rateT0;
   float    rate;              // writes per second, last full second
-  uint32_t gapMax;            // longest gap between two passes, us, since the last status
-  uint32_t gaps;              // passes that came more than WAVE_GAP_US after the last
+  // gapMax: the longest time between two ticks, us, since the last status -
+  // the timer's own jitter.  gaps: ticks that found the previous write still
+  // running, so their point was skipped and the output held one tick longer.
+  volatile uint32_t gapMax, gaps;
   uint32_t rxLines;           // lines from the host while running
-  // FAILED WRITES, BY WHAT endTransmission() SAID.  The core's write_to()
-  // returns 2 for any abort (it cannot tell a NACK on the address from one on
-  // data), 4 when the driver refused to start, 5 when no completion arrived
-  // in time.  Each failure also sends a note with the details: see waveDiag().
-  uint32_t eRc[8];
-  uint32_t endCyc;            // cycle count when the last write returned
+  // The last failed write, for the note the loop sends: the code tried, the
+  // code on the DAC, and how long the transfer ran, in cycles.
+  volatile bool failNew;
+  uint16_t failCode, failPrev;
+  uint32_t failCyc;
   uint32_t t0Ms;              // millis() at the start
-  // The SCL low-time sweep: gapD indexes kWaveBrl[] and steps every
-  // WAVE_SWEEP_MS.  Writes, failures and the shortest gap between writes are
-  // kept per setting.
-  uint8_t  gapD;
-  uint32_t dT0;
-  uint32_t dWrites[WAVE_SWEEP_N], dErrs[WAVE_SWEEP_N];
-  uint32_t dGapMinCyc[WAVE_SWEEP_N];
-  uint32_t lastSumMs;
-  uint8_t  sumNext;            // which summary note goes out next, 0..2
-  // WHERE THE TIME GOES BETWEEN BURSTS (diagnostic), longest of each since
-  // the start, us: the link pump and the verb it was running, the part of
-  // waveTick() after its burst, the rest of loop(), and the watchdog refresh.
-  // Plus the longest single write and how many took over 200 us, because a
-  // long gap can also be a write that stalled inside a burst.
-  uint32_t pumpMax, postMax, tailMax, wdtMax;
-  char     pumpVerb[8], verbNow[8];
-  uint32_t wCycMax, wLong;
 } WaveState;
 
-// One line per failed write, for finding out why they fail.  Kept under the
-// host's 95-character note buffer.  rc: endTransmission()'s code; c and p: the
-// code tried and the code on the DAC; dt: cycles from the last write's return
-// to this write's start; cy: cycles this write took; d: the gap setting, us;
-// tx: 1 if a reply was still queued for the host; t: milliseconds into the run.
-static void waveDiag(uint8_t rc, uint16_t c, uint32_t dt, uint32_t cy,
-                     uint32_t tMs);
-
 static WaveState gW;
+static FspTimer  gWaveTimer;
+static bool      gWaveTimerOk = false;
 
 static bool waveOn(void) { return gW.on; }
 
@@ -167,11 +171,86 @@ static uint16_t waveCode(float x) {
                                     gW.vlo + (gW.vhi - gW.vlo) * waveShape(x));
 }
 
+// THE TICK.  Runs in the timer interrupt.  First collects the write the last
+// tick started, then starts the next one.
+static void waveIsr(timer_callback_args_t *) {
+  if (!gW.on) return;
+  const uint32_t now = waveCyc();
+  const uint32_t dt = (now - gW.tickCyc) / 48UL;
+  gW.tickCyc = now;
+  if (dt > gW.gapMax) gW.gapMax = dt;
+
+  const uint64_t mask = (1ULL << WAVE_PHASE_BITS) - 1ULL;
+  gW.phase = (gW.phase + gW.inc) & mask;
+
+  if (gW.busy) {
+    const WireStatus_t s = *waveBusStatus();
+    if (s == WIRE_STATUS_UNSET) {      // still on the wire: skip this point
+      gW.gaps++;
+      waveTrig(10);
+      return;
+    }
+    gW.busy = false;
+    if (s == WIRE_STATUS_TX_COMPLETED) {
+      gW.last = gW.pend;
+      gSt[gW.slot].v = gW.pend;
+      gW.writes++;
+      gW.rateN++;
+      gW.fails = 0;
+    } else {
+      waveTrig(2);
+      gW.errs++;
+      gW.failCode = gW.pend;
+      gW.failPrev = gW.last;
+      gW.failCyc  = now - gW.startCyc;
+      gW.failNew  = true;
+      if (++gW.fails >= WAVE_FAIL_MAX) {
+        gW.on = false;
+        gW.stopReq = true;
+        return;
+      }
+      // fall through: this tick's point is the retry
+    }
+  }
+
+  // The top 24 bits of the phase, which is all a float can carry.
+  const uint16_t code =
+      waveCode((float)(uint32_t)(gW.phase >> (WAVE_PHASE_BITS - 24)) *
+               (1.0f / 16777216.0f));
+  if (code == gW.last) return;         // a held level costs no bus time
+
+  gW.buf[0] = (uint8_t)(SMU_DAC_CMD_WRITE_UPDATE | (SMU_DAC_V & 0x0F));
+  gW.buf[1] = (uint8_t)(code >> 8);
+  gW.buf[2] = (uint8_t)(code & 0xFF);
+  gW.pend = code;
+  *waveBusStatus() = WIRE_STATUS_UNSET;
+  gW.startCyc = waveCyc();
+  if (R_IIC_MASTER_Write(waveI2c(), gW.buf, 3, false) == FSP_SUCCESS) {
+    gW.busy = true;
+  } else {
+    gW.errs++;
+    if (++gW.fails >= WAVE_FAIL_MAX) { gW.on = false; gW.stopReq = true; }
+  }
+}
+
+// Waits, briefly, for a write the interrupt left in flight.  A transfer is
+// about 99 us; 2 ms is the bound so a wedged bus cannot hang the loop here.
+static void waveDrain(void) {
+  const uint32_t t0 = micros();
+  while (gW.busy && *waveBusStatus() == WIRE_STATUS_UNSET &&
+         (uint32_t)(micros() - t0) < 2000UL) { }
+  gW.busy = false;
+}
+
 // Stop generating.  Leaves the output where it is; the caller decides what
 // happens to it next.  Restores the bus speed every other path assumes.
 static void waveHalt(void) {
-  if (!gW.on) return;
+  const bool was = gW.on || gW.stopReq;
   gW.on = false;
+  if (gWaveTimerOk) gWaveTimer.stop();
+  if (!was) return;
+  gW.stopReq = false;
+  waveDrain();
   linkTxQueue(false);   // everything queued goes out before anything else
   Wire.setClock(WAVE_I2C_NORMAL);
 }
@@ -191,53 +270,43 @@ static void waveStatus(void) {
   gW.gapMax = 0;    // the longest since the last report, so each one is fresh
 }
 
-static void waveDiag(uint8_t rc, uint16_t c, uint32_t dt, uint32_t cy,
-                     uint32_t tMs) {
+// One note per failed write, at most one per 50 ms: failures can come a tick
+// apart, a note takes about 5 ms to send, and unthrottled they would fill the
+// transmit queue.  c and p: the code tried and the code on the DAC; cy: how
+// long the transfer ran, cycles at 48 MHz; t: milliseconds into the run;
+// n: every failure so far, including the ones not noted.
+static void waveFailNote(void) {
+  static uint32_t lastMs = 0;
+  if (!gW.failNew) return;
+  const uint32_t ms = millis();
+  if ((uint32_t)(ms - lastMs) < 50UL) return;
+  lastMs = ms;
+  gW.failNew = false;
   char b[96];
-  snprintf(b, sizeof(b),
-           "wd rc=%u c=%u p=%u dt=%lu cy=%lu ph=%lu tx=%u t=%lu n=%lu",
-           (unsigned)rc, (unsigned)c, (unsigned)gW.last, (unsigned long)dt,
-           (unsigned long)cy, (unsigned long)(micros() % 1000UL),
-           (unsigned)(!linkTxEmpty() || gTxPend),
-           (unsigned long)tMs, (unsigned long)gW.errs);
+  snprintf(b, sizeof(b), "wd c=%u p=%u cy=%lu t=%lu n=%lu",
+           (unsigned)gW.failCode, (unsigned)gW.failPrev,
+           (unsigned long)gW.failCyc, (unsigned long)(ms - gW.t0Ms),
+           (unsigned long)gW.errs);
   note(b);
 }
 
-// The per-setting totals, in one of two notes, alternately: failures and the
-// shortest gap seen (cycles), or writes in thousands.  Two lines because one
-// would pass the host's 95 characters; alternate because the host keeps only
-// the latest note, so two sent together would lose the first.
-static void waveSweepSummary(uint8_t which) {
-  char b[96];
-  int n;
-  if (which == 2) {
-    snprintf(b, sizeof(b),
-             "wl pump=%lu v=%s post=%lu tail=%lu wdt=%lu wmax=%lu wlong=%lu g=%lu",
-             (unsigned long)gW.pumpMax, gW.pumpVerb, (unsigned long)gW.postMax,
-             (unsigned long)gW.tailMax, (unsigned long)gW.wdtMax,
-             (unsigned long)(gW.wCycMax / 48UL), (unsigned long)gW.wLong,
-             (unsigned long)gW.gaps);
-    note(b);
-    return;
+// The tick, and the phase step that goes with it.  See "A WHOLE NUMBER OF
+// POINTS PER PERIOD" above.
+static void wavePlan(float f) {
+  const double full = (double)(1ULL << WAVE_PHASE_BITS);
+  double tick = WAVE_TICK_MIN_US;
+  if (f >= WAVE_LOCK_HZ) {
+    const double ppp = 1e6 / ((double)f * WAVE_TICK_MIN_US);
+    const uint32_t n = (uint32_t)ppp;
+    if (n >= 2) {
+      tick = 1e6 / ((double)f * (double)n);
+      gW.inc = (uint64_t)(full / (double)n + 0.5);
+      gW.tickUs = tick;
+      return;
+    }
   }
-  const bool writes = which == 1;
-  if (!writes) {
-    n = snprintf(b, sizeof(b), "ws e=");
-    for (uint8_t i = 0; i < WAVE_SWEEP_N; i++)
-      n += snprintf(b + n, sizeof(b) - n, "%s%lu", i ? "," : "",
-                    (unsigned long)gW.dErrs[i]);
-    n += snprintf(b + n, sizeof(b) - n, " g=");
-    for (uint8_t i = 0; i < WAVE_SWEEP_N; i++)
-      n += snprintf(b + n, sizeof(b) - n, "%s%lu", i ? "," : "",
-                    (unsigned long)(gW.dGapMinCyc[i] == 0xFFFFFFFFUL
-                                    ? 0 : gW.dGapMinCyc[i]));
-  } else {
-    n = snprintf(b, sizeof(b), "wk k=");
-    for (uint8_t i = 0; i < WAVE_SWEEP_N; i++)
-      n += snprintf(b + n, sizeof(b) - n, "%s%lu", i ? "," : "",
-                    (unsigned long)(gW.dWrites[i] / 1000UL));
-  }
-  note(b);
+  gW.tickUs = tick;
+  gW.inc = (uint64_t)((double)f * tick * full / 1e6 + 0.5);
 }
 
 // A <slot> <shape> <freq_hz> <v_lo> <v_hi> <ilim_a> <tau>
@@ -284,6 +353,19 @@ static void waveStart(char **cur) {
     return;
   }
 
+  // The timer, once: the first wave claims one and keeps it.
+  if (!gWaveTimerOk) {
+    uint8_t type = 0;
+    const int8_t ch = FspTimer::get_available_timer(type);
+    gWaveTimerOk = ch >= 0 &&
+        gWaveTimer.begin(TIMER_MODE_PERIODIC, type, (uint8_t)ch,
+                         (float)(1e6 / WAVE_TICK_MIN_US), 0.0f, waveIsr) &&
+        gWaveTimer.setup_overflow_irq(WAVE_TIMER_IPL) &&
+        gWaveTimer.open();
+    if (gWaveTimerOk) gWaveTimer.stop();
+  }
+  if (!gWaveTimerOk) { note("A refused: no timer free for the wave"); return; }
+
   // Limits and the first point together, then enabled: doEnable()'s order.
   SlotState *st = &gSt[slot];
   st->v = (uint16_t)cLo;       // every shape starts at its low point
@@ -301,47 +383,40 @@ static void waveStart(char **cur) {
     return;
   }
 
-  memset(&gW, 0, sizeof(gW));
+  memset((void *)&gW, 0, sizeof(gW));
   gW.slot  = (uint8_t)slot;
   gW.shape = (uint8_t)shape;
+  gW.dac   = kSmuSlot[slot].dac;
   gW.freq = f; gW.vlo = vlo; gW.vhi = vhi; gW.tau = tau;
   gW.eb    = 1.0f / (1.0f + expf(-1.0f / tau));
   gW.ea    = 1.0f - gW.eb;
-  gW.inc   = (uint64_t)((double)f * (double)(1ULL << WAVE_PHASE_BITS) / 1e6 + 0.5);
+  wavePlan(f);
   gW.last  = (uint16_t)cLo;
-  gW.lastUs = micros();
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
   DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-  gW.endCyc = waveCyc();
   gW.rateT0 = millis();
   gW.t0Ms = gW.rateT0;
-  gW.dT0 = gW.rateT0;
-  gW.lastSumMs = gW.rateT0;
-  for (uint8_t i = 0; i < WAVE_SWEEP_N; i++) gW.dGapMinCyc[i] = 0xFFFFFFFFUL;
-  Wire.setClock(WAVE_I2C_FAST);
-  {
-    // What the driver actually programmed, so the SCL timing can be worked
-    // out from the manual's formula instead of assumed.
-    char b[96];
-    snprintf(b, sizeof(b),
-             "wr icmr1=%02X icmr3=%02X icfer=%02X icbrl=%02X icbrh=%02X",
-             R_IIC1->ICMR1, R_IIC1->ICMR3, R_IIC1->ICFER, R_IIC1->ICBRL,
-             R_IIC1->ICBRH);
-    note(b);
-  }
-  waveSetBrl(kWaveBrl[0]);
   pinMode(WAVE_TRIG_PIN, OUTPUT);
   digitalWrite(WAVE_TRIG_PIN, LOW);
+
+  // The bus at 400 kHz, and the DAC's address set once: every write the
+  // interrupt starts goes to the same converter.
+  Wire.setClock(WAVE_I2C_FAST);
+  R_IIC_MASTER_SlaveAddressSet(waveI2c(), gW.dac, I2C_MASTER_ADDR_MODE_7BIT);
+
   gTxBytes = 0;
   linkTxQueue(true);
+  gW.tickCyc = waveCyc();
   gW.on = true;
+  gWaveTimer.set_period_us(gW.tickUs);
+  gWaveTimer.start();
   gOut->print("e "); gOut->print(gW.slot); gOut->println(" 1");
   waveStatus();
 }
 
 // AX: stop, and bring the output to 0 V, still enabled; the host disables.
 static void waveStop(void) {
-  if (gW.on) {
+  if (gW.on || gW.stopReq) {
     const uint8_t s = gW.slot;
     waveHalt();
     const int32_t z = smuCodeFromVolts(&gCal[s], 0.0f);
@@ -353,83 +428,27 @@ static void waveStop(void) {
   waveStatus();
 }
 
-// Called every loop pass.  Writes for at most WAVE_BURST_US, then returns
-// so the loop can refresh the watchdog, answer the link and check leases.
+// Every loop pass.  The timer does the writing; this sends to the host, goes
+// safe when the interrupt asks, and keeps the rate.
 static void waveTick(void) {
+  linkTxPump();
+  if (gW.stopReq) {
+    waveHalt();
+    smuSafeAll();
+    for (uint8_t s = 0; s < 8; s++) gSt[s].en = false;
+    note("wave stopped: DAC writes failing; outputs safe");
+    waveStatus();
+    return;
+  }
   if (!gW.on) return;
-  const uint8_t dac = kSmuSlot[gW.slot].dac;
-  const uint64_t mask = (1ULL << WAVE_PHASE_BITS) - 1ULL;
-  const uint32_t t0 = micros();
-  do {
-    // One character to the host, if the UART is free: see linktx.h.
-    linkTxPump();
-    const uint32_t now = micros();
-    // THE GAP SINCE THE LAST PASS, which is what a scope sees as a flat
-    // step.  Inside a burst a pass is one DAC write, about 100 us; between
-    // bursts it is also the rest of the loop.  Anything past WAVE_GAP_US is
-    // the wave stalled.
-    const uint32_t gap = now - gW.lastUs;
-    if (gap > gW.gapMax) gW.gapMax = gap;
-    if (gap > WAVE_GAP_US) { gW.gaps++; waveTrig(10); }
-    gW.phase = (gW.phase + (uint64_t)gap * gW.inc) & mask;
-    gW.lastUs = now;
-    // The top 24 bits of the phase, which is all a float can carry.
-    const uint16_t code =
-        waveCode((float)(uint32_t)(gW.phase >> (WAVE_PHASE_BITS - 24)) *
-                 (1.0f / 16777216.0f));
-    if (code == gW.last) continue;     // a held level costs no bus time
-    const uint32_t c0 = waveCyc();
-    const uint8_t rc = smuDacWrite(dac, SMU_DAC_V, code);
-    const uint32_t c1 = waveCyc();
-    if (rc != 0) waveTrig(2);
-    const uint32_t gapCyc = c0 - gW.endCyc;
-    gW.endCyc = c1;
-    if (c1 - c0 > gW.wCycMax) gW.wCycMax = c1 - c0;
-    if (c1 - c0 > WAVE_LONG_CYC) gW.wLong++;
-    const uint8_t d = gW.gapD;
-    if (gapCyc < gW.dGapMinCyc[d]) gW.dGapMinCyc[d] = gapCyc;
-    if (rc != 0) {
-      gW.errs++;
-      gW.dErrs[d]++;
-      gW.eRc[rc < 8 ? rc : 7]++;
-      waveDiag(rc, code, gapCyc, c1 - c0, millis() - gW.t0Ms);
-      if (++gW.fails >= WAVE_FAIL_MAX) {
-        waveHalt();
-        smuSafeAll();
-        for (uint8_t s = 0; s < 8; s++) gSt[s].en = false;
-        note("wave stopped: DAC writes failing; outputs safe");
-        waveStatus();
-        return;
-      }
-      continue;
-    }
-    gW.fails = 0;
-    gW.last = code;
-    gSt[gW.slot].v = code;
-    gW.writes++;
-    gW.dWrites[d]++;
-    gW.rateN++;
-  } while ((uint32_t)(micros() - t0) < WAVE_BURST_US);
-
-  const uint32_t postT0 = micros();
+  waveFailNote();
   const uint32_t ms = millis();
-  if ((uint32_t)(ms - gW.dT0) >= WAVE_SWEEP_MS) {
-    gW.gapD = (uint8_t)((gW.gapD + 1) % WAVE_SWEEP_N);
-    waveSetBrl(kWaveBrl[gW.gapD]);
-    gW.dT0 = ms;
-  }
-  if ((uint32_t)(ms - gW.lastSumMs) >= WAVE_SUM_MS) {
-    waveSweepSummary(gW.sumNext);
-    gW.sumNext = (uint8_t)((gW.sumNext + 1) % 3);
-    gW.lastSumMs = ms;
-  }
   if ((uint32_t)(ms - gW.rateT0) >= 1000UL) {
-    gW.rate = gW.rateN * 1000.0f / (float)(ms - gW.rateT0);
+    const uint32_t n = gW.rateN;
     gW.rateN = 0;
+    gW.rate = n * 1000.0f / (float)(ms - gW.rateT0);
     gW.rateT0 = ms;
   }
-  const uint32_t post = micros() - postT0;
-  if (post > gW.postMax) gW.postMax = post;
 }
 
 // What may run beside a wave: nothing that uses the bus, except stopping.
