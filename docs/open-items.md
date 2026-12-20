@@ -12,7 +12,7 @@ How each one gets closed, in what order, and what "done" means for it, is in
 Flashed 2026-12-19: the waveform mode, a memory line in `?`, and each
 converter's temperature code at 298 K at the end of the `c` line. Still to go:
 
-- **The RA4M1's stack runs 584 bytes past its 1 KB block.** Measured
+- **The RA4M1's stack runs past its 1 KB block, 432 bytes now.** Measured
   2026-12-19: peak 1,608 bytes within 30 s of boot, with 19,988 bytes of the
   fill below it untouched and 44 bytes of heap allocated, at the far end. The
   block's size is `BSP_CFG_STACK_MAIN_BYTES` in the board core, which a
