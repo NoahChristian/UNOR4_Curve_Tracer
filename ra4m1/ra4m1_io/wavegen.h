@@ -3,11 +3,19 @@
 // Included from ra4m1_io.ino after the globals, applySlot() and note() it
 // uses; an .ino is one translation unit, so the order is the declaration.
 //
-// WHAT IT IS.  One period of the shape is computed once into a table of DAC
-// codes, and each loop pass writes the entry for the current instant to the
-// voltage channel and nothing else.  The phase comes from elapsed time, not
-// from a count of writes, so the frequency is right whatever the write rate
-// turns out to be: a slow bus drops points, it does not slow the wave.
+// WHAT IT IS.  Each loop pass computes the DAC code for the current instant
+// and writes it to the voltage channel, and nothing else.  The phase comes
+// from elapsed time, not from a count of writes, so the frequency is right
+// whatever the write rate turns out to be: a slow bus drops points, it does
+// not slow the wave.
+//
+// EVERY POINT IS COMPUTED, NOT LOOKED UP.  A table of 256 points capped the
+// wave at about 7 effective bits however slow it ran, because there were only
+// 256 distinct values to send.  Computed per write, a slow wave steps one DAC
+// code at a time and keeps the converter's full resolution; a fast one is
+// limited by the bus instead, about 10,000 writes a second.  The cost is one
+// cosf() or expf() per write, a few microseconds beside a write of about
+// 100 us.
 //
 // WHY NO READBACK.  A converter read takes about 160 ms and holds the bus, so
 // one read per point would cap the wave near 6 Hz.  The cost is that a point
@@ -28,7 +36,6 @@
 // X, the lease expiring, and repeated write failures all stop the wave and
 // take the outputs safe.
 
-#define WAVE_N           256          // table points per period
 #define WAVE_PHASE_BITS  40           // phase accumulator: one period = 2^40
 #define WAVE_BURST_US    1000UL       // longest a pass stays here
 #define WAVE_FAIL_MAX    20           // consecutive failed writes before safe
@@ -42,6 +49,7 @@ typedef struct {
   bool     on;
   uint8_t  slot, shape;
   float    freq, vlo, vhi, tau;
+  float    ea, eb;            // exp: the RC node's steady-state swing
   uint64_t phase, inc;        // inc: phase per microsecond
   uint32_t lastUs;
   uint16_t last;              // the code now on the DAC
@@ -51,34 +59,43 @@ typedef struct {
 } WaveState;
 
 static WaveState gW;
-static uint16_t  gWaveTab[WAVE_N];
 
 static bool waveOn(void) { return gW.on; }
 
 // One period, 0..1, starting at its low point so a wave begins where an
-// output held at the bottom of its span already is.
-static float waveShape(uint8_t shape, float x, float tau) {
-  switch (shape) {
-    case WAVE_SINE:     return 0.5f - 0.5f * cosf(6.2831853f * x);
-    case WAVE_TRIANGLE: return (x < 0.5f) ? 2.0f * x : 2.0f - 2.0f * x;
-    case WAVE_SQUARE:   return (x < 0.5f) ? 0.0f : 1.0f;
-    case WAVE_RAMP:     return x;
+// output held at the bottom of its span already is.  The page's preview
+// draws from the same formula (waveShapeAt() in esp32/esp32_host/web/app.js);
+// change both or neither.
+static float waveShape(float x) {
+  float y = 0.0f;
+  switch (gW.shape) {
+    case WAVE_SINE:     y = 0.5f - 0.5f * cosf(6.2831853f * x); break;
+    case WAVE_TRIANGLE: y = (x < 0.5f) ? 2.0f * x : 2.0f - 2.0f * x; break;
+    case WAVE_SQUARE:   y = (x < 0.5f) ? 0.0f : 1.0f; break;
+    case WAVE_RAMP:     y = x; break;
     case WAVE_EXP: {
       // AN RC NODE DRIVEN BY A SQUARE WAVE, in its steady state, stretched
       // to fill the span.  tau is in half-periods.  The node charges for
       // half a period and discharges for the other; in steady state it
-      // swings between a and b = 1 - a, never reaching either rail, and
-      // those two are what map to vlo and vhi.
-      const float k = expf(-1.0f / tau);
-      const float b = 1.0f / (1.0f + k);
-      const float a = 1.0f - b;
-      float y;
-      if (x < 0.5f) y = 1.0f - (1.0f - a) * expf(-(x * 2.0f) / tau);
-      else          y = b * expf(-((x - 0.5f) * 2.0f) / tau);
-      return (y - a) / (b - a);
+      // swings between ea and eb = 1 - ea, never reaching either rail, and
+      // those two are what map to vlo and vhi.  Set once in waveStart().
+      float n;
+      if (x < 0.5f) n = 1.0f - (1.0f - gW.ea) * expf(-(x * 2.0f) / gW.tau);
+      else          n = gW.eb * expf(-((x - 0.5f) * 2.0f) / gW.tau);
+      y = (n - gW.ea) / (gW.eb - gW.ea);
+      break;
     }
   }
-  return 0.0f;
+  // Float rounding can land a hair outside 0..1, and only the two ends were
+  // checked against the code range.
+  return y < 0.0f ? 0.0f : (y > 1.0f ? 1.0f : y);
+}
+
+// The code for a point x of the period, 0..1.  smuCodeFromVolts() is linear
+// in volts, so every code lies between the codes of the two ends.
+static uint16_t waveCode(float x) {
+  return (uint16_t)smuCodeFromVolts(&gCal[gW.slot],
+                                    gW.vlo + (gW.vhi - gW.vlo) * waveShape(x));
 }
 
 // Stop generating.  Leaves the output where it is; the caller decides what
@@ -125,17 +142,16 @@ static void waveStart(char **cur) {
   if (!(ilim > 0.0f)) { note("A refused: ilim must be above 0"); return; }
   if (!(tau >= 0.01f && tau <= 10.0f)) { note("A refused: tau 0.01..10"); return; }
 
-  // EVERY POINT IS CHECKED BEFORE ANY IS WRITTEN.  Refused, not clamped,
-  // for doSetpoint()'s reason: a clipped wave is a different wave.
+  // BOTH ENDS ARE CHECKED BEFORE ANYTHING IS WRITTEN, which checks every
+  // point: each is v_lo + (v_hi - v_lo) * y with y held to 0..1, and the
+  // conversion is linear.  Refused, not clamped, for doSetpoint()'s reason:
+  // a clipped wave is a different wave.
   const SmuCal *c = &gCal[slot];
-  for (uint16_t k = 0; k < WAVE_N; k++) {
-    const float y = waveShape((uint8_t)shape, (float)k / WAVE_N, tau);
-    const int32_t code = smuCodeFromVolts(c, vlo + (vhi - vlo) * y);
-    if (!smuCodeInRange(code)) {
-      note("A refused: a point falls outside the DAC code range");
-      return;
-    }
-    gWaveTab[k] = (uint16_t)code;
+  const int32_t cLo = smuCodeFromVolts(c, vlo);
+  const int32_t cHi = smuCodeFromVolts(c, vhi);
+  if (!smuCodeInRange(cLo) || !smuCodeInRange(cHi)) {
+    note("A refused: a point falls outside the DAC code range");
+    return;
   }
   const int32_t hi = smuCodeFromAmpsHi(c, ilim);
   const int32_t lo = smuCodeFromAmpsLo(c, ilim);
@@ -146,7 +162,7 @@ static void waveStart(char **cur) {
 
   // Limits and the first point together, then enabled: doEnable()'s order.
   SlotState *st = &gSt[slot];
-  st->v = gWaveTab[0];
+  st->v = (uint16_t)cLo;       // every shape starts at its low point
   st->hi = (uint16_t)hi;
   st->lo = (uint16_t)lo;
   st->armed = true;
@@ -165,8 +181,10 @@ static void waveStart(char **cur) {
   gW.slot  = (uint8_t)slot;
   gW.shape = (uint8_t)shape;
   gW.freq = f; gW.vlo = vlo; gW.vhi = vhi; gW.tau = tau;
+  gW.eb    = 1.0f / (1.0f + expf(-1.0f / tau));
+  gW.ea    = 1.0f - gW.eb;
   gW.inc   = (uint64_t)((double)f * (double)(1ULL << WAVE_PHASE_BITS) / 1e6 + 0.5);
-  gW.last  = gWaveTab[0];
+  gW.last  = (uint16_t)cLo;
   gW.lastUs = micros();
   gW.rateT0 = millis();
   Wire.setClock(WAVE_I2C_FAST);
@@ -200,8 +218,10 @@ static void waveTick(void) {
     const uint32_t now = micros();
     gW.phase = (gW.phase + (uint64_t)(uint32_t)(now - gW.lastUs) * gW.inc) & mask;
     gW.lastUs = now;
+    // The top 24 bits of the phase, which is all a float can carry.
     const uint16_t code =
-        gWaveTab[(uint32_t)(gW.phase >> (WAVE_PHASE_BITS - 8)) & (WAVE_N - 1)];
+        waveCode((float)(uint32_t)(gW.phase >> (WAVE_PHASE_BITS - 24)) *
+                 (1.0f / 16777216.0f));
     if (code == gW.last) continue;     // a held level costs no bus time
     if (smuDacWrite(dac, SMU_DAC_V, code) != 0) {
       gW.errs++;

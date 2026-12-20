@@ -727,11 +727,18 @@ writes per second over the last second, and failed writes.
 - **The top speed is the bus.** Each point is one four-byte write to the
   digital-to-analog converter (DAC); the bus runs at 400 kHz while a wave
   runs and back at 100 kHz after. Measured 2026-12-19: about **10,000 writes
-  per second**. One period is 256 points, and the phase comes from the clock,
-  so a faster wave than that keeps its frequency and drops points: a sine at
-  1 kHz gets about 10 points a period. A held level costs nothing, so a
-  square wave uses two writes a period: 1,993 a second at 1 kHz, measured.
-  At 5 kHz it would need all 10,000, untested.
+  per second**. The phase comes from the clock, so a wave keeps its
+  frequency whatever the write rate, and a fast one drops points: a sine at
+  1 kHz gets about 10 points a period, about 2 effective bits. A held level
+  costs nothing, so a square wave uses two writes a period: 1,993 a second
+  at 1 kHz, measured. At 5 kHz it would need all 10,000, untested.
+- **Every point is computed at the moment it is written**, not looked up, so
+  a slow wave steps one DAC code at a time and keeps the converter's
+  resolution. That holds while the steepest slope moves less than one code
+  (0.686 mV) per write: about 1.1 Hz for a ±1 V sine, 0.2 Hz at ±5 V, 0.09 Hz
+  at ±12.5 V. Measured 2026-12-19: a 1 Hz ±1 V sine wrote 5,817 times a
+  second, one per code. The page's frequency hint says which side of that
+  line a setting is on.
 - **The current limit still works, unseen.** It is hardware and stays set,
   so a short is limited; but with no readback, a clipped point is invisible.
 - **While a wave runs**, sweeps, the live trace and the calibration relay are

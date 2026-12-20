@@ -119,9 +119,14 @@ static void iowhoUptime(char *buf, size_t cap) {
 // `major` is what the caller asked for, or WHOAMI_CORE_MAJOR for a bare
 // request.  A major this image cannot emit gets the preamble and stops,
 // which is a successful read rather than an error.
+// NOINLINE AND STATIC BUFFERS, for the stack.  Inlined, these buffers sat in
+// handleLine()'s frame for every command, and this report already runs on
+// top of the vendored core's 784 bytes: the 1 KB main stack peaked at 1,608
+// (docs/open-items.md).  Static is safe because nothing re-enters it.
+__attribute__((noinline))
 static void iowhoReport(Print *out, int major) {
-  char uptime[24];
-  char built[40];
+  static char uptime[24];
+  static char built[40];
   iowhoUptime(uptime, sizeof(uptime));
 
   // `built` is THIS firmware.  __DATE__/__TIME__ expand in this translation
@@ -129,7 +134,7 @@ static void iowhoReport(Print *out, int major) {
   // a prebuilt artifact's date.
   snprintf(built, sizeof(built), "%s %s", __DATE__, __TIME__);
 
-  struct whoami_info info;
+  static struct whoami_info info;
   info.token        = IOWHO_TOKEN;
   info.unit         = -1;          // one unit, so the field is omitted
   info.fw           = IO_BUILD_ID;
@@ -148,7 +153,7 @@ static void iowhoReport(Print *out, int major) {
 
   // EXTRAS THAT ONLY THIS HALF KNOWS.  The host cannot answer any of these
   // about the slave without asking, which is the point.
-  char b[48];
+  static char b[48];
 
   snprintf(b, sizeof(b), "%u", (unsigned)gSlotCount);
   whoami_field(iowhoEmit, (void *)out, "slots", b);
@@ -178,7 +183,7 @@ static void iowhoReport(Print *out, int major) {
   // always-"unknown" `previous` to match the host would be worse than the
   // field's absence: a reader comparing two reports learns something from a
   // missing field and nothing from a present one that never says anything.
-  char why[96];
+  static char why[96];
   ioResetText(why, sizeof(why));
   whoami_field(iowhoEmit, (void *)out, "reset", why);
 }

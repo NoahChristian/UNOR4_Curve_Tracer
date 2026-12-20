@@ -23,11 +23,19 @@ converter's temperature code at 298 K at the end of the `c` line. Still to go:
   The deep path is the identity report (`W?`), which the host asks for at
   every boot: `handleLine` 440 bytes, then the vendored `whoami_render` 200,
   `whoami_special` 296 and `line` 288 (`-fstack-usage`). The vendored 784
-  cannot be edited here. What can: `iowhoReport()` is inlined into
-  `handleLine`, so its buffers (about 250 bytes) sit in that frame for every
-  command; making them static and the function `noinline` should take the
-  peak to about 1,250 bytes. Getting under 1,024 on that path needs the
-  vendored core to use less stack, which is an upstream change.
+  cannot be edited here. **Done 2026-12-19:** `iowhoReport()` was inlined
+  into `handleLine`, so its buffers sat in that frame for every command;
+  they are static now and the function `noinline`. The frames add to about
+  1,170 bytes, and the board measured **1,456**, 432 past the block; the
+  difference is below the frames `-fstack-usage` lists, in the C library's
+  `snprintf` under the vendored core. Getting under 1,024 needs the vendored
+  core to use less stack, which is an upstream change.
+- **A few failed DAC writes in slow waves.** 2026-12-19, after every point
+  became computed: 1 failed write in 24,272 on a 1 Hz sine, 3 in 24,490 on a
+  1 Hz exponential, none at 0.1 Hz or 1 kHz, and none in any wave before the
+  change. A failed point is retried on the next pass, about 100 us later,
+  and 20 in a row take the outputs safe, so the output is late by one write,
+  not wrong. Cause unknown.
 - **Use the temperature codes on the host.** `MON_TEMP_MK_PER_CODE` in
   `esp32/esp32_host/monitor.h` and `TEMP_MK_PER_CODE` in
   `esp32/esp32_host/web/app.js` are one borrowed value, `298000 / 2272596`,
