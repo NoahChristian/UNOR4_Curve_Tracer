@@ -12,13 +12,22 @@ How each one gets closed, in what order, and what "done" means for it, is in
 Flashed 2026-12-19: the waveform mode, a memory line in `?`, and each
 converter's temperature code at 298 K at the end of the `c` line. Still to go:
 
-- **Measure how deep the stack really goes.** The first memory line reported
-  0 of the 1 KB stack block untouched within 40 s of boot: the stack had
-  reached the bottom of its block at least once. The block ends at
-  `0x20007B00` and nothing stops it there; below it is the heap's region,
-  almost all unused (44 bytes allocated, at the far end), so nothing has been
-  hit yet. `ra4m1/ra4m1_io/iomem.h` now paints down to the heap's top and
-  reports the true peak; built, not flashed.
+- **The RA4M1's stack runs 584 bytes past its 1 KB block.** Measured
+  2026-12-19: peak 1,608 bytes within 30 s of boot, with 19,988 bytes of the
+  fill below it untouched and 44 bytes of heap allocated, at the far end. The
+  block's size is `BSP_CFG_STACK_MAIN_BYTES` in the board core, which a
+  sketch cannot change, and nothing stops the stack at its end, so the
+  overshoot lands in unused heap. **Harmless while the heap stays empty; it
+  corrupts what the heap holds if it ever grows up to it.** The `?` memory line
+  watches both.
+  The deep path is the identity report (`W?`), which the host asks for at
+  every boot: `handleLine` 440 bytes, then the vendored `whoami_render` 200,
+  `whoami_special` 296 and `line` 288 (`-fstack-usage`). The vendored 784
+  cannot be edited here. What can: `iowhoReport()` is inlined into
+  `handleLine`, so its buffers (about 250 bytes) sit in that frame for every
+  command; making them static and the function `noinline` should take the
+  peak to about 1,250 bytes. Getting under 1,024 on that path needs the
+  vendored core to use less stack, which is an upstream change.
 - **Use the temperature codes on the host.** `MON_TEMP_MK_PER_CODE` in
   `esp32/esp32_host/monitor.h` and `TEMP_MK_PER_CODE` in
   `esp32/esp32_host/web/app.js` are one borrowed value, `298000 / 2272596`,
