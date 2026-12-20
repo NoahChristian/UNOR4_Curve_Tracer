@@ -83,9 +83,9 @@ Taken off this list; each result is in
   - **Not, by this measurement, the low time of the serial clock (SCL).**
     On the Inter-Integrated Circuit (I2C) bus, `Wire.setClock(400000)`
     programs a bit rate low (BRL) of 16 at a 24 MHz peripheral clock B
-    (PCLKB) with the noise filter on (the I2C function enable register
-    (ICFER) reads 77): an SCL low of about 0.85 us where fast mode asks for
-    1.3 us,
+    (PCLKB) with the noise filter on (the RA4M1's I2C function enable
+    register (ICFER) reads 77): an SCL low of about 0.85 us where fast mode
+    asks for 1.3 us,
     so the bus runs out of spec at roughly 485 to 535 kHz. Sweeping BRL 16
     to 31 gave 0, 14, 0, 0, 0 failures in about 1.3 to 1.6 million writes
     each: no trend, and none at the core's own value. Running in spec
