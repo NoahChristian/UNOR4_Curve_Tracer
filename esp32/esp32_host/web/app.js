@@ -755,6 +755,176 @@ async function monPoll() {
   }
 }
 
+/* ------------------------------------------------------------- waveform --- */
+
+/* The waveform panel.  See wave.h on the host and wavegen.h on the RA4M1.
+ *
+ * NOTHING HERE IS MEASURED.  The RA4M1 makes no converter reads while a wave
+ * runs, so the panel shows two things and labels both: the shape that was
+ * asked for, drawn from the same formula the RA4M1 tabulates, and the
+ * generator's own count of writes. */
+const waveState = { on: false, dirty: false };
+
+// Measured 2026-12-19 at the 400 kHz bus a wave runs on: about 10,000
+// writes per second, whatever the shape.  One period is 256 table points.
+const WAVE_RATE = 10000;
+const WAVE_N = 256;
+
+// One period, 0..1, starting at its low point.  THE SAME FORMULA AS
+// waveShape() in ra4m1/ra4m1_io/wavegen.h; change both or neither.
+function waveShapeAt(shape, x, tau) {
+  switch (shape) {
+    case 'sine':     return 0.5 - 0.5 * Math.cos(2 * Math.PI * x);
+    case 'triangle': return x < 0.5 ? 2 * x : 2 - 2 * x;
+    case 'square':   return x < 0.5 ? 0 : 1;
+    case 'ramp':     return x;
+    case 'exp': {
+      const k = Math.exp(-1 / tau);
+      const b = 1 / (1 + k), a = 1 - b;
+      const y = x < 0.5 ? 1 - (1 - a) * Math.exp(-(x * 2) / tau)
+                        : b * Math.exp(-((x - 0.5) * 2) / tau);
+      return (y - a) / (b - a);
+    }
+  }
+  return 0;
+}
+
+function waveParams() {
+  const amp = parseFloat($('w-amp').value);
+  const bi = $('w-mode').value === 'bi';
+  return {
+    shape: $('w-shape').value,
+    freq: parseFloat($('w-freq').value),
+    amp,
+    bi,
+    lo: bi ? -amp : 0,
+    hi: amp,
+    tau: parseFloat($('w-tau').value),
+  };
+}
+
+// Two periods of the requested wave, with the 0 V line and the two limits
+// labeled.  Drawn as 2 x 256 points, the RA4M1's own resolution.
+function waveDraw() {
+  const p = waveParams();
+  const W = 600, H = 220, L = 56, R = 12, T = 14, B = 22;
+  const ok = isFinite(p.amp) && p.amp > 0;
+  const lo = ok ? p.lo : -1, hi = ok ? p.hi : 1;
+  const span = hi - lo || 1;
+  const vmin = Math.min(lo, 0), vmax = Math.max(hi, 0);
+  const y = (v) => T + (H - T - B) * (1 - (v - vmin) / ((vmax - vmin) || 1));
+  const x = (t) => L + (W - L - R) * t;
+  const tau = isFinite(p.tau) && p.tau > 0 ? p.tau : 0.2;
+  let pts = '';
+  for (let k = 0; k <= 2 * WAVE_N; k++) {
+    const t = k / (2 * WAVE_N);
+    const v = lo + span * waveShapeAt(p.shape, (k % WAVE_N) / WAVE_N, tau);
+    pts += `${x(t).toFixed(1)},${y(v).toFixed(1)} `;
+  }
+  const lab = (v) => `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end"` +
+    ` style="fill:var(--ink-dim);font-size:11px">${v.toFixed(2)} V</text>`;
+  const per = isFinite(p.freq) && p.freq > 0
+    ? `two periods, ${fmtPeriod(2 / p.freq)}` : 'two periods';
+  $('w-preview').innerHTML =
+    `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">` +
+    `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}"` +
+    ` style="stroke:var(--grid-axis);stroke-width:1"/>` +
+    `<line x1="${L}" x2="${W - R}" y1="${y(hi)}" y2="${y(hi)}"` +
+    ` style="stroke:var(--grid);stroke-dasharray:3 3"/>` +
+    `<line x1="${L}" x2="${W - R}" y1="${y(lo)}" y2="${y(lo)}"` +
+    ` style="stroke:var(--grid);stroke-dasharray:3 3"/>` +
+    `<polyline points="${pts}" style="fill:none;stroke:var(--accent);` +
+    `stroke-width:1.6"/>` + lab(hi) + (lo !== 0 ? lab(lo) : '') + lab(0) +
+    `<text x="${W - R}" y="${H - 6}" text-anchor="end"` +
+    ` style="fill:var(--ink-dim);font-size:11px">${per}, requested,` +
+    ` not measured</text></svg>`;
+}
+
+function fmtPeriod(s) {
+  if (s >= 1) return `${s.toPrecision(3)} s`;
+  if (s >= 1e-3) return `${(s * 1e3).toPrecision(3)} ms`;
+  return `${(s * 1e6).toPrecision(3)} us`;
+}
+
+// What a frequency costs in points.  A held level costs no bus time, so a
+// square wave needs only its two edges a period; every other shape needs a
+// write per table point it reaches.
+function waveHint() {
+  const p = waveParams();
+  // style.display, not .hidden: the grid's label rule overrides [hidden].
+  $('w-taurow').style.display = p.shape === 'exp' ? '' : 'none';
+  let h = '0.01 to 5000';
+  if (isFinite(p.freq) && p.freq > 0) {
+    if (p.shape === 'square') {
+      h = 2 * p.freq <= WAVE_RATE ? 'both edges every period'
+                                  : 'faster than the bus can switch';
+    } else {
+      const n = Math.min(WAVE_N, Math.floor(WAVE_RATE / p.freq));
+      h = n >= WAVE_N ? `all ${WAVE_N} points a period`
+        : `about ${n} of ${WAVE_N} points a period; the bus tops out near ` +
+          `${WAVE_RATE} writes/s`;
+    }
+  }
+  $('w-freqhint').textContent = h;
+}
+
+function waveShow() {
+  waveHint();
+  waveDraw();
+  if (waveState.on) {
+    waveState.dirty = true;
+    note('w-note', 'changes apply at the next Start; the running wave is unchanged', '');
+  }
+}
+
+async function wavePoll() {
+  try {
+    const st = await getJson('/api/wave');
+    waveState.on = !!st.on;
+    $('btn-wave').textContent = st.on ? 'Stop' : 'Start';
+    const g = st.gen || {};
+    if (st.on) {
+      $('w-state').textContent =
+        `${st.shape} ${st.freq} Hz, ${st.v_lo} to ${st.v_hi} V on slot ` +
+        `${st.slot}, return ${st.ret}`;
+      $('w-read').textContent =
+        `generator: ${g.rate} writes/s, ${g.writes} written, ` +
+        `${g.errs} failed`;
+    } else {
+      $('w-state').textContent = 'off';
+      $('w-read').textContent = st.why ? `last: ${st.why}` : '\u00a0';
+    }
+  } catch (_) {
+    // As monPoll(): a failed poll shows as a state line that stops moving.
+  }
+}
+
+async function waveApply(on) {
+  const p = waveParams();
+  const r = await post('/api/wave', {
+    token: token(),
+    on: on ? '1' : '0',
+    slot: $('w-slot').value.trim(),
+    ret: $('w-ret').value.trim(),
+    shape: p.shape,
+    freq: $('w-freq').value.trim(),
+    amp: $('w-amp').value.trim(),
+    mode: $('w-mode').value,
+    ilim: $('w-ilim').value.trim(),
+    tau: $('w-tau').value.trim(),
+  });
+  if (!r.ok) {
+    note('w-note', `waveform refused: HTTP ${r.status}` +
+         (r.data && r.data.err ? ' - ' + r.data.err : ''), 'bad');
+  } else {
+    waveState.dirty = false;
+    note('w-note', on
+      ? 'running; nothing is measured while a wave runs'
+      : 'stopped; outputs released', '');
+  }
+  wavePoll();
+}
+
 async function monApply(on) {
   const r = await post('/api/monitor', {
     token: token(),
@@ -2046,6 +2216,18 @@ function wire() {
   // server's own instruction; a trace at that cadence is not a trace.
   setInterval(monPoll, 1000);
   monPoll();
+
+  // The waveform panel.  The preview follows every keystroke; the board
+  // only hears about it on Start.
+  ['w-shape', 'w-mode', 'w-amp', 'w-tau', 'w-freq'].forEach((id) => {
+    $(id).addEventListener('input', waveShow);
+    $(id).addEventListener('change', waveShow);
+  });
+  $('btn-wave').addEventListener('click', () => waveApply(!waveState.on));
+  waveHint();
+  waveDraw();
+  setInterval(wavePoll, 1000);
+  wavePoll();
 
   $('btn-dry').addEventListener('click', async () => {
     const r = await post('/api/sweep/dryrun', planParams());

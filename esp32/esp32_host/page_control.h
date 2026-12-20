@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "4c426ad8"
-#define PAGE_CONTROL_BYTES 23911
+#define PAGE_CONTROL_BUILD "97ea1b1a"
+#define PAGE_CONTROL_BYTES 26357
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -178,6 +178,63 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
        is running, and says so rather than pretending to be live. -->
   <p class="readout" id="mon-temp">&nbsp;</p>
   <p class="note" id="mon-note">&nbsp;</p>
+</section>
+
+<!-- ============================ waveform ============================= -->
+<!-- THE PICTURE IS THE REQUEST, NOT A MEASUREMENT, and the panel says so.
+     The RA4M1 writes the points with no converter reads at all - a read
+     holds the bus for its whole conversion and would stall the wave - so
+     the only thing coming back is the generator's own count of writes.
+     The preview is drawn here from the same formula the RA4M1 uses
+     (ra4m1/ra4m1_io/wavegen.h), so a change to one wants the other. -->
+<section class="panel" id="wavepanel">
+  <div class="panelhead">
+    <h2>Waveform</h2>
+    <div class="chartctl">
+      <span class="hint" id="w-state">off</span>
+      <button id="btn-wave" type="button">Start</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <label>Shape
+      <select id="w-shape">
+        <option value="sine" selected>sine</option>
+        <option value="triangle">triangle</option>
+        <option value="square">square</option>
+        <option value="exp">exponential - an RC node driven by a square wave</option>
+        <option value="ramp">ramp - rising sawtooth</option>
+      </select></label>
+    <label>Frequency (Hz) <input id="w-freq" value="10">
+      <span class="hint" id="w-freqhint">0.01 to 5000</span></label>
+    <label>Range
+      <select id="w-mode">
+        <option value="uni" selected>0 to +amplitude</option>
+        <option value="bi">-amplitude to +amplitude</option>
+      </select></label>
+  </div>
+
+  <div class="grid">
+    <label>Amplitude (V) <input id="w-amp" value="1.000">
+      <span class="hint">peak, at most 12.5</span></label>
+    <label>I limit (A) <input id="w-ilim" value="0.005">
+      <span class="hint">both cards; still enforced, but a clipped point
+        is not seen</span></label>
+    <label id="w-taurow" style="display:none">Time constant <input id="w-tau" value="0.2">
+      <span class="hint">in half-periods, 0.01 to 10</span></label>
+  </div>
+
+  <div class="grid">
+    <label>Drive slot <input id="w-slot" value="0"></label>
+    <label>Return slot <input id="w-ret" value="1">
+      <span class="hint">held at 0 V, enabled</span></label>
+  </div>
+
+  <div id="w-preview" class="chart chart-small"
+       role="img" aria-label="One period of the requested waveform"></div>
+  <p class="readout" id="w-read">&nbsp;</p>
+  <p class="note" id="w-note">Two periods of what was asked for, drawn here.
+    Nothing is measured while a wave runs.</p>
 </section>
 
 <!-- THE NUMBERS AND THE SLOW RING.  The LIVE trace of temperature is a mode
@@ -532,7 +589,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.94d282.js"></script>
+<script src="/a/app.fee957.js"></script>
 </body>
 </html>
 )HTMLTPL";
