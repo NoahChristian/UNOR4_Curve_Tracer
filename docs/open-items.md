@@ -165,9 +165,10 @@ Taken off this list; each result is in
   about 1,170 bytes, and the rest is the C library's `snprintf` under the
   vendored identity core. Getting under 1,024 needs that core to use less
   stack, which is an upstream change.
-- **A fast wave is a staircase.** About 10,000 DAC writes a second is the
-  bus's limit at 400 kHz, so a 1 kHz sine gets about 10 points a period,
-  about 2 effective bits, and each point is held until the next. A wave
+- **A fast wave is a staircase.** One DAC write per tick of at least 110 us,
+  about 9,090 a second, is the limit at 400 kHz, so a 1 kHz sine gets 9
+  points a cycle, about 2 effective bits, and each point is held until the
+  next. A wave
   keeps full DAC resolution only while it moves less than one code per write
   (Details.md, "As a waveform generator"). Above that, smoothing needs an
   analog low-pass filter on the output, which is a hardware change.
