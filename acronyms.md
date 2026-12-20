@@ -87,6 +87,11 @@ Identifiers as they appear in code are not in scope and never will be:
 | `NAK` | not acknowledged, an I2C slave declining a byte |
 | `NACK` | the same thing, spelled as the datasheets spell it |
 | `PCB` | printed circuit board |
+| `PCLKB` | peripheral clock B, the RA4M1 clock its I2C unit counts in |
+| `BRL` | bit rate low, the RA4M1 I2C field that sets the SCL low time |
+| `ICFER` | the RA4M1's I2C function enable register |
+| `SCL` | serial clock, the I2C clock line |
+| `SDA` | serial data, the I2C data line |
 | `RAM` | random-access memory |
 | `ROM` | read-only memory |
 | `RTC` | real-time clock |

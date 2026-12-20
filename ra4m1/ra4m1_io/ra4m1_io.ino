@@ -734,6 +734,9 @@ static void handleLine(char *s) {
   char *cur = s;
   const char *verb = nextTok(&cur);
   if (!verb) return;
+  // For the wave's loop timing: which verb a long link pump was running.
+  strncpy(gW.verbNow, verb, sizeof(gW.verbNow) - 1);
+  gW.verbNow[sizeof(gW.verbNow) - 1] = '\0';
 
   // A RUNNING WAVE OWNS THE BUS.  Anything that would use it is refused by
   // name rather than queued: a converter read would stall the wave for its
@@ -1190,11 +1193,27 @@ void loop(void) {
   // exists to catch, and the watchdog would then be decoration that costs a
   // reset vector.  One refresh per completed pass is the whole contract: the
   // loop proves it went round, not that it is somewhere inside itself.
+  const uint32_t wdtT0 = micros();
   WDT.refresh();
   const uint32_t loopT0 = micros();
 
+  // Diagnostic: while a wave runs, time each part of the pass outside its
+  // write burst, since that is where the wave stands still.
+  const bool waving = waveOn();
+  if (waving) {
+    if (loopT0 - wdtT0 > gW.wdtMax) gW.wdtMax = loopT0 - wdtT0;
+    gW.verbNow[0] = '\0';
+  }
   pumpLink();
+  if (waving && waveOn()) {
+    const uint32_t p = micros() - loopT0;
+    if (p > gW.pumpMax) {
+      gW.pumpMax = p;
+      memcpy(gW.pumpVerb, gW.verbNow, sizeof(gW.pumpVerb));
+    }
+  }
   waveTick();
+  const uint32_t tailT0 = micros();
 
   const uint32_t now = millis();
 
@@ -1254,4 +1273,5 @@ void loop(void) {
   // a real sweep rather than leaving at a figure chosen for comfort.
   const uint32_t loopUs = micros() - loopT0;
   if (loopUs > gLoopMaxUs) gLoopMaxUs = loopUs;
+  if (waveOn() && micros() - tailT0 > gW.tailMax) gW.tailMax = micros() - tailT0;
 }

@@ -41,13 +41,48 @@ Taken off this list; each result is in
   temperature on the page and in a run is a **change**. Nothing converts the
   RA4M1's own sensor codes yet either; the same pass can, with its reference
   at 1.4930 V and the formula in the bench note, section 1.
-- **A few failed DAC writes in slow waves.** 2026-12-19, after every point
-  became computed: 1 failed write in 24,272 on a 1 Hz sine, 3 in 24,490 on a
-  1 Hz exponential, none at 0.1 Hz, and 2 in about 200,000 at 1 kHz once
-  replies went through the UART driver. None in any wave before points
-  were computed. A failed point is retried on the next pass, about 100 us
-  later, and 20 in a row take the outputs safe, so the output is late by one
-  write, not wrong. Cause unknown.
+- **Failed DAC writes in a wave.** A failed point is retried on the next
+  pass, about 100 us later, and 20 in a row take the outputs safe, so the
+  output holds the old level one write longer. Cause still unknown. What
+  2026-12-20 established, at 1 kHz ±5 V on slot 0 unless said:
+  - **Rate swings from run to run**: 0 to 53 in about 600,000 writes under
+    the same conditions, and 351 in 50.9 million over one 90-minute run.
+  - **Each failure is a full-length transfer**, about 99 us, that
+    `endTransmission()` reports as aborted (code 2). The address is
+    accepted; the refusal comes at or near the last byte.
+  - **They lock onto one point of the wave.** Within a run nearly every
+    failure is the same step, for example 28566 → 24355, drifting by one
+    code as the run goes on. Mid-burst, about 16 us after the previous
+    write, with nothing queued for the host.
+  - **Not the gap between writes.** Holding off 0 to 6 us changed nothing;
+    the loop already leaves at least 11 us.
+  - **Not the size of the analog step.** Square waves stepping on every
+    write, ±5 V and ±0.05 V, had 0 in about 725,000 and 740,000 writes.
+  - **Not, by this measurement, the SCL low time.** `Wire.setClock(400000)`
+    programs a bit rate low (BRL) of 16 at a 24 MHz peripheral clock
+    (PCLKB) with the noise filter on (function enable register ICFER 77): a
+    clock-line (SCL) low of about 0.85 us where fast mode asks for 1.3 us,
+    so the bus runs out of spec at roughly 485 to 535 kHz. Sweeping BRL 16
+    to 31 gave
+    0, 14, 0, 0, 0 failures in about 1.3 to 1.6 million writes each: no
+    trend, and none at the core's own value. Running in spec (BRL 28, about
+    1.33 us) is still worth doing; it costs about 14% of the write rate.
+  - **The LTC2655 cannot be read back**, so whether a refused write landed
+    is not known.
+  - **Next**: the firmware pulses D7 for 2 us after each failed write, so a
+    scope triggered on it can show SCL and the data line (SDA) of the failing
+    transfer.
+- **The wave stands still between write bursts, for up to about 390 us.**
+  Measured 2026-12-20: the link pump answering the host's `A?` poll takes
+  up to 202 us, the bookkeeping after each burst 118 us, the rest of the
+  loop 59 us; no single write exceeded 104 us. That is the 3 to 4 times
+  longer flat step seen on the scope, about 0.3 a second. D7 carries a
+  10 us pulse at the end of each. Pacing the writes from a hardware timer
+  would take the loop out of the output's timing altogether.
+- **Notes from the RA4M1 reach the host cut short when a lot is queued.**
+  During a run with many failures, every note after the first few arrived
+  as its first 14 or 15 characters. Status lines still parse, so normal use
+  looks unaffected, but the path through `linktx.h` is the suspect.
 
 ## To do
 
