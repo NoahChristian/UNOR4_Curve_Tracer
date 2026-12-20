@@ -122,9 +122,9 @@ typedef struct {
 // The coprocessor's own die sensor, AS CODES, from the `rm` line of a Tm
 // group.  tcode/refcode is the sensor voltage over the RA4M1's internal
 // reference, with its 5 V supply canceled; cal125 is the factory value.
-// The conversion to degrees is in ra4m1/ra4m1_io/mcutemp.h, and needs one
-// thermometer reading for its offset.  An older coprocessor image sends no
-// `rm`, and then valid stays false.
+// The conversion to degrees is described in ra4m1/ra4m1_io/mcutemp.h and done
+// on the host by linkMcuTempC().  An older coprocessor image sends no `rm`,
+// and then valid stays false.
 typedef struct {
   int32_t  tcode, refcode;
   int32_t  cal125;             // -1 when the coprocessor has none
@@ -133,6 +133,19 @@ typedef struct {
 } LinkMcuTemp;
 
 const LinkMcuTemp *linkMcuTemp(void);
+
+// THE RA4M1'S DIE IN DEGREES C, NAN when the inputs cannot give one.
+//   Vs = LINK_MCU_VREF x tcode / refcode
+//   T  = 125 + (Vs - 3.3 x cal125 / 4096) / LINK_MCU_SLOPE
+// LINK_MCU_VREF is THIS BOARD's internal reference, set by one cold start
+// against a thermometer (docs/bench-2026-12-18.md, section 1): the part is
+// specified anywhere in 1.36 to 1.50 V, about +-14 degC of offset, so the
+// manual's typical 1.43 V would not do.  Another UNO R4 needs its own.  The
+// slope is the manual's typical, not measured, so a temperature far from
+// the cold start carries that slope's error.
+#define LINK_MCU_VREF   1.4930f      // volts, measured 2026-12-18
+#define LINK_MCU_SLOPE  (-0.00365f)  // volts per degC, typical
+float linkMcuTempC(int32_t tcode, int32_t refcode, int32_t cal125);
 
 void     linkBegin(void);
 void     linkPump(void);               // call every loop pass; never blocks

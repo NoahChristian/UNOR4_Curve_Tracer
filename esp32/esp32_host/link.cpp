@@ -688,6 +688,13 @@ bool linkTempPending(void) { return gGroupOpen && gGroupIsTemp; }
 
 const LinkMcuTemp *linkMcuTemp(void) { return &gMcuTm; }
 
+float linkMcuTempC(int32_t tcode, int32_t refcode, int32_t cal125) {
+  if (tcode <= 0 || refcode <= 0 || cal125 <= 0 || cal125 > 4095) return NAN;
+  const float vs = LINK_MCU_VREF * (float)tcode / (float)refcode;
+  const float v1 = 3.3f * (float)cal125 / 4096.0f;
+  return 125.0f + (vs - v1) / LINK_MCU_SLOPE;
+}
+
 bool linkSafeAll(void) {
   SERIAL_AT.print("X\n");
   return true;

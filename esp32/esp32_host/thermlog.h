@@ -220,6 +220,15 @@ static int thermLatestJson(char *b, size_t cap) {
 
   if (!s) return n + snprintf(b + n, cap - n, ",\"conv\":null}");
 
+  // The RA4M1's die, degC, null unless its codes arrived and passed the
+  // coprocessor's own check.  See linkMcuTempC() for where the reference
+  // voltage comes from.
+  const LinkMcuTemp *m = linkMcuTemp();
+  const float mc = ((s->mcu_state & 3u) == 3u && m)
+                 ? linkMcuTempC(s->mcu_tcode, s->mcu_refcode, m->cal125) : NAN;
+  if (isnan(mc)) n += snprintf(b + n, cap - n, ",\"mcu_c\":null");
+  else           n += snprintf(b + n, cap - n, ",\"mcu_c\":%.2f", (double)mc);
+
   n += snprintf(b + n, cap - n, ",\"age_ms\":%lu,\"conv\":[",
                 (unsigned long)(millis() - s->at_ms));
   bool first = true;

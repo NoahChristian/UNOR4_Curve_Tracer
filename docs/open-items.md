@@ -52,15 +52,25 @@ Taken off this list; each result is in
   still on the typical. First reading, 2026-12-20, with the bench at 71 °F
   (21.7 °C) by the user's thermometer and the stack powered for hours:
   24.6 to 25.4 °C across the four converters, so 2.9 to 3.7 °C above room.
+- **The RA4M1's die is in °C on the host** (`linkMcuTempC()`), from its
+  reference as set at the cold start, 1.4930 V, and the manual's typical
+  slope, −3.65 mV/°C. `/api/status` gives `mcu_c`; `/api/temp` gives
+  `mcu_vref` and `mcu_slope` beside `mcu_cal125` so each row converts, and
+  the page shows it beside the host die and in the trend. It reproduces the
+  cold start's 20.56 °C from that sample's codes, and read 27.6 °C with the
+  room at 21.7 °C.
 
 ## Next firmware work
 
-- **Check at the next host flash:** run metadata now records each card's R0
-  pair as `tdie_v` and `tdie_i`, so a stored run's `temp.csv` converts by
-  itself. Built, not yet on the board. Confirm a new run's `meta.json`
-  carries both.
-- **The RA4M1's own sensor codes are not converted** to °C anywhere yet. Its
-  reference is at 1.4930 V; the formula is in the bench note, section 1.
+- **Check at the next run:** run metadata now records each card's R0 pair
+  as `tdie_v` and `tdie_i`, so a stored run's `temp.csv` converts by
+  itself. On the board since 2026-12-20 and not yet seen in a run's
+  `meta.json`.
+- **The RA4M1's die reference is this board's alone.** `LINK_MCU_VREF`,
+  1.4930 V in `esp32/esp32_host/link.h`, came from one cold start, and the
+  part allows 1.36 to 1.50 V, about ±14 °C. Another UNO R4 reads wrong by up
+  to that until it has its own cold start; nothing stores the value on the
+  board it belongs to.
 - **Failed digital-to-analog converter (DAC) writes in a wave.** A failed
   point is retried at the next tick, about 110 us later, and 20 in a row
   take the outputs safe, so the output holds the old level one tick longer.

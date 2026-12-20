@@ -868,8 +868,10 @@ places.
   pair as `tdie_v` and `tdie_i` (runs recorded after 2026-12-20; for older
   runs, `GET /api/temp` gives the current ones as `r0`). The RA4M1's die and
   reference codes end every row (`mcu_tcode`, `mcu_refcode`, `mcu_cal125`,
-  `mcu_ok`). A 404 means never sampled, which is normal for a short run. A
-  missing anchor never fails a run.
+  `mcu_ok`), and convert as T = 125 + (1.4930 × `mcu_tcode` /
+  `mcu_refcode` − 3.3 × `mcu_cal125` / 4096) / −0.00365, the reference
+  being this board's, from its cold start. A 404 means never sampled, which
+  is normal for a short run. A missing anchor never fails a run.
 - **`meta.json`** carries, per card, the calibration constants in use, the
   record's state (`rec`: 0 blank, 1 real, 2 corrupt, 3 unread) and its
   `unit_id`.

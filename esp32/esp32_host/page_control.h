@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "1fd3c186"
-#define PAGE_CONTROL_BYTES 26352
+#define PAGE_CONTROL_BUILD "bc4dc711"
+#define PAGE_CONTROL_BYTES 26324
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -257,14 +257,14 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
   <p class="hint">The four converter dies are what drift attribution wants:
     they sit inside the parts doing the conversion, and repeat to 5-30 mK.
-    They are reported as <strong>codes</strong>, because a degree needs one
-    code per converter at a known temperature and both calibration EEPROMs
-    are blank - a ratio of codes is already a temperature ratio, so a
-    <em>change</em> is fully meaningful while the absolute value is not. The
-    host's own die is in degrees, quantized at about 1 &deg;C, on a different
-    board with a radio on it.</p>
+    Each is in degrees from its own code at 298 K, set against a thermometer
+    at a cold start and stored in its board's EEPROM. The RA4M1's die is in
+    degrees from its reference, set at the same cold start. The host's own
+    die is quantized at about 1 &deg;C, on a different board with a radio on
+    it.</p>
 
   <div class="grid">
+    <label>RA4M1 die <output id="t-mcu">&mdash;</output></label>
     <label>Host die <output id="t-host">&mdash;</output></label>
     <label>Log <output id="t-meta">&mdash;</output></label>
   </div>
@@ -589,7 +589,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.8b8af4.js"></script>
+<script src="/a/app.8b62a5.js"></script>
 </body>
 </html>
 )HTMLTPL";

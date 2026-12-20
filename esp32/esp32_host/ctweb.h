@@ -574,16 +574,20 @@ static void ctwebRoutes(WebServer &server) {
     gCtSrv->setContentLength(CONTENT_LENGTH_UNKNOWN);
     gCtSrv->send(200, "application/json", "");
 
-    char h[288];
+    char h[640];   // ~220 B fixed + ~35 B of r0 per slot, eight slots
     int hn = snprintf(h, sizeof(h),
                       "{\"period_ms\":%lu,\"ring\":%u,\"n\":%u,"
                       "\"samples\":%lu,\"lost\":%lu,\"slotmask\":%u,"
                       "\"units\":{\"host_c\":\"degC\",\"conv\":\"code\",\"mcu\":\"code\"},"
-                      "\"mcu_cal125\":%ld,",
+                      "\"mcu_cal125\":%ld,\"mcu_vref\":%.4f,\"mcu_slope\":%.5f,",
                       (unsigned long)THERM_PERIOD_MS, (unsigned)THERM_RING,
                       (unsigned)cnt, (unsigned long)gThermTaken,
                       (unsigned long)gThermLost, (unsigned)mask,
-                      (long)(linkMcuTemp() ? linkMcuTemp()->cal125 : -1));
+                      (long)(linkMcuTemp() ? linkMcuTemp()->cal125 : -1),
+                      // What turns each row's RA4M1 codes into degC, the
+                      // same as linkMcuTempC(): T = 125 + (vref x tcode /
+                      // refcode - 3.3 x cal125 / 4096) / slope.
+                      (double)LINK_MCU_VREF, (double)LINK_MCU_SLOPE);
     // Each present slot's R0 pair, the code at 298.000 K for its voltage and
     // current converter, and whether each is the board's own or the typical:
     // the rows stay codes, and this is what turns them into degC,
@@ -600,6 +604,10 @@ static void ctwebRoutes(WebServer &server) {
       firstR0 = false;
     }
     hn += snprintf(h + hn, sizeof(h) - hn, "],\"rows\":[");
+    // snprintf returns what it WANTED to write, so a header that outgrew h
+    // would otherwise send bytes past its end.  Clamped, it sends malformed
+    // JSON, which the page reports, instead of memory.
+    if (hn >= (int)sizeof(h)) hn = (int)sizeof(h) - 1;
     gCtSrv->sendContent(h, hn);
 
     char out[512];

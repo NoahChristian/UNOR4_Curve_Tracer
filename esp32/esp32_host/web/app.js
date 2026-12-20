@@ -1715,6 +1715,11 @@ function tempShow(t) {
     host.textContent = (t && typeof t.host_die_c === 'number')
       ? t.host_die_c.toFixed(2) + ' °C' : '—';
   }
+  const mcu = $('t-mcu');
+  if (mcu) {
+    mcu.textContent = (t && typeof t.mcu_c === 'number')
+      ? t.mcu_c.toFixed(1) + ' °C' : '—';
+  }
   const meta = $('t-meta');
   if (meta && t) {
     const age = (typeof t.age_ms === 'number')
@@ -1772,6 +1777,10 @@ async function tempFetch() {
     for (const e of (d.r0 || [])) {
       tempState.r0[e[0]] = { V: e[1], I: e[2], ownV: e[3], ownI: e[4] };
     }
+    // What turns each row's last two columns, the RA4M1's die and reference
+    // codes, into degC. Absent from an older host image, and then no trace.
+    tempState.mcu = (d.mcu_vref > 0 && d.mcu_cal125 > 0)
+      ? { vref: d.mcu_vref, slope: d.mcu_slope, cal125: d.mcu_cal125 } : null;
     tempDraw();
   } catch (e) {
     const n = $('t-trendnote');
@@ -1825,6 +1834,19 @@ function tempDraw() {
 
   const hostPts = [];
   for (const r of rows) if (typeof r[1] === 'number') hostPts.push([r[0], r[1]]);
+
+  // The RA4M1's die from the row's last two columns, null where its own
+  // check failed, by the same formula as the host's linkMcuTempC().
+  const mcuPts = [];
+  const m = tempState.mcu;
+  if (m) {
+    const v1 = 3.3 * m.cal125 / 4096;
+    for (const r of rows) {
+      const tc = r[r.length - 2], rc = r[r.length - 1];
+      if (typeof tc !== 'number' || typeof rc !== 'number' || rc <= 0) continue;
+      mcuPts.push([r[0], 125 + (m.vref * tc / rc - v1) / m.slope]);
+    }
+  }
 
   const panel = (title, ser, unit, dp) => {
     if (!ser.length) return;
@@ -1886,6 +1908,9 @@ function tempDraw() {
   panel('Converter dies - absolute, from each converter’s own code at ' +
         '298.000 K, set against a thermometer at a cold start.',
         series, '°C', 2);
+  panel('RA4M1 die - absolute, at about 0.09 °C a code, its reference set ' +
+        'at a cold start and its slope the typical.',
+        mcuPts.length > 1 ? [{ label: 'RA4M1', pts: mcuPts }] : [], '°C', 1);
   panel('Host die - absolute, but quantized at about 1 °C, ' +
         'on a different board.',
         hostPts.length > 1 ? [{ label: 'host', pts: hostPts }] : [], '°C', 2);
