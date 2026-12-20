@@ -73,8 +73,8 @@ costs far less than a commercial SMU.
 
 **Report shapes and ratios freely; report absolutes with their calibration
 state attached.** Time constants and curve shapes do not depend on scale
-errors. Absolute figures such as °C/W rest on every scale factor, and most of
-those are not yet calibrated on this bench. Each board's electrically erasable
+errors. Absolute figures such as °C/W rest on every scale factor, and on this
+bench those are only partly calibrated. Each board's electrically erasable
 programmable read-only memory (EEPROM) holds a provenance bitmap that says
 which constants were measured, and every run carries it. One conversion takes
 about 150 ms, so anything faster than that is outside the instrument's window.
@@ -83,19 +83,25 @@ Reasoning: [`ARCHITECTURE.md`](ARCHITECTURE.md#what-it-can-honestly-claim).
 ## State
 
 **A running instrument.** Both processors are flashed and update over the air.
-Four of the five measurement classes have run on real devices:
+All five measurement classes have run on real devices:
 
 | Class | `mclass` | Run on hardware |
 |---|---|---|
 | Curve family — I_C against V_CE, one curve per V_BE | 0 | yes, BD139 and 2N2222 |
 | Thermal — I_C against time through a power step | 1 | yes, BD139 |
 | Noise — the instrument's own floor, or a DUT's | 2 | yes, 1024 samples |
-| Self-linearity — two channels against each other | 3 | **dry run only**; needs the two outputs tied together |
+| Self-linearity — two channels against each other | 3 | yes, outputs tied; about 2 ppm of span left after offset and gain |
 | Diode — I against V, two terminals | 4 | yes |
 
 The web page also has a **live trace**: a constant-voltage or constant-current
 supply, a voltmeter, an ammeter, and a thermometer that reads the converters'
-own die temperature.
+own die temperature. Each card's resistance, V/I with its noise spread, is in
+`/api/smu` and in every run's points, checked against 0.01 % resistors. And
+the page has a **waveform generator**:
+sine, triangle, square, exponential or ramp from 0.01 Hz to 5 kHz on one
+card, up to ±12.5 V, with nothing measured while it runs. A slow wave keeps
+the full resolution of the digital-to-analog converter (DAC); a fast one is
+a staircase of about 10,000 points a second.
 
 ## Hardware
 
@@ -110,7 +116,9 @@ the design.
 
 The board schematics, pinouts and part datasheets for both the EasySMU and the
 UNO R4 WiFi are in [`datasheets/`](datasheets/README.md), each with its
-source link.
+source link. Which other Arduino boards could carry the same bus, and on what
+conditions, is in
+[`docs/host-compatibility-2026-12-18.md`](docs/host-compatibility-2026-12-18.md).
 
 ## Getting started
 
@@ -123,7 +131,8 @@ Everything operational is in [`Details.md`](Details.md):
 - [Calibration](Details.md#calibration) and
   [over-the-air updates](Details.md#deploying-after-the-first-flash)
 - [Running a measurement](Details.md#running-a-measurement), from the page or a script
-- [The supply and the meters](Details.md#using-the-supply-and-the-meters)
+- [The supply and the meters](Details.md#using-the-supply-and-the-meters),
+  and [the waveform generator](Details.md#as-a-waveform-generator)
 - [Getting the results off the board](Details.md#getting-the-results-off-the-board)
 - [Checks that need no hardware](Details.md#verifying-without-hardware) and
   [troubleshooting](Details.md#when-something-is-wrong)
@@ -137,7 +146,8 @@ beside them, are in [`docs/`](docs/README.md).
 ```
 shared/          compiled into BOTH chips: calibration, the EEPROM record,
                  the SMU driver, point ordering, the identity emitter
-ra4m1/ra4m1_io/  the I/O coprocessor: owns I2C, calibration and the link
+ra4m1/ra4m1_io/  the I/O coprocessor: owns I2C, calibration, the link and
+                 the waveform generator
 ra4m1/*/         self-test, read-only probe and one-question bring-up sketches
 esp32/esp32_host/  web host, sequencer, gates, run storage, OTA, web pages
 tools/           workstation side: flashing, OTA, run clients (Python and
@@ -155,11 +165,13 @@ The main ones:
 
 - The two tempco coefficients are placeholders, so absolute °C and °C/W
   figures carry ≥10% systematic error. Time constants are unaffected.
-- Converter temperatures are changes, never absolutes, until each board gets
-  one reading against a known temperature.
-- Self-linearity has not run on hardware, and nothing enforces its fixture.
-- The ammeter's admission gate has never been seen to refuse on hardware.
-- Slot 1's pull impedance is unmeasured.
+- Converter temperatures are still shown as changes. Each converter's code at
+  a known temperature is now in its board's EEPROM, and the host does not use
+  it yet.
+- A few DAC writes fail in a wave, up to about 1 in 8,000, for a reason not
+  yet known. Each is retried about 100 us later.
+- The RA4M1's stack peaks 432 bytes past its 1 KB block, into unused heap.
+- A miswired self-linearity run has not yet been seen to read `invalid`.
 - There is no live-trace mode that drives one card while another only watches.
 - Op-amp gain and PSRR (`CLASS_GAIN`) need a buffering fixture.
 

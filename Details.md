@@ -321,24 +321,46 @@ record is written, readings use the reference firmware's *typical* constants
 and carry that reference's own gain and offset error.
 
 ```
-python tools/writecal.py COMx <slot> --backup-dir docs --dry-run
+python tools/writecal.py COMx <slot> --backup-dir docs                 dry run
 python tools/writecal.py COMx <slot> --backup-dir docs --commit
+python tools/writecal.py --host curvetracer.local <slot> --backup-dir docs --commit
 ```
 
 **Dry run is the default and `--commit` is required**, because the cal EEPROM
 is the one thing on a board that cannot be regenerated from anything else on
 this bench. The prior contents are saved to `--backup-dir` before the first
 write and the run aborts if they cannot be — that backup is the only copy that
-will ever exist of what was there.
+will ever exist of what was there. The board keeps no history of its own, so
+those `docs/eeprom-slot<N>-prior-<date-time>.capture.json` files are the
+history.
 
-Six fields are measured well enough to write; seven stay typical with their
-provenance bits clear. **The provenance bitmap is the whole reason this is
-honest**: partial calibration that cannot be told from full calibration is
-worse than none, because the first person to trust it has no way to know which
-half to doubt. Every run's `meta.json` carries the bitmap.
+**`--host` needs no cable.** It sends the same lines through the host's
+`POST /api/cal/cmd` relay, with the token derived the way `tools/otapush.py`
+derives it. The relay passes five commands only (`?`, `C?`, `B?`, `G`, `W`)
+and is refused while a run, the supply or a waveform holds the outputs.
+After a write, `writecal.py` sends `B?` so the RA4M1 reloads the new record.
+
+The constants written are the ones in `MEASURED` in `tools/writecal.py`,
+per slot; everything else stays typical with its provenance bit clear.
+**The provenance bitmap is the whole reason this is honest**: partial
+calibration that cannot be told from full calibration is worse than none,
+because the first person to trust it has no way to know which half to doubt.
+Every run's `meta.json` carries the bitmap. As of 2026-12-19:
+
+- **Both slots:** source offset and gain (2026-11-21), and the current
+  reading's offset and voltage slope, refitted 2026-12-18 and 2026-12-19
+  from a 10 kΩ, 0.01 % sweep across ±12 V.
+- **Both slots:** each converter's die temperature code at 298 K, from two
+  cold starts against a thermometer, and the reference's uncertainty.
+- **Slot 0 only:** the calibration temperature. **Slot 1 only:** the source
+  current limit, and the voltage reading's offset.
+- **Neither:** the voltage reading's gain (the whole gain error sits in the
+  source gain, flagged `SMU_PROV_GAIN_LUMPED`), the current reading's gain,
+  and the sink limit.
 
 Details and the measured residuals:
-[`docs/calibration-2026-11-21.md`](docs/calibration-2026-11-21.md).
+[`docs/calibration-2026-11-21.md`](docs/calibration-2026-11-21.md) and
+[`docs/bench-2026-12-18.md`](docs/bench-2026-12-18.md).
 
 ---
 
@@ -739,6 +761,15 @@ writes per second over the last second, and failed writes.
   at ±12.5 V. Measured 2026-12-19: a 1 Hz ±1 V sine wrote 5,817 times a
   second, one per code. The page's frequency hint says which side of that
   line a setting is on.
+- **Above that line a scope shows a staircase**, and that is the waveform,
+  not a fault: the output stage follows each step and holds it until the
+  next write, about 106 us later at 1 kHz. Firmware cannot add points,
+  because the bus is already at the parts' rated 400 kHz. A smooth fast wave
+  needs an analog low-pass filter between the output and the load, with its
+  corner between the wave and the write rate: one resistor-capacitor stage
+  at about 2 kHz loses about 1 dB at 1 kHz and cuts the steps to about a
+  fifth. Its series resistor also drops voltage under load, which matters
+  only for a measurement taken through it.
 - **Replies to the host never stop the wave.** The board core's serial write
   waits for its last character to leave, about 87 us each at 115,200 baud,
   and the loop that waits is the loop that writes the points: every reply
@@ -788,7 +819,11 @@ temperatures belong in its record rather than in a ring that outlives it.
 the run it started. To read one afterwards, use
 [`tools/rowreader.py`](tools/rowreader.py) — it reads **either** record shape,
 and **which shape a file is comes from its header, never from a column count**:
-both are 17 columns wide for two cards and the orders differ.
+both were 17 columns wide for two cards with different orders. Since
+2026-12-18 each card also has `c<N>_r` and `c<N>_r_sd`, resistance and its
+noise spread, at the end of the row, so a two-card run is 21 wide; the
+record version did not change, because the columns before them kept their
+places.
 
 **Record versions.** Every `meta.json` opens with what it is:
 
@@ -806,10 +841,16 @@ both are 17 columns wide for two cards and the orders differ.
   where nothing sweeps, `idx` is the row's position within that step. A 404
   from `/api/run/steps` on an older run reads `record predates version 4`.
 - **`temp.csv`** holds the run's temperature anchors on a 30 s clock, plus the
-  first and last point. Converter temperatures are stored **as codes**,
-  because both calibration EEPROMs are blank; a ratio of codes is already a
-  temperature ratio. A 404 means never sampled, which is normal for a short
-  run. A missing anchor never fails a run.
+  first point, and a final one taken after the last point, timed steps
+  included. Converter temperatures are stored **as codes**; a ratio of codes
+  is already a temperature ratio, and each board's record now holds its
+  converters' codes at 298 K, which makes one absolute. The RA4M1's die and
+  reference codes end every row (`mcu_tcode`, `mcu_refcode`, `mcu_cal125`,
+  `mcu_ok`). A 404 means never sampled, which is normal for a short run. A
+  missing anchor never fails a run.
+- **`meta.json`** carries, per card, the calibration constants in use, the
+  record's state (`rec`: 0 blank, 1 real, 2 corrupt, 3 unread) and its
+  `unit_id`.
 
 Format reasoning:
 [`docs/architecture-channels-and-steps.md`](docs/architecture-channels-and-steps.md).
@@ -893,7 +934,7 @@ green is the false-clean failure this bench keeps paying for.
 |---|---|
 | Upload aimed at the wrong chip | The board enumerates `2341:1002` normally and `303A:1001` in download mode. `flashhost.py` refuses on the wrong one; check the ESP32 download jumper is contacting. |
 | Every gated route refuses after a flash | The image was compiled before `api_token.h` was generated, so it carries the all-zero digest. Re-run `flashhost.py` in full — and note `/api/ota/confirm` is gated too, so this cannot be fixed over the air. |
-| A board is missing from `/api/smu`, or a slot shows `rec` 2 | Two boards on the same DIP slot alias; two calibrated boards read as a record that fails its CRC (`rec` 2), and that slot will not enable. Check `unit_id` against the board. The switch is read only at power-on, so change it and power-cycle; a moved switch on a live board changes nothing. |
+| A board is missing from `/api/smu`, or a slot shows `rec` 2 | Two boards on the same DIP slot alias; two calibrated boards read as a record that fails its cyclic redundancy check (CRC, `rec` 2), and that slot will not enable. Check `unit_id` against the board. The switch is read only at power-on, so change it and power-cycle; a moved switch on a live board changes nothing. |
 | `r` is null, or `c<N>_r` is empty | The current is under 0.5 µA, too small to divide by, so no resistance is reported. `r_sd` is noise only; a calibration gain error moves `r` without widening it. See `esp32/esp32_host/ctres.h`. |
 | Curves look plausible but beta is wrong, or the base current runs backwards | Check the DUT pinout against its datasheet, not its outline. See `docs/device-orientation-2026-11-21.md`. |
 | A converter stops acknowledging and does not recover | A readout that starts and does not finish leaves the part with no conversion running, after which it answers not acknowledged (NAK) forever and waiting cannot clear it. `smuAdcRecover()` exists for this; the original symptom has not been reproduced to confirm the match. |

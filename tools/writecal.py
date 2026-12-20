@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a v2 calibration record from measured constants and write it.
 
-    python tools/writecal.py <port> <slot> --backup-dir docs --dry-run
+    python tools/writecal.py <port> <slot> --backup-dir docs           (dry run)
     python tools/writecal.py <port> <slot> --backup-dir docs --commit
     python tools/writecal.py --host <board> <slot> --backup-dir docs [--commit]
 
@@ -17,8 +17,8 @@ THE PRIOR CONTENTS ARE SAVED BEFORE ANYTHING IS WRITTEN, to a file under
 That is the only copy that will ever exist of what was there, so it is written
 to disk before the first write and the run aborts if it cannot be.
 
-WHAT IS AND IS NOT CORRECTED.  Six fields are measured well enough to write;
-seven stay typical with their provenance bits clear.  The bitmap is the whole
+WHAT IS AND IS NOT CORRECTED.  Only the fields in MEASURED below are written,
+per slot; the rest stay typical with their provenance bits clear.  The bitmap is the whole
 reason this is honest: partial calibration that cannot be told from full
 calibration is worse than none, because the first person to trust it has no
 way to know which half to doubt.
@@ -29,7 +29,6 @@ Left typical on purpose:
                   resistance that also contains the voltage-measure gain error
                   - which is not separated yet.  Correcting it by a figure
                   whose own uncertainty is its own size buys nothing.
-  i_meas_offset   never measured separately.
   i_src_pulldown  the sink limit was never swept; only the source was.
   v_meas_lsb      the gain error is not apportioned between source and
                   measure, so all of it goes into v_src_lsb and this stays
