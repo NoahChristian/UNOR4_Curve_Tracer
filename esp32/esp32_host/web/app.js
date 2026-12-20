@@ -908,10 +908,12 @@ async function wavePoll() {
       $('w-read').textContent =
         `generator: ${g.rate} writes/s, ${g.writes} written, ` +
         `${g.errs} failed` +
-        // A STALL IS A FLAT STEP ON A SCOPE.  The longest gap is since the
-        // RA4M1's last report, about a second; the count is since Start.
+        // The tick interval is the hardware timer's jitter, since the
+        // RA4M1's last report, about a second.  A skipped tick found the
+        // previous write still running, so its point was dropped; counted
+        // since Start.
         (g.gaps !== undefined
-          ? `; longest gap ${g.gap_max_us} us, ${g.gaps} over 300 us`
+          ? `; longest tick ${g.gap_max_us} us, ${g.gaps} skipped`
           : '');
     } else {
       $('w-state').textContent = 'off';
@@ -1637,40 +1639,46 @@ async function refreshRunList() {
  * Plotting those on one axis would imply they are the same measurement at the
  * same resolution. They are not, so there are two charts.
  *
- * The converter chart plots a DELTA from each trace's own first sample, in
- * millikelvin. That is the honest form: a ratio of codes is a temperature
- * ratio with no calibration at all, so a change is fully meaningful while the
- * absolute value is not. The scale carries the slope's ~7% uncertainty, which
- * the axis label says.
+ * The converter chart plots ABSOLUTE degC. The sensor is proportional to
+ * absolute temperature, so T = 298 K x code / R0, where R0 is that
+ * converter's own code at 298.000 K from its board's record; /api/temp sends
+ * each slot's pair as `r0`. A converter still on the typical R0 reads 14 to
+ * 17 degC low and is labeled so.
  */
-const TEMP_MK_PER_CODE = 298000 / 2272596;   // ~131 uK, uncalibrated slope
+const TEMP_R0_TYPICAL = 2272596;
+const tempC = (code, r0) => code * 298 / r0 - 273.15;
 
 const tempState = { rows: [], slots: [], n: 0, lost: 0, periodMs: 0,
-                    open: false, base: {} };
+                    open: false, base: {}, r0: {} };
 
 function tempShow(t) {
   // THE HEADER LINE, so the number is readable without scrolling and without
-  // opening anything.  It reports a CHANGE SINCE THIS PAGE WAS OPENED rather
-  // than an absolute, because the converters have no absolute to report and
-  // the change is the useful quantity anyway: "has anything warmed while I
-  // have been watching" is the question a glance is asking.
+  // opening anything: the hottest converter die, absolute, and how far the
+  // hottest has moved since this page was opened, because "has anything
+  // warmed while I have been watching" is the question a glance is asking.
+  // The change is taken from the degC values, so each converter is on its
+  // own scale.
   const sub = $('t-sub');
   if (sub && t && t.conv && t.conv.length) {
-    let worst = 0;
+    let worst = 0, hot = null, typ = false;
     for (const c of t.conv) {
-      for (const [key, ok] of [['v', c.vok], ['i', c.iok]]) {
-        if (!ok || c[key] === null) continue;
+      for (const [key, ok, own] of [['vc', c.vok, c.vown], ['ic', c.iok, c.iown]]) {
+        if (!ok || typeof c[key] !== 'number') continue;
         const id = c.slot + key;
         if (tempState.base[id] === undefined) tempState.base[id] = c[key];
-        const d = (c[key] - tempState.base[id]) * TEMP_MK_PER_CODE;
+        const d = (c[key] - tempState.base[id]) * 1000;
         if (Math.abs(d) > Math.abs(worst)) worst = d;
+        if (hot === null || c[key] > hot) hot = c[key];
+        if (own === false) typ = true;
       }
     }
     const hc = (typeof t.host_die_c === 'number')
       ? t.host_die_c.toFixed(1) + ' °C' : '—';
+    const hs = (hot === null) ? '—'
+      : hot.toFixed(1) + ' °C' + (typ ? ' (typical R0)' : '');
     sub.textContent = (Math.abs(worst) < 50)
-      ? `dies steady, host ${hc}`
-      : `dies ${worst > 0 ? '+' : ''}${worst.toFixed(0)} mK, host ${hc}`;
+      ? `dies to ${hs}, steady, host ${hc}`
+      : `dies to ${hs}, ${worst > 0 ? '+' : ''}${worst.toFixed(0)} mK, host ${hc}`;
   }
 
   // THE SAME NUMBERS ON THE TRACE PANEL, for the mode that causes the
@@ -1685,11 +1693,11 @@ function tempShow(t) {
     } else {
       const parts = [];
       for (const c of t.conv) {
-        for (const [key, ok, lbl] of [['v', c.vok, 'V'], ['i', c.iok, 'I']]) {
-          if (!ok || c[key] === null) { parts.push(`s${c.slot} ${lbl} —`); continue; }
+        for (const [key, ok, lbl] of [['vc', c.vok, 'V'], ['ic', c.iok, 'I']]) {
+          if (!ok || typeof c[key] !== 'number') { parts.push(`s${c.slot} ${lbl} —`); continue; }
           const id = c.slot + key;
           if (tempState.base[id] === undefined) tempState.base[id] = c[key];
-          const d = (c[key] - tempState.base[id]) * TEMP_MK_PER_CODE;
+          const d = (c[key] - tempState.base[id]) * 1000;
           parts.push(`s${c.slot} ${lbl} ${d >= 0 ? '+' : ''}${d.toFixed(0)}`);
         }
       }
@@ -1735,9 +1743,15 @@ function tempShow(t) {
     add('slot ' + c.slot);
     // A code whose value check failed is shown WITH the code and marked, not
     // hidden - "the mode did not engage and this came back instead" is
-    // evidence. What it must never do is look like a temperature.
-    add(c.v === null ? '—' : String(c.v), !c.vok);
-    add(c.i === null ? '—' : String(c.i), !c.iok);
+    // evidence. What it must never do is look like a temperature, so it gets
+    // no degC.
+    const cell = (code, ok, deg, own) => {
+      if (code === null) return '—';
+      if (!ok || typeof deg !== 'number') return String(code);
+      return `${deg.toFixed(2)} °C${own === false ? ' (typical R0)' : ''} · ${code}`;
+    };
+    add(cell(c.v, c.vok, c.vc, c.vown), !c.vok);
+    add(cell(c.i, c.iok, c.ic, c.iown), !c.iok);
     add((c.vok ? '' : 'V not a temperature ') + (c.iok ? '' : 'I not a temperature'));
     tb.appendChild(tr);
   }
@@ -1752,6 +1766,12 @@ async function tempFetch() {
     tempState.periodMs = d.period_ms || 0;
     tempState.slots = [];
     for (let k = 0; k < 8; k++) if (d.slotmask & (1 << k)) tempState.slots.push(k);
+    // [slot, R0 voltage, R0 current, own voltage, own current]. An older
+    // host image sends none, and the typical stands, labeled.
+    tempState.r0 = {};
+    for (const e of (d.r0 || [])) {
+      tempState.r0[e[0]] = { V: e[1], I: e[2], ownV: e[3], ownI: e[4] };
+    }
     tempDraw();
   } catch (e) {
     const n = $('t-trendnote');
@@ -1788,15 +1808,18 @@ function tempDraw() {
   const series = [];
   tempState.slots.forEach((slot, ix) => {
     [['V', 2 + 2 * ix], ['I', 3 + 2 * ix]].forEach(([which, col]) => {
+      const e = tempState.r0[slot];
+      const r0 = (e && e[which] > 0) ? e[which] : TEMP_R0_TYPICAL;
+      const own = !!(e && e['own' + which]);
       const pts = [];
-      let base = null;
       for (const r of rows) {
         const v = r[col];
         if (v === null || v === undefined) continue;
-        if (base === null) base = v;
-        pts.push([r[0], (v - base) * TEMP_MK_PER_CODE]);
+        pts.push([r[0], tempC(v, r0)]);
       }
-      if (pts.length > 1) series.push({ label: `slot ${slot} ${which}`, pts });
+      if (pts.length > 1) {
+        series.push({ label: `slot ${slot} ${which}${own ? '' : ' (typical R0)'}`, pts });
+      }
     });
   });
 
@@ -1860,9 +1883,9 @@ function tempDraw() {
     wrap.appendChild(svg);
   };
 
-  panel('Converter dies - change from each trace’s first sample. ' +
-        'Slope is uncalibrated, so the mK scale carries about ±7%.',
-        series, 'mK', 0);
+  panel('Converter dies - absolute, from each converter’s own code at ' +
+        '298.000 K, set against a thermometer at a cold start.',
+        series, '°C', 2);
   panel('Host die - absolute, but quantized at about 1 °C, ' +
         'on a different board.',
         hostPts.length > 1 ? [{ label: 'host', pts: hostPts }] : [], '°C', 2);

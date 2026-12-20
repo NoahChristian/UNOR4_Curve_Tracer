@@ -205,10 +205,11 @@ true rather than latched once.
 // closes its burden onto the node.
 #define MON_MODE_ENABLES(m) ((m) != MON_MODE_METER_V && (m) != MON_MODE_TEMP)
 
-// Millikelvin per code, from the datasheet's nominal 1.40 mV/degC slope.
-// Carries that slope's uncertainty, which is a few percent on a CHANGE and
-// is why this is quoted as mK rather than to the code's 131 uK.
-#define MON_TEMP_MK_PER_CODE  (298000.0f / 2272596.0f)
+// Millikelvin per code comes from each converter's own R0 (its code at
+// 298.000 K, from the record), through linkTempMkPerCode(): the sensor is
+// proportional to absolute temperature, so 298000 / R0.  The typical R0
+// that stood here for all four read these converters' changes about 5 %
+// small.
 
 // The ammeter's admission test runs in the PUMP, not in monSet(), because it
 // needs a reading and a reading takes about half a second to arrive.  Doing
@@ -470,17 +471,20 @@ static void monPump(void) {
           gMonTBok[2] = (tb && tb->vok);
           gMonTBok[3] = (tb && tb->iok);
         }
-        const float K = MON_TEMP_MK_PER_CODE;
         MonSample *s = &gMonRing[gMonHead];
         s->t_ms = now;
         s->v  = (ta->vok && gMonTBok[0])
-              ? (float)(ta->vcode - gMonTB[0]) * K : NAN;
+              ? (float)(ta->vcode - gMonTB[0])
+                * linkTempMkPerCode(gMonSlot, false) : NAN;
         s->i  = (ta->iok && gMonTBok[1])
-              ? (float)(ta->icode - gMonTB[1]) * K : NAN;
+              ? (float)(ta->icode - gMonTB[1])
+                * linkTempMkPerCode(gMonSlot, true) : NAN;
         s->v2 = (tb && tb->vok && gMonTBok[2])
-              ? (float)(tb->vcode - gMonTB[2]) * K : NAN;
+              ? (float)(tb->vcode - gMonTB[2])
+                * linkTempMkPerCode(gMonRet, false) : NAN;
         s->i2 = (tb && tb->iok && gMonTBok[3])
-              ? (float)(tb->icode - gMonTB[3]) * K : NAN;
+              ? (float)(tb->icode - gMonTB[3])
+                * linkTempMkPerCode(gMonRet, true) : NAN;
 
         if (gMonLastMs) gMonPerMs = now - gMonLastMs;
         gMonLastMs = now;

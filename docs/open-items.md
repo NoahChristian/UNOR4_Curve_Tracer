@@ -38,27 +38,33 @@ Taken off this list; each result is in
   time between ticks measured 115 to 125 us, and 2 ticks in three minutes
   found the previous write still running.
 - **Notes from the RA4M1 reached the host cut to 14 or 15 characters.** The
-  UART driver does not refuse a transfer while one is in flight; its busy
-  check is compiled out with parameter checking. `linkTxPump()` now checks
-  the driver's unsent count first (`linktx.h`). Every note in the runs since
+  serial-port (universal asynchronous receiver-transmitter, UART) driver
+  does not refuse a transfer while one is in flight; its busy check is
+  compiled out with parameter checking. `linkTxPump()` now checks the
+  driver's unsent count first (`linktx.h`). Every note in the runs since
   arrived whole.
+- **Converter temperatures are absolute on the host.** Each converter's own
+  R0 from its record converts, T = 298 K × code / R0 (`linkTempC()` in
+  `esp32/esp32_host/link.cpp`); the one typical R0 that stood in for all four
+  read them 14 to 17 °C low and their changes about 5 % small. `/api/status`
+  gives `vc` and `ic` in °C per slot, `/api/temp` gives each slot's R0 pair
+  as `r0`, and the page's table and trend are in °C, labeling any converter
+  still on the typical. First reading, 2026-12-20, with the bench at 71 °F
+  (21.7 °C) by the user's thermometer and the stack powered for hours:
+  24.6 to 25.4 °C across the four converters, so 2.9 to 3.7 °C above room.
 
 ## Next firmware work
 
-- **Use the temperature codes on the host.** `MON_TEMP_MK_PER_CODE` in
-  `esp32/esp32_host/monitor.h` and `TEMP_MK_PER_CODE` in
-  `esp32/esp32_host/web/app.js` are one borrowed value, `298000 / 2272596`,
-  for all four converters, which reads these converters 14 to 17 °C low.
-  Each converter's own code is in its record and arrives on the `c` line, so
-  temperature can be absolute, `298 K × code / tdie_code`, and a change in it
-  is about 5 % larger than the borrowed slope reports (2272596 / 2157500 =
-  1.053 on slot 0's voltage converter). Until then every converter
-  temperature on the page and in a run is a **change**. Nothing converts the
-  RA4M1's own sensor codes yet either; the same pass can, with its reference
-  at 1.4930 V and the formula in the bench note, section 1.
-- **Failed DAC writes in a wave.** A failed point is retried at the next
-  tick, about 110 us later, and 20 in a row take the outputs safe, so the
-  output holds the old level one tick longer. Cause still unknown. What
+- **Check at the next host flash:** run metadata now records each card's R0
+  pair as `tdie_v` and `tdie_i`, so a stored run's `temp.csv` converts by
+  itself. Built, not yet on the board. Confirm a new run's `meta.json`
+  carries both.
+- **The RA4M1's own sensor codes are not converted** to °C anywhere yet. Its
+  reference is at 1.4930 V; the formula is in the bench note, section 1.
+- **Failed digital-to-analog converter (DAC) writes in a wave.** A failed
+  point is retried at the next tick, about 110 us later, and 20 in a row
+  take the outputs safe, so the output holds the old level one tick longer.
+  Cause still unknown. What
   2026-12-20 established, at 1 kHz ±5 V on slot 0 unless said (all but the
   last two points with the loop-paced writer the timer replaced):
   - **Rate swings from run to run**: 0 to 53 in about 600,000 writes under
@@ -74,10 +80,12 @@ Taken off this list; each result is in
     the loop already leaves at least 11 us.
   - **Not the size of the analog step.** Square waves stepping on every
     write, ±5 V and ±0.05 V, had 0 in about 725,000 and 740,000 writes.
-  - **Not, by this measurement, the SCL low time.** `Wire.setClock(400000)`
-    programs a bit rate low (BRL) of 16 at a 24 MHz peripheral clock
-    (PCLKB) with the noise filter on (function enable register ICFER 77): a
-    clock-line (SCL) low of about 0.85 us where fast mode asks for 1.3 us,
+  - **Not, by this measurement, the low time of the serial clock (SCL).**
+    On the Inter-Integrated Circuit (I2C) bus, `Wire.setClock(400000)`
+    programs a bit rate low (BRL) of 16 at a 24 MHz peripheral clock B
+    (PCLKB) with the noise filter on (the I2C function enable register
+    (ICFER) reads 77): an SCL low of about 0.85 us where fast mode asks for
+    1.3 us,
     so the bus runs out of spec at roughly 485 to 535 kHz. Sweeping BRL 16
     to 31 gave 0, 14, 0, 0, 0 failures in about 1.3 to 1.6 million writes
     each: no trend, and none at the core's own value. Running in spec
@@ -94,7 +102,7 @@ Taken off this list; each result is in
     particular codes do is not yet shown.
   - **For a scope or logic analyzer**: D7 pulses for 2 us after each failed
     write (and 10 us at a tick that found a write still running), so a
-    capture triggered on it shows SCL and the data line (SDA) of the failing
+    capture triggered on it shows SCL and the serial data (SDA) of the failing
     transfer just before the edge. Needs more capture depth than the bench
     scope has.
 
@@ -110,8 +118,9 @@ Taken off this list; each result is in
   (`sweep.cpp`), written after run 100 was recorded `clean` with slot 0's
   red jack on ground. No miswired run has been made since. Wiring is still
   not declared, so this verdict is the only check on it.
-- **Swap the two boards' DIP settings and boot.** The slot check reports
-  `unit_id` 1000 and 1001 on slots 0 and 1, which is check 1 of the
+- **Swap the two boards' dual in-line package (DIP) switch settings and
+  boot.** The slot check reports `unit_id` 1000 and 1001 on slots 0 and 1,
+  which is check 1 of the
   closeout note. Checks 5 (a swap: the ids follow the boards) and 6 (two
   boards on one setting: `rec` 2, refused) need boards moved and are not
   run.
@@ -120,12 +129,13 @@ Taken off this list; each result is in
   supply pair drive both cards, the voltmeter neither, the ammeter both — and
   the waveform holds its return card at 0 V, so the asymmetric case has no
   route through the web interface at all. `tools/pullfit.py` had to go at
-  the coprocessor over USB to take a measurement the instrument should be
-  able to take of itself.
+  the coprocessor over Universal Serial Bus (USB) to take a measurement the
+  instrument should be able to take of itself.
 - **Per-device power accounting beyond two cards.** The anchor and drift logic
   still assumes one swept axis.
-- `CLASS_GAIN` — op-amp open-loop gain and PSRR. Needs a buffering fixture, and
-  buffering rather than gain is the binding constraint: these SMUs have no
+- `CLASS_GAIN` — op-amp open-loop gain and power-supply rejection ratio
+  (PSRR). Needs a buffering fixture, and buffering rather than gain is the
+  binding constraint: these source-measure units (SMUs) have no
   high-impedance sense input, so a disabled channel used as a voltmeter loads
   the node with ~50 kΩ to 2.76 V.
 - **A second producer of step lists**, which is what would let the four
@@ -171,9 +181,10 @@ Taken off this list; each result is in
   edit to this copy; nothing can see the library moving on, so comparing
   against it stays a refresh-time step. The hazard and the refresh procedure
   are in [`tools/vendored.md`](../tools/vendored.md).
-- Slot presence is inferred from the EEPROM or DAC answering, because a
-  converter mid-conversion answers not acknowledged (NAK), so one absent ping
-  is not proof of an absent part.
+- Slot presence is inferred from the electrically erasable programmable
+  read-only memory (EEPROM) or DAC answering, because a converter
+  mid-conversion answers not acknowledged (NAK), so one absent ping is not
+  proof of an absent part.
 - **The slot check cannot see one case:** a calibrated board and a blank one
   on the same DIP setting, because the blank EEPROM's `0xFF` leaves the other
   record intact; the slot then reports one `unit_id` where two boards sit.

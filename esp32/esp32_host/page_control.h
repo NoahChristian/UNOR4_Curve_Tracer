@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "4e2b92d3"
-#define PAGE_CONTROL_BYTES 26357
+#define PAGE_CONTROL_BUILD "1fd3c186"
+#define PAGE_CONTROL_BYTES 26352
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -276,7 +276,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
   </table>
 
   <details id="t-details" class="fs">
-    <summary>Trend - change since this page was opened</summary>
+    <summary>Trend - absolute, the last two hours</summary>
     <p class="hint" id="t-trendnote">nothing logged yet.</p>
     <div id="t-trend"></div>
     <button type="button" id="btn-temp-refresh">Refresh trend</button>
@@ -589,7 +589,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.b103b3.js"></script>
+<script src="/a/app.8b8af4.js"></script>
 </body>
 </html>
 )HTMLTPL";

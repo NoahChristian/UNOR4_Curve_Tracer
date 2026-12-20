@@ -103,7 +103,7 @@ an LTC6655-3.3 reference.
 | Disabled-output impedance | 47.47 kΩ slot 0, 48.02 kΩ slot 1 | **measured**, `docs/pull-impedance-2026-11-23.md`; slot 1 `docs/bench-2026-12-18.md` §3 |
 | Disabled-output pull current | 58 µA into ground | **measured**, same fit |
 | Converter die temperature | reads on all four; **5–30 mK** repeatability, n=8 | **measured**, `docs/converter-die-temp-2026-11-24.md` |
-| Converter die, absolute | each converter's code at 298 K, in its board's record | **measured**, cold start against a thermometer, `docs/bench-2026-12-18.md` §1; the host still converts with one borrowed R0, 14 to 17 °C low |
+| Converter die, absolute | each converter's code at 298 K, in its board's record | **measured**, cold start against a thermometer, `docs/bench-2026-12-18.md` §1; the host converts with each converter's own, T = 298 K × code / R0 (`linkTempC()`), and labels a converter still on the typical R0, which reads 14 to 17 °C low |
 | RA4M1 internal reference | 1.4930 V | **measured**, same cold start, with the manual's typical sensor slope |
 | Self-linearity, both channels summed | 44.5 µV RMS over 24 V, about 2 ppm of span | **measured**, run 101, `docs/bench-2026-12-18.md` §5 |
 | Waveform write rate | at most one DAC write per tick of at least 110 µs, about 9,090/s, at 400 kHz; ticks 115–125 µs apart at worst | **measured** 2026-12-20, `Details.md`, "As a waveform generator" |

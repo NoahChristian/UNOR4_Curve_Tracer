@@ -196,6 +196,15 @@ static void onCal(char *cur) {
   c->i_meas_rout   = ir;
   c->i_meas_offset = (int32_t)io;
 
+  // Each converter's temperature code at 298.000 K, appended after the
+  // check.  Optional, so an older RA4M1 image still parses; absent, the
+  // typical from smuCalDefaults() stands, and linkTempOwn() says so.
+  int32_t tv = 0, ti = 0;
+  if (tokI32(&cur, &tv) && tokI32(&cur, &ti) && tv > 0 && ti > 0) {
+    c->tdie_vadc_code = tv;
+    c->tdie_iadc_code = ti;
+  }
+
   gCalChk[slot] = (uint16_t)chk;
   // VALID MEANS THE SLAVE'S OWN SELF-CHECK PASSED, not merely that the line
   // parsed.  A cal record with a flipped bit parses perfectly and then
@@ -587,6 +596,23 @@ bool linkCalValid(uint8_t slot) {
 }
 uint16_t linkCalSelfCheck(uint8_t slot) {
   return slot < LINK_MAX_SLOTS ? gCalChk[slot] : 0xFFFF;
+}
+
+int32_t linkTempR0(uint8_t slot, bool current) {
+  if (slot >= LINK_MAX_SLOTS) return SMU_TDIE_TYPICAL;
+  const int32_t r0 = current ? gCal[slot].tdie_iadc_code
+                             : gCal[slot].tdie_vadc_code;
+  return r0 > 0 ? r0 : SMU_TDIE_TYPICAL;
+}
+bool linkTempOwn(uint8_t slot, bool current) {
+  return linkTempR0(slot, current) != SMU_TDIE_TYPICAL;
+}
+float linkTempC(uint8_t slot, bool current, int32_t code) {
+  return (float)((double)code * 298.0 / (double)linkTempR0(slot, current)
+                 - 273.15);
+}
+float linkTempMkPerCode(uint8_t slot, bool current) {
+  return (float)(298000.0 / (double)linkTempR0(slot, current));
 }
 bool linkUnitKnown(uint8_t slot) {
   return slot < LINK_MAX_SLOTS && gUnitKnown[slot];

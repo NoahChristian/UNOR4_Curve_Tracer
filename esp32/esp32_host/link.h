@@ -164,11 +164,25 @@ uint8_t  linkSlotCount(void);
 
 // The cal record for one slot, as the slave read it from that board's EEPROM.
 // The host uses it ONLY to predict code ranges for its gates - it never
-// converts a reading - so there is one definition of the transform and two
+// converts a voltage or current reading - so there is one definition of the transform and two
 // users of it, not two copies.
 const SmuCal *linkCal(uint8_t slot);
 bool     linkCalValid(uint8_t slot);
 uint16_t linkCalSelfCheck(uint8_t slot);
+
+// CONVERTER TEMPERATURE, from each converter's own code at 298.000 K (its R0,
+// in the record as tdie_vadc_code / tdie_iadc_code).  The converters' sensor
+// is proportional to absolute temperature, so T = 298 K x code / R0.
+// current: false for the voltage converter, true for the current one.
+// linkTempOwn() is false while the record carries the typical,
+// SMU_TDIE_TYPICAL, which reads these converters 14 to 17 degC low
+// (docs/bench-2026-12-18.md, section 1); the provenance bits are not sent
+// to the host, so the typical value itself is the test.
+#define SMU_TDIE_TYPICAL 2272596L
+int32_t  linkTempR0(uint8_t slot, bool current);
+bool     linkTempOwn(uint8_t slot, bool current);
+float    linkTempC(uint8_t slot, bool current, int32_t code);
+float    linkTempMkPerCode(uint8_t slot, bool current);
 
 // Which board is at a slot, from the slave's `u` line: the record state
 // (SMU_REC_* in shared/smuio.h - 0 blank, 1 real, 2 corrupt, 3 unread) and

@@ -165,11 +165,8 @@ The main ones:
 
 - The two tempco coefficients are placeholders, so absolute °C and °C/W
   figures carry ≥10% systematic error. Time constants are unaffected.
-- Converter temperatures are still shown as changes. Each converter's code at
-  a known temperature is now in its board's EEPROM, and the host does not use
-  it yet.
-- A few DAC writes fail in a wave, up to about 1 in 8,000, for a reason not
-  yet known. Each is retried about 100 us later.
+- A few DAC writes fail in a wave, about 1 in 30,000 to 1 in 60,000, for a
+  reason not yet known. Each is retried at the next tick, about 110 us later.
 - The RA4M1's stack peaks 432 bytes past its 1 KB block, into unused heap.
 - A miswired self-linearity run has not yet been seen to read `invalid`.
 - There is no live-trace mode that drives one card while another only watches.

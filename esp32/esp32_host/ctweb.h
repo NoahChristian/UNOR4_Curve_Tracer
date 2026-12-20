@@ -549,8 +549,10 @@ static void ctwebRoutes(WebServer &server) {
   server.on("/api/status", HTTP_GET, []() {
     // +health block, +the temperature block, which grew from one number to
     // the newest trend sample: five sensors, their validity flags and the
-    // sample's age.  About 220 bytes at two slots and ~700 at eight.
-    char b[2176];
+    // sample's age, and now each converter in degC with whether its own R0
+    // is known.  About 360 bytes at two slots and ~1,300 at eight, on a
+    // status of about 1 kB without it.
+    char b[2560];
     int n = 0;
     ctStatusBody(b, sizeof(b), &n);
     ctSendJson(200, b, n, sizeof(b));
@@ -577,12 +579,27 @@ static void ctwebRoutes(WebServer &server) {
                       "{\"period_ms\":%lu,\"ring\":%u,\"n\":%u,"
                       "\"samples\":%lu,\"lost\":%lu,\"slotmask\":%u,"
                       "\"units\":{\"host_c\":\"degC\",\"conv\":\"code\",\"mcu\":\"code\"},"
-                      "\"mcu_cal125\":%ld,"
-                      "\"rows\":[",
+                      "\"mcu_cal125\":%ld,",
                       (unsigned long)THERM_PERIOD_MS, (unsigned)THERM_RING,
                       (unsigned)cnt, (unsigned long)gThermTaken,
                       (unsigned long)gThermLost, (unsigned)mask,
                       (long)(linkMcuTemp() ? linkMcuTemp()->cal125 : -1));
+    // Each present slot's R0 pair, the code at 298.000 K for its voltage and
+    // current converter, and whether each is the board's own or the typical:
+    // the rows stay codes, and this is what turns them into degC,
+    // T = 298 K x code / R0.
+    hn += snprintf(h + hn, sizeof(h) - hn, "\"r0\":[");
+    bool firstR0 = true;
+    for (uint8_t k = 0; k < LINK_MAX_SLOTS; k++) {
+      if (!(mask & (1u << k))) continue;
+      hn += snprintf(h + hn, sizeof(h) - hn, "%s[%u,%ld,%ld,%s,%s]",
+                     firstR0 ? "" : ",", (unsigned)k,
+                     (long)linkTempR0(k, false), (long)linkTempR0(k, true),
+                     linkTempOwn(k, false) ? "true" : "false",
+                     linkTempOwn(k, true) ? "true" : "false");
+      firstR0 = false;
+    }
+    hn += snprintf(h + hn, sizeof(h) - hn, "],\"rows\":[");
     gCtSrv->sendContent(h, hn);
 
     char out[512];

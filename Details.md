@@ -609,7 +609,9 @@ Four modes, and the only difference between them is which cards are enabled.
 | thermometer | off | off |
 
 The thermometer traces the four converters' own die temperature instead of the
-device, in millikelvin from the start of the trace. It enables nothing, so it
+device, in millikelvin from the start of the trace, each converter on its own
+scale (298000 mK / R0 per code). The temperature section shows them absolute,
+in °C. It enables nothing, so it
 is not asked for a voltage **or** for a current limit — a mode that closes no
 output has no current to limit, and refusing a request over a field that mode
 ignores teaches a rule that is not true.
@@ -861,8 +863,10 @@ places.
 - **`temp.csv`** holds the run's temperature anchors on a 30 s clock, plus the
   first point, and a final one taken after the last point, timed steps
   included. Converter temperatures are stored **as codes**; a ratio of codes
-  is already a temperature ratio, and each board's record now holds its
-  converters' codes at 298 K, which makes one absolute. The RA4M1's die and
+  is already a temperature ratio, and each converter's code at 298 K makes
+  one absolute: T = 298 K × code / R0. `meta.json` carries each card's R0
+  pair as `tdie_v` and `tdie_i` (runs recorded after 2026-12-20; for older
+  runs, `GET /api/temp` gives the current ones as `r0`). The RA4M1's die and
   reference codes end every row (`mcu_tcode`, `mcu_refcode`, `mcu_cal125`,
   `mcu_ok`). A 404 means never sampled, which is normal for a short run. A
   missing anchor never fails a run.

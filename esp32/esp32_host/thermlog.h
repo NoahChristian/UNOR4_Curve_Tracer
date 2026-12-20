@@ -225,12 +225,26 @@ static int thermLatestJson(char *b, size_t cap) {
   bool first = true;
   for (uint8_t i = 0; i < LINK_MAX_SLOTS; i++) {
     if (!(s->slotmask & (1u << i))) continue;
+    const bool vok = s->okmask & (1u << (2 * i));
+    const bool iok = s->okmask & (1u << (2 * i + 1));
+    // vc / ic: absolute degC from each converter's own R0, null where the
+    // value check failed.  vown / iown: false while the record carries the
+    // typical R0, which reads these converters 14 to 17 degC low.
+    char vc[16], ic[16];
+    if (vok) snprintf(vc, sizeof(vc), "%.3f",
+                      (double)linkTempC(i, false, s->vcode[i]));
+    else     snprintf(vc, sizeof(vc), "null");
+    if (iok) snprintf(ic, sizeof(ic), "%.3f",
+                      (double)linkTempC(i, true, s->icode[i]));
+    else     snprintf(ic, sizeof(ic), "null");
     n += snprintf(b + n, cap - n,
-                  "%s{\"slot\":%u,\"v\":%ld,\"i\":%ld,\"vok\":%s,\"iok\":%s}",
+                  "%s{\"slot\":%u,\"v\":%ld,\"i\":%ld,\"vok\":%s,\"iok\":%s,"
+                  "\"vc\":%s,\"ic\":%s,\"vown\":%s,\"iown\":%s}",
                   first ? "" : ",", (unsigned)i,
                   (long)s->vcode[i], (long)s->icode[i],
-                  (s->okmask & (1u << (2 * i))) ? "true" : "false",
-                  (s->okmask & (1u << (2 * i + 1))) ? "true" : "false");
+                  vok ? "true" : "false", iok ? "true" : "false", vc, ic,
+                  linkTempOwn(i, false) ? "true" : "false",
+                  linkTempOwn(i, true) ? "true" : "false");
     first = false;
   }
   return n + snprintf(b + n, cap - n, "]}");
