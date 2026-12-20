@@ -59,27 +59,34 @@ Taken off this list; each result is in
   the page shows it beside the host die and in the trend. It reproduces the
   cold start's 20.56 °C from that sample's codes, and read 27.6 °C with the
   room at 21.7 °C.
+- **The Inter-Integrated Circuit (I2C) bus runs in spec while a wave
+  runs**: a bit rate low (BRL) of 28 after `Wire.setClock(400000)`, a
+  serial clock (SCL) low of about 1.33 us. The tick went from
+  at least 110 to at least 130 us to fit the longer write; an 8 Hz
+  ±12.5 V triangle wrote on every one of 234,000 ticks with none skipped.
+  The top frequency came down from 5,000 to 3,800 Hz, two points a cycle;
+  5,000 had been accepted while the old tick gave it only 1.8, so it
+  aliased.
+- **Run metadata records each card's R0 pair** as `tdie_v` and `tdie_i`, so
+  a stored run's `temp.csv` converts by itself. Seen in run 102 (a 5-point
+  diode-class sweep into 10 kΩ on slot 0): both pairs, equal to the records.
 
 ## Next firmware work
 
-- **Check at the next run:** run metadata now records each card's R0 pair
-  as `tdie_v` and `tdie_i`, so a stored run's `temp.csv` converts by
-  itself. On the board since 2026-12-20 and not yet seen in a run's
-  `meta.json`.
 - **The RA4M1's die reference is this board's alone.** `LINK_MCU_VREF`,
   1.4930 V in `esp32/esp32_host/link.h`, came from one cold start, and the
   part allows 1.36 to 1.50 V, about ±14 °C. Another UNO R4 reads wrong by up
   to that until it has its own cold start; nothing stores the value on the
   board it belongs to.
 - **Failed digital-to-analog converter (DAC) writes in a wave.** A failed
-  point is retried at the next tick, about 110 us later, and 20 in a row
+  point is retried at the next tick, about 130 us later, and 20 in a row
   take the outputs safe, so the output holds the old level one tick longer.
   Cause still unknown. What
   2026-12-20 established, at 1 kHz ±5 V on slot 0 unless said (all but the
   last two points with the loop-paced writer the timer replaced):
   - **Rate swings from run to run**: 0 to 53 in about 600,000 writes under
     the same conditions, and 351 in 50.9 million over one 90-minute run.
-  - **Each failure is a full-length transfer**, about 99 us, that
+  - **Each failure is a full-length transfer**, about 99 us at BRL 16, that
     `endTransmission()` reports as aborted (code 2). The address is
     accepted; the refusal comes at or near the last byte.
   - **They lock onto one point of the wave.** Within a run nearly every
@@ -95,12 +102,12 @@ Taken off this list; each result is in
     programs a bit rate low (BRL) of 16 at a 24 MHz peripheral clock B
     (PCLKB) with the noise filter on (the RA4M1's I2C function enable
     register (ICFER) reads 77): an SCL low of about 0.85 us where fast mode
-    asks for 1.3 us,
-    so the bus runs out of spec at roughly 485 to 535 kHz. Sweeping BRL 16
-    to 31 gave 0, 14, 0, 0, 0 failures in about 1.3 to 1.6 million writes
-    each: no trend, and none at the core's own value. Running in spec
-    (BRL 28, about 1.33 us) is still worth doing; it costs about 14% of the
-    write rate.
+    asks for 1.3 us, so the bus ran out of spec at roughly 485 to 535 kHz.
+    Sweeping BRL 16 to 31 gave 0, 14, 0, 0, 0 failures in about 1.3 to 1.6
+    million writes each: no trend, and none at the core's own value.
+  - **In spec did not change them either.** A wave now runs at BRL 28
+    (about 1.33 us low): 11 in 361,000 writes on the 1 kHz sine. A failed
+    transfer now takes about 133 us, against a tick of at least 130 us.
   - **The LTC2655 cannot be read back**, so whether a refused write landed
     is not known.
   - **The timer did not change them.** Timer-paced, one minute each: 17 in
@@ -128,12 +135,11 @@ Taken off this list; each result is in
   (`sweep.cpp`), written after run 100 was recorded `clean` with slot 0's
   red jack on ground. No miswired run has been made since. Wiring is still
   not declared, so this verdict is the only check on it.
-- **Swap the two boards' dual in-line package (DIP) switch settings and
-  boot.** The slot check reports `unit_id` 1000 and 1001 on slots 0 and 1,
-  which is check 1 of the
-  closeout note. Checks 5 (a swap: the ids follow the boards) and 6 (two
-  boards on one setting: `rec` 2, refused) need boards moved and are not
-  run.
+- **Put both boards on one dual in-line package (DIP) switch setting and
+  boot**, to see the collision refused: `rec` 2, outputs not enabled (check
+  6 of the closeout note). The slot check reports `unit_id` 1000 and 1001 on
+  slots 0 and 1 today (check 1). The swap test, check 5, is dropped: the
+  slot check is for collisions, not for following a board that moved.
 - **A mode that drives one card while another only watches**, which is what
   the plan called `ROLE_PROBE`. Every live-trace mode is symmetric — the
   supply pair drive both cards, the voltmeter neither, the ammeter both — and
@@ -165,10 +171,10 @@ Taken off this list; each result is in
   about 1,170 bytes, and the rest is the C library's `snprintf` under the
   vendored identity core. Getting under 1,024 needs that core to use less
   stack, which is an upstream change.
-- **A fast wave is a staircase.** One DAC write per tick of at least 110 us,
-  about 9,090 a second, is the limit at 400 kHz, so a 1 kHz sine gets 9
-  points a cycle, about 2 effective bits, and each point is held until the
-  next. A wave
+- **A fast wave is a staircase.** One DAC write per tick of at least 130 us,
+  about 7,690 a second, is the limit at 400 kHz in spec, so a 1 kHz sine
+  gets 7 points a cycle, about 2 effective bits, and each point is held
+  until the next; the top frequency is 3,800 Hz, two points a cycle. A wave
   keeps full DAC resolution only while it moves less than one code per write
   (Details.md, "As a waveform generator"). Above that, smoothing needs an
   analog low-pass filter on the output, which is a hardware change.

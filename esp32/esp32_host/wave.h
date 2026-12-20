@@ -28,7 +28,7 @@
 #include "monitor.h"
 
 #define WAVE_F_MIN      0.01f
-#define WAVE_F_MAX      5000.0f
+#define WAVE_F_MAX      3800.0f      // two points a cycle on the RA4M1's 130 us tick
 #define WAVE_V_MAX      12.5f        // the envelope every other mode uses
 #define WAVE_ILIM_MIN   0.001f
 #define WAVE_ILIM_MAX   0.040f
@@ -81,7 +81,7 @@ static const char *waveStart(uint8_t slot, uint8_t ret, uint8_t shape,
     return "slot and ret must be two different cards that are present";
   }
   if (shape >= WAVE_N_SHAPES) return "unknown shape";
-  if (!(freq >= WAVE_F_MIN && freq <= WAVE_F_MAX)) return "freq must be 0.01..5000 Hz";
+  if (!(freq >= WAVE_F_MIN && freq <= WAVE_F_MAX)) return "freq must be 0.01..3800 Hz";
   if (!(amp > 0.0f && amp <= WAVE_V_MAX)) return "amp must be above 0 and at most 12.5 V";
   if (!(ilim >= WAVE_ILIM_MIN && ilim <= WAVE_ILIM_MAX)) return "ilim must be 0.001..0.040 A";
   if (!(tau >= 0.01f && tau <= 10.0f)) return "tau must be 0.01..10 half-periods";

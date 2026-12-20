@@ -106,7 +106,7 @@ an LTC6655-3.3 reference.
 | Converter die, absolute | each converter's code at 298 K, in its board's record | **measured**, cold start against a thermometer, `docs/bench-2026-12-18.md` §1; the host converts with each converter's own, T = 298 K × code / R0 (`linkTempC()`), and labels a converter still on the typical R0, which reads 14 to 17 °C low |
 | RA4M1 die, absolute | internal reference 1.4930 V, set against a thermometer; slope −3.65 mV/°C | reference **measured** at one cold start on this board (`LINK_MCU_VREF`, `linkMcuTempC()`), slope **typical**; about 0.09 °C a code |
 | Self-linearity, both channels summed | 44.5 µV RMS over 24 V, about 2 ppm of span | **measured**, run 101, `docs/bench-2026-12-18.md` §5 |
-| Waveform write rate | at most one DAC write per tick of at least 110 µs, about 9,090/s, at 400 kHz; ticks 115–125 µs apart at worst | **measured** 2026-12-20, `Details.md`, "As a waveform generator" |
+| Waveform write rate | at most one DAC write per tick of at least 130 µs, about 7,690/s, at 400 kHz with the clock-low time in spec (a bit rate low (BRL) of 28); ticks at most 143 µs apart, measured 2026-12-20 | **measured**, `Details.md`, "As a waveform generator" |
 | Converter warming, 39 s sweep | **+0.6 to +1.6 K**, I converters ~2× the V converters | **measured**, `docs/anchor-temp-2026-11-24.md` |
 | Host die temperature | ~1 °C quantization | **measured**, 82 samples, `docs/die-temperature-2026-11-23.md` §1 |
 | `Tm` group, 2 slots | 550 ms, four conversion windows | **measured**, `docs/converter-die-temp-2026-11-24.md` |

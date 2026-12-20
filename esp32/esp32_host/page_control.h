@@ -15,7 +15,7 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "bc4dc711"
+#define PAGE_CONTROL_BUILD "90c7f3cc"
 #define PAGE_CONTROL_BYTES 26324
 #define PAGE_CONTROL_DYNAMIC 1
 
@@ -206,7 +206,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
         <option value="ramp">ramp - rising sawtooth</option>
       </select></label>
     <label>Frequency (Hz) <input id="w-freq" value="10">
-      <span class="hint" id="w-freqhint">0.01 to 5000</span></label>
+      <span class="hint" id="w-freqhint">0.01 to 3800</span></label>
     <label>Range
       <select id="w-mode">
         <option value="uni" selected>0 to +amplitude</option>
@@ -589,7 +589,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.8b62a5.js"></script>
+<script src="/a/app.88da2f.js"></script>
 </body>
 </html>
 )HTMLTPL";

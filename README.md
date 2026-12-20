@@ -98,10 +98,10 @@ supply, a voltmeter, an ammeter, and a thermometer that reads the converters'
 own die temperature. Each card's resistance, V/I with its noise spread, is in
 `/api/smu` and in every run's points, checked against 0.01 % resistors. And
 the page has a **waveform generator**:
-sine, triangle, square, exponential or ramp from 0.01 Hz to 5 kHz on one
+sine, triangle, square, exponential or ramp from 0.01 Hz to 3.8 kHz on one
 card, up to ±12.5 V, with nothing measured while it runs. A slow wave keeps
 the full resolution of the digital-to-analog converter (DAC); a fast one is
-a staircase of up to about 9,000 points a second, paced by a hardware timer.
+a staircase of up to about 7,700 points a second, paced by a hardware timer.
 
 ## Hardware
 
@@ -166,7 +166,7 @@ The main ones:
 - The two tempco coefficients are placeholders, so absolute °C and °C/W
   figures carry ≥10% systematic error. Time constants are unaffected.
 - A few DAC writes fail in a wave, about 1 in 30,000 to 1 in 60,000, for a
-  reason not yet known. Each is retried at the next tick, about 110 us later.
+  reason not yet known. Each is retried at the next tick, about 130 us later.
 - The RA4M1's stack peaks 432 bytes past its 1 KB block, into unused heap.
 - A miswired self-linearity run has not yet been seen to read `invalid`.
 - There is no live-trace mode that drives one card while another only watches.

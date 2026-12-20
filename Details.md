@@ -736,7 +736,7 @@ converter read holds the bus for about 160 ms, which would stall the wave.
 | `on` | 1 starts, 0 stops |
 | `slot`, `ret` | the driven card, and the card held at 0 V (default: the other) |
 | `shape` | `sine`, `triangle`, `square`, `exp` or `ramp` |
-| `freq` | 0.01 to 5000 Hz |
+| `freq` | 0.01 to 3800 Hz |
 | `amp` | peak volts, at most 12.5 |
 | `mode` | `uni`: 0 to `amp`; `bi`: −`amp` to +`amp` |
 | `ilim` | 0.001 to 0.040 A, both cards |
@@ -750,31 +750,33 @@ writes per second over the last second, and failed writes.
   span.
 - **A hardware timer sets the pace.** Each tick computes one point and
   starts its write, a four-byte write to the digital-to-analog converter
-  (DAC) that takes about 99 us at the 400 kHz the bus runs at during a wave
-  (100 kHz after). The tick is at least 110 us, so at most about 9,090
-  points a second. Nothing the RA4M1's main loop does reaches the output's
-  timing; before the timer, the loop held the output flat for up to about
-  390 us at a time between bursts of writes.
+  (DAC) that takes up to about 130 us while a wave runs (the bus at 400 kHz
+  with its clock-low time in spec, then back to 100 kHz). The tick is at
+  least 130 us, so at most about 7,690 points a second. Nothing the RA4M1's
+  main loop does reaches the output's timing; before the timer, the loop
+  held the output flat for up to about 390 us at a time between bursts of
+  writes.
 - **From 9 Hz up, every cycle has a whole number of points.** The tick is
-  stretched, by less than a factor of two, to fit: a 1 kHz sine gets 9
-  points a cycle on a 111 us tick, a 4 kHz square 2 on a 125 us tick. So
-  every cycle is drawn from the same points. Below 9 Hz the tick is 110 us
-  and there are too many points a period for where they fall to show. A
-  fast wave is still coarse: 9 points a cycle is about 2 effective bits.
+  stretched, by less than a factor of two, to fit: a 1 kHz sine gets 7
+  points a cycle on a 143 us tick. So every cycle is drawn from the same
+  points. Below 9 Hz the tick is 130 us and there are too many points a
+  period for where they fall to show. **The top frequency is 3,800 Hz**,
+  two points a cycle; above that a cycle cannot hold two. A fast wave is
+  still coarse: 7 points a cycle is about 2 effective bits.
 - **A held level costs nothing.** A tick whose point equals the last skips
-  its write. Measured 2026-12-20: a 1 kHz sine wrote 7,999 times a second,
-  8 a cycle, because the two points either side of its peak are equal; a
-  4 kHz square wrote 8,000, every tick.
+  its write. Measured 2026-12-20: a 1 kHz sine wrote 6,000 times a second,
+  6 a cycle, because the two points either side of its peak are equal; an
+  8 Hz ±12.5 V triangle wrote 7,692, every tick, with none skipped for a
+  write still running.
 - **Every point is computed at the moment it is written**, not looked up, so
   a slow wave steps one DAC code at a time and keeps the converter's
   resolution. That holds while the steepest slope moves less than one code
-  (0.686 mV) per write: about 1.1 Hz for a ±1 V sine, 0.2 Hz at ±5 V, 0.09 Hz
-  at ±12.5 V. Measured 2026-12-19: a 1 Hz ±1 V sine wrote 5,817 times a
-  second, one per code. The page's frequency hint says which side of that
+  (0.686 mV) per write: about 0.84 Hz for a ±1 V sine, 0.17 Hz at ±5 V,
+  0.07 Hz at ±12.5 V. The page's frequency hint says which side of that
   line a setting is on.
 - **Above that line a scope shows a staircase**, and that is the waveform,
   not a fault: the output stage follows each step and holds it until the
-  next write, one tick later: 111 us at 1 kHz. Firmware cannot add points,
+  next write, one tick later: 143 us at 1 kHz. Firmware cannot add points,
   because the bus is already at the parts' rated 400 kHz. A smooth fast wave
   needs an analog low-pass filter between the output and the load, with its
   corner between the wave and the write rate: one resistor-capacitor stage

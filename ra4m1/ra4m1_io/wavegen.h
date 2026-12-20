@@ -54,12 +54,23 @@
 // on the loop's next pass.
 
 #define WAVE_PHASE_BITS   40          // phase accumulator: one period = 2^40
-#define WAVE_TICK_MIN_US  110.0       // a write takes about 99 us
+#define WAVE_TICK_MIN_US  130.0       // a write takes about 117 us at WAVE_I2C_BRL
 #define WAVE_LOCK_HZ      9.0f        // whole points per period at or above this
 #define WAVE_FAIL_MAX     20          // consecutive failed writes before safe
 #define WAVE_TIMER_IPL    14          // below I2C (12), so it never delays a transfer
 #define WAVE_I2C_FAST     400000UL
 #define WAVE_I2C_NORMAL   100000UL
+
+// THE SCL LOW TIME, IN SPEC.  Wire.setClock(400000) programs a bit rate low
+// (BRL) of 16 at the 24 MHz PCLKB, with the noise filter on: an SCL low of
+// about 0.85 us, where fast mode and the LTC2655 and LTC4316 all ask for at
+// least 1.3 us, so the bus ran at roughly 485 to 535 kHz.  BRL 28 gives
+// (28 + 3 + 1) / 24 MHz = 1.33 us.  The core's setClock() has only fixed
+// presets, so the register is written after it.  The top three bits of
+// ICBRL read as 1.  A sweep of BRL 16 to 31 showed no link to the failed
+// writes (docs/open-items.md); this is for margin, and costs about 14 % of
+// the write rate.
+#define WAVE_I2C_BRL      28
 #define WAVE_TRIG_PIN     7           // scope trigger: D7, unused by the cards
 
 // THE DRIVER'S HANDLE AND STATUS, from inside the core's Wire object.  Both
@@ -330,7 +341,7 @@ static void waveStart(char **cur) {
     return;
   }
   if (shape < 0 || shape >= WAVE__COUNT) { note("A refused: shape 0..4"); return; }
-  if (!(f >= 0.01f && f <= 20000.0f)) { note("A refused: freq 0.01..20000 Hz"); return; }
+  if (!(f >= 0.01f && f <= 1e6f / (2.0f * (float)WAVE_TICK_MIN_US))) { note("A refused: freq 0.01 Hz to two points a cycle"); return; }
   if (!(vhi > vlo)) { note("A refused: v_hi must be above v_lo"); return; }
   if (!(ilim > 0.0f)) { note("A refused: ilim must be above 0"); return; }
   if (!(tau >= 0.01f && tau <= 10.0f)) { note("A refused: tau 0.01..10"); return; }
@@ -402,6 +413,7 @@ static void waveStart(char **cur) {
   // The bus at 400 kHz, and the DAC's address set once: every write the
   // interrupt starts goes to the same converter.
   Wire.setClock(WAVE_I2C_FAST);
+  R_IIC1->ICBRL = (uint8_t)(0xE0 | (WAVE_I2C_BRL & 0x1F));
   R_IIC_MASTER_SlaveAddressSet(waveI2c(), gW.dac, I2C_MASTER_ADDR_MODE_7BIT);
 
   gTxBytes = 0;

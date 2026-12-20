@@ -765,10 +765,14 @@ async function monPoll() {
  * generator's own count of writes. */
 const waveState = { on: false, dirty: false };
 
-// Measured 2026-12-19 at the 400 kHz bus a wave runs on: about 10,000
-// writes per second, whatever the shape.  The RA4M1 computes every point,
-// so there is no table; WAVE_N is only how finely the preview is drawn.
-const WAVE_RATE = 10000;
+// The RA4M1 writes one point per timer tick of at least WAVE_TICK_US
+// (WAVE_TICK_MIN_US in ra4m1/ra4m1_io/wavegen.h), and from WAVE_LOCK_HZ up
+// stretches the tick so a cycle holds a whole number of points.  It
+// computes every point, so there is no table; WAVE_N is only how finely the
+// preview is drawn.
+const WAVE_TICK_US = 130;
+const WAVE_LOCK_HZ = 9;
+const WAVE_RATE = 1e6 / WAVE_TICK_US;
 const WAVE_N = 256;
 // One DAC step at the output, nominal (Details.md, the calibration record).
 const WAVE_LSB_V = 0.000686;
@@ -849,16 +853,16 @@ function fmtPeriod(s) {
   return `${(s * 1e6).toPrecision(3)} us`;
 }
 
-// What a frequency costs in resolution.  The bus writes about WAVE_RATE
-// points a second, so the largest step between two writes is the shape's
-// steepest slope times the time between them.  At one DAC code or less the
-// output walks through every code and keeps the converter's resolution.
-// A held level costs no bus time, so a square wave needs only its edges.
+// What a frequency costs in resolution.  The largest step between two
+// writes is the shape's steepest slope times the time between them.  At one
+// DAC code or less the output walks through every code and keeps the
+// converter's resolution.  A held level costs no bus time, so a square wave
+// needs only its edges.
 function waveHint() {
   const p = waveParams();
   // style.display, not .hidden: the grid's label rule overrides [hidden].
   $('w-taurow').style.display = p.shape === 'exp' ? '' : 'none';
-  let h = '0.01 to 5000';
+  let h = '0.01 to 3800';
   if (isFinite(p.freq) && p.freq > 0 && isFinite(p.amp) && p.amp > 0) {
     if (p.shape === 'square') {
       h = 2 * p.freq <= WAVE_RATE ? 'both edges every period'
@@ -874,13 +878,16 @@ function waveHint() {
                            waveShapeAt(p.shape, x0, tau)) * 4096;
         if (k < 4095 || p.shape !== 'ramp') slope = Math.max(slope, d);
       }
+      // Points per cycle as the RA4M1 plans them: whole from WAVE_LOCK_HZ up.
+      const ppp = WAVE_RATE / p.freq;
+      const n = p.freq >= WAVE_LOCK_HZ ? Math.floor(ppp) : ppp;
       const codes = (p.hi - p.lo) / WAVE_LSB_V;
-      const step = codes * slope * p.freq / WAVE_RATE;
-      const n = Math.floor(WAVE_RATE / p.freq);
+      const step = codes * slope / n;
       h = step <= 1
         ? 'every DAC code: full resolution'
-        : `about ${n} points a period, steps of up to ` +
-          `${Math.ceil(step)} codes; the bus tops out near ${WAVE_RATE} writes/s`;
+        : `${p.freq >= WAVE_LOCK_HZ ? '' : 'about '}${Math.floor(n)} points ` +
+          `a cycle, steps of up to ${Math.ceil(step)} codes; at most ` +
+          `${Math.round(WAVE_RATE)} writes/s`;
     }
   }
   $('w-freqhint').textContent = h;
