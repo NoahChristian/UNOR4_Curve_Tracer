@@ -89,6 +89,8 @@ THREE THINGS THIS FILE REFUSES TO DO, each learned the hard way on this bench:
 // setup() and the watchdog write to Serial explicitly.
 static Print   *gOut = nullptr;
 
+#include "linktx.h"   // every line for the host goes through gLinkTx
+
 static char     gLine[LINE_MAX];
 static uint8_t  gLineN   = 0;
 static bool     gOver    = false;
@@ -389,7 +391,7 @@ static void doEnable(uint8_t slot, bool on, uint32_t holdMs) {
   // Remember who turned it on and until when.  The deadline is absolute, so
   // nothing has to keep track of elapsed time afterwards.
   if (on) {
-    gSt[slot].by      = (gOut == (Print *)&LINK) ? IO_STREAM_LINK : IO_STREAM_USB;
+    gSt[slot].by      = (gOut == (Print *)&gLinkTx) ? IO_STREAM_LINK : IO_STREAM_USB;
     gSt[slot].lease   = holdMs ? holdMs : IO_LEASE_DEFAULT_MS;
     gSt[slot].expires = millis() + gSt[slot].lease;
   } else {
@@ -716,7 +718,7 @@ static void handleLine(char *s) {
   gEverHeard  = true;
 
   // Per-stream too.  gOut was set to the asking stream before this call.
-  const uint8_t from = (gOut == (Print *)&LINK) ? IO_STREAM_LINK : IO_STREAM_USB;
+  const uint8_t from = (gOut == (Print *)&gLinkTx) ? IO_STREAM_LINK : IO_STREAM_USB;
   gLastRxMs[from] = gLastHostMs;
   gEverRx[from]   = true;
 
@@ -1049,6 +1051,7 @@ static void pumpOne(Stream &in, Print &out, char *buf, uint8_t cap,
       // emits one per slot and then its terminator - and they must all land on
       // the same side.
       gOut = &out;
+      if (gW.on) gW.rxLines++;     // what the host asked for during a wave
       handleLine(buf);
       *n = 0;
       continue;
@@ -1060,7 +1063,7 @@ static void pumpOne(Stream &in, Print &out, char *buf, uint8_t cap,
 }
 
 static void pumpLink(void) {
-  pumpOne(LINK,   LINK,   gLine,    (uint8_t)sizeof(gLine),    &gLineN, &gOver);
+  pumpOne(LINK,   gLinkTx, gLine,    (uint8_t)sizeof(gLine),    &gLineN, &gOver);
   pumpOne(Serial, Serial, gUsbLine, (uint8_t)sizeof(gUsbLine), &gUsbN,  &gUsbOver);
 }
 
@@ -1114,7 +1117,7 @@ void setup(void) {
 
   // Unsolicited output goes to the link: that is who it is for.  Anything
   // addressed to a person goes to Serial above.
-  gOut = &LINK;
+  gOut = &gLinkTx;
   note("ra4m1 slave up");
   emitInventory();
 
@@ -1199,7 +1202,7 @@ void loop(void) {
   // not asking for anything.  Its own staleness window is several of these.
   if ((uint32_t)(now - gLastPing) >= PING_MS) {
     gLastPing = now;
-    gOut = &LINK;
+    gOut = &gLinkTx;
     emitPing();
   }
 
@@ -1235,7 +1238,7 @@ void loop(void) {
       waveHalt();
       smuSafeAll();
       for (uint8_t s = 0; s < 8; s++) gSt[s].en = false;
-      gOut = &LINK;
+      gOut = &gLinkTx;
       note(quiet == IO_STREAM_USB
              ? "console lease expired: outputs disabled and limits zeroed"
              : "host lease expired: outputs disabled and limits zeroed");

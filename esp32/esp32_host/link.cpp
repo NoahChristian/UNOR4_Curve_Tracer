@@ -331,6 +331,13 @@ static void onWave(char *cur) {
   gWave.writes = writes;
   gWave.rate   = rate;
   gWave.errs   = errs;
+  uint32_t g = 0, n = 0, tx = 0, rx = 0;
+  if (tokU32(&cur, &g) && tokU32(&cur, &n) && tokU32(&cur, &tx) &&
+      tokU32(&cur, &rx)) {
+    gWave.gap_max_us = g; gWave.gaps = n; gWave.tx_bytes = tx; gWave.rx_lines = rx;
+  } else {
+    gWave.gap_max_us = gWave.gaps = gWave.tx_bytes = gWave.rx_lines = 0;
+  }
   gWave.seq++;
   gWave.t_ms   = millis();
 }

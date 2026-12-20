@@ -39,6 +39,7 @@
 #define WAVE_PHASE_BITS  40           // phase accumulator: one period = 2^40
 #define WAVE_BURST_US    1000UL       // longest a pass stays here
 #define WAVE_FAIL_MAX    20           // consecutive failed writes before safe
+#define WAVE_GAP_US      300UL        // a pass this late is a stall, not jitter
 #define WAVE_I2C_FAST    400000UL
 #define WAVE_I2C_NORMAL  100000UL
 
@@ -56,6 +57,9 @@ typedef struct {
   uint32_t writes, errs, fails;
   uint32_t rateT0, rateN;     // for the measured write rate
   float    rate;              // writes per second, last full second
+  uint32_t gapMax;            // longest gap between two passes, us, since the last status
+  uint32_t gaps;              // passes that came more than WAVE_GAP_US after the last
+  uint32_t rxLines;           // lines from the host while running
 } WaveState;
 
 static WaveState gW;
@@ -103,6 +107,7 @@ static uint16_t waveCode(float x) {
 static void waveHalt(void) {
   if (!gW.on) return;
   gW.on = false;
+  linkTxQueue(false);   // everything queued goes out before anything else
   Wire.setClock(WAVE_I2C_NORMAL);
 }
 
@@ -113,7 +118,12 @@ static void waveStatus(void) {
   gOut->print(gW.shape);        gOut->print(' ');
   gOut->print(gW.writes);       gOut->print(' ');
   gOut->print((long)lrintf(gW.rate)); gOut->print(' ');
-  gOut->println(gW.errs);
+  gOut->print(gW.errs);          gOut->print(' ');
+  gOut->print(gW.gapMax);        gOut->print(' ');
+  gOut->print(gW.gaps);          gOut->print(' ');
+  gOut->print(gTxBytes);         gOut->print(' ');
+  gOut->println(gW.rxLines);
+  gW.gapMax = 0;    // the longest since the last report, so each one is fresh
 }
 
 // A <slot> <shape> <freq_hz> <v_lo> <v_hi> <ilim_a> <tau>
@@ -167,7 +177,7 @@ static void waveStart(char **cur) {
   st->lo = (uint16_t)lo;
   st->armed = true;
   st->en = true;
-  st->by      = (gOut == (Print *)&LINK) ? IO_STREAM_LINK : IO_STREAM_USB;
+  st->by      = (gOut == (Print *)&gLinkTx) ? IO_STREAM_LINK : IO_STREAM_USB;
   st->lease   = IO_LEASE_DEFAULT_MS;
   st->expires = millis() + st->lease;
   if (!applySlot((uint8_t)slot)) {
@@ -188,6 +198,8 @@ static void waveStart(char **cur) {
   gW.lastUs = micros();
   gW.rateT0 = millis();
   Wire.setClock(WAVE_I2C_FAST);
+  gTxBytes = 0;
+  linkTxQueue(true);
   gW.on = true;
   gOut->print("e "); gOut->print(gW.slot); gOut->println(" 1");
   waveStatus();
@@ -215,8 +227,17 @@ static void waveTick(void) {
   const uint64_t mask = (1ULL << WAVE_PHASE_BITS) - 1ULL;
   const uint32_t t0 = micros();
   do {
+    // One character to the host, if the UART is free: see linktx.h.
+    linkTxPump();
     const uint32_t now = micros();
-    gW.phase = (gW.phase + (uint64_t)(uint32_t)(now - gW.lastUs) * gW.inc) & mask;
+    // THE GAP SINCE THE LAST PASS, which is what a scope sees as a flat
+    // step.  Inside a burst a pass is one DAC write, about 100 us; between
+    // bursts it is also the rest of the loop.  Anything past WAVE_GAP_US is
+    // the wave stalled.
+    const uint32_t gap = now - gW.lastUs;
+    if (gap > gW.gapMax) gW.gapMax = gap;
+    if (gap > WAVE_GAP_US) gW.gaps++;
+    gW.phase = (gW.phase + (uint64_t)gap * gW.inc) & mask;
     gW.lastUs = now;
     // The top 24 bits of the phase, which is all a float can carry.
     const uint16_t code =

@@ -231,6 +231,11 @@ typedef struct {
   uint32_t writes;
   int32_t  rate;           // writes per second
   uint32_t errs;
+  // Added 2026-12-19, and 0 from an RA4M1 image older than that: the
+  // longest gap between two writing passes since the last `a` line (us),
+  // passes more than 300 us late, characters sent to the host and lines
+  // received from it while the wave ran.
+  uint32_t gap_max_us, gaps, tx_bytes, rx_lines;
   uint32_t seq;            // bumps on every `a` line
   uint32_t t_ms;           // host millis() when it arrived
 } LinkWave;

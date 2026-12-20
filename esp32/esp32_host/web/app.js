@@ -907,7 +907,12 @@ async function wavePoll() {
         `${st.slot}, return ${st.ret}`;
       $('w-read').textContent =
         `generator: ${g.rate} writes/s, ${g.writes} written, ` +
-        `${g.errs} failed`;
+        `${g.errs} failed` +
+        // A STALL IS A FLAT STEP ON A SCOPE.  The longest gap is since the
+        // RA4M1's last report, about a second; the count is since Start.
+        (g.gaps !== undefined
+          ? `; longest gap ${g.gap_max_us} us, ${g.gaps} over 300 us`
+          : '');
     } else {
       $('w-state').textContent = 'off';
       $('w-read').textContent = st.why ? `last: ${st.why}` : '\u00a0';

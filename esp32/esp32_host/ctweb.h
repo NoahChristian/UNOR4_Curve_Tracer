@@ -1066,7 +1066,7 @@ static void ctwebRoutes(WebServer &server) {
   //   mode   uni: 0..amp   bi: -amp..+amp
   //   ilim   0.001..0.040 A, both cards     tau    exp only, in half-periods
   server.on("/api/wave", HTTP_GET, []() {
-    char b[512];
+    char b[704];    // the state, the generator's counters and a 128-byte reason
     const int n = waveStateJson(b, sizeof(b));
     ctSendJson(200, b, n, sizeof(b));
   });
@@ -1102,7 +1102,7 @@ static void ctwebRoutes(WebServer &server) {
         return;
       }
     }
-    char b[512];
+    char b[704];
     const int n = waveStateJson(b, sizeof(b));
     ctSendJson(200, b, n, sizeof(b));
   });

@@ -144,12 +144,15 @@ static int waveStateJson(char *b, size_t cap) {
       "{\"on\":%s,\"slot\":%u,\"ret\":%u,\"shape\":\"%s\",\"freq\":%.4f,"
       "\"mode\":\"%s\",\"v_lo\":%.4f,\"v_hi\":%.4f,\"ilim\":%.4f,\"tau\":%.3f,"
       "\"gen\":{\"on\":%s,\"writes\":%lu,\"rate\":%ld,\"errs\":%lu,"
+      "\"gap_max_us\":%lu,\"gaps\":%lu,\"tx_bytes\":%lu,\"rx_lines\":%lu,"
       "\"age_ms\":%lu},\"why\":\"%s\"}",
       gWvOn ? "true" : "false", gWvSlot, gWvRet, kWaveShapes[gWvShape],
       (double)gWvFreq, gWvBi ? "bi" : "uni", (double)vlo, (double)gWvAmp,
       (double)gWvIlim, (double)gWvTau,
       (w->valid && w->on) ? "true" : "false", (unsigned long)w->writes,
       (long)w->rate, (unsigned long)w->errs,
+      (unsigned long)w->gap_max_us, (unsigned long)w->gaps,
+      (unsigned long)w->tx_bytes, (unsigned long)w->rx_lines,
       w->valid ? (unsigned long)(millis() - w->t_ms) : 0UL, gWvWhy);
 }
 

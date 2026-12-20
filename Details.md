@@ -739,6 +739,19 @@ writes per second over the last second, and failed writes.
   at ±12.5 V. Measured 2026-12-19: a 1 Hz ±1 V sine wrote 5,817 times a
   second, one per code. The page's frequency hint says which side of that
   line a setting is on.
+- **Replies to the host never stop the wave.** The board core's serial write
+  waits for its last character to leave, about 87 us each at 115,200 baud,
+  and the loop that waits is the loop that writes the points: every reply
+  held the wave flat for about 2 ms, seen on a scope 2026-12-19. While a
+  wave runs, replies go into a ring and are handed to the UART driver
+  between writes, which sends them from its interrupt
+  (`ra4m1/ra4m1_io/linktx.h`). Measured after: longest gap between writes
+  266 us, none over 300 us, with replies flowing.
+- **The status line carries the stall counters**: the longest gap between
+  writing passes since the last report, how many passes came more than
+  300 us late, and the characters sent and lines received during the wave.
+  `GET /api/wave` gives them as `gen.gap_max_us`, `gen.gaps`, `gen.tx_bytes`
+  and `gen.rx_lines`, and the page shows the first two.
 - **The current limit still works, unseen.** It is hardware and stays set,
   so a short is limited; but with no readback, a clipped point is invisible.
 - **While a wave runs**, sweeps, the live trace and the calibration relay are
