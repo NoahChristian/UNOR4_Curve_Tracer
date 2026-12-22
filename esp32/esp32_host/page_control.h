@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "c03515d4"
-#define PAGE_CONTROL_BYTES 26408
+#define PAGE_CONTROL_BUILD "8a058d2e"
+#define PAGE_CONTROL_BYTES 26644
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -45,11 +45,14 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CurveTracer</title>
-<link rel="stylesheet" href="/a/style.e37ade.css">
+<link rel="stylesheet" href="/a/style.3aa8c5.css">
 </head>
 <body>
 
 <header>
+  <!-- /control, not /: while the board is provisioning, / serves the setup
+       form, so a link to / from here would not come back to this page. -->
+  <nav class="nav"><span class="here">control</span><a href="/wifi">setup</a></nav>
   <h1>CurveTracer</h1>
   <p class="sub">
     <span id="hostname"><!--#v host--></span>

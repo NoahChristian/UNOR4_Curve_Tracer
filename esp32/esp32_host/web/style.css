@@ -49,6 +49,18 @@ header {
   background: var(--panel);
 }
 
+/* One nav on every page.  Each page marks its own entry with .here, which is
+   plain text rather than a link to itself.  wifi.html carries a copy of these
+   rules inline, because it loads no stylesheet; change both together. */
+.nav {
+  display: flex; gap: 0.9rem; flex-wrap: wrap; font-size: 0.82rem;
+  padding-bottom: 0.6rem; margin-bottom: 0.8rem;
+  border-bottom: 1px solid var(--rule);
+}
+.nav .here { color: var(--ink); font-weight: 600; }
+.nav a { color: var(--ink-dim); text-decoration: none; }
+.nav a:hover { color: var(--accent); }
+
 h1 { margin: 0; font-size: 19px; letter-spacing: 0.02em; }
 h2 { margin: 0; font-size: 15px; font-weight: 600; }
 

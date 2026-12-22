@@ -53,15 +53,30 @@
   .state { font-size: 12px; color: #8a9aab; margin-top: 14px;
            font-family: ui-monospace, Menlo, Consolas, monospace; }
   .note { font-size: 12px; color: #8a9aab; margin-top: 14px; }
+  /* The nav rules from style.css, copied: this page loads no stylesheet.
+     Change both together. */
+  .nav {
+    display: flex; gap: 0.9rem; flex-wrap: wrap; font-size: 0.82rem;
+    padding-bottom: 0.6rem; margin-bottom: 0.8rem;
+    border-bottom: 1px solid #2a3642;
+  }
+  .nav .here { color: #dde6ef; font-weight: 600; }
+  .nav a { color: #8a9aab; text-decoration: none; }
+  .nav a:hover { color: #4aa8ff; }
   @media (prefers-color-scheme: light) {
     body { background: #f4f6f8; color: #1b2430; }
     .card { background: #fff; border-color: #d6dde4; }
     input { background: #f0f3f6; color: #1b2430; border-color: #d6dde4; }
+    .nav { border-bottom-color: #d6dde4; }
+    .nav .here { color: #1b2430; }
+    .nav a { color: #5b6b7c; }
   }
 </style>
 </head>
 <body>
 <div class="wrap">
+
+  <nav class="nav"><a href="/control">control</a><span class="here">setup</span></nav>
 
   <h1>CurveTracer setup</h1>
   <p class="sub">Give the instrument a network to join.</p>

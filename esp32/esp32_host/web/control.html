@@ -29,6 +29,9 @@
 <body>
 
 <header>
+  <!-- /control, not /: while the board is provisioning, / serves the setup
+       form, so a link to / from here would not come back to this page. -->
+  <nav class="nav"><span class="here">control</span><a href="/wifi">setup</a></nav>
   <h1>CurveTracer</h1>
   <p class="sub">
     <span id="hostname"><!--#vp host-->curvetracer<!--#/--></span>
