@@ -1023,7 +1023,7 @@ static uint8_t gateEngine(const CtPlan *p, const CtStepList *l) {
   // 20% headroom, not "will it fit".  A run that fills the filesystem leaves
   // no room for the meta record that says what it was, and an unidentifiable
   // run is not a record.
-  const uint32_t need = rows * RUNSTORE_BYTES_PER_ROW + 4096UL;
+  const uint32_t need = rows * RUNSTORE_BYTES_PER_ROW(p->n_bind) + 4096UL;
   const uint32_t have = runstoreFreeBytesNow();   // fresh, not the cache
   if (have < need + need / 5UL) {
     snprintf(gWhy, sizeof(gWhy),

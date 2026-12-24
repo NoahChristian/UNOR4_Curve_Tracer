@@ -31,10 +31,20 @@ measurement frozen against whatever constants were loaded that day.
 #include "link.h"      // LINK_MAX_SLOTS, for the temperature anchor row
 #include "sweep.h"
 
-// Used by the flash_free gate to size a run before starting it.  Measured
-// against the real row format below, with room for sign characters and the
-// widest plausible values.
-#define RUNSTORE_BYTES_PER_ROW   128
+// Used by the flash_free gate to size a run before starting it.
+//
+// PER CARD, NOT PER ROW.  This was one figure, 128, measured on two-card
+// runs whose rows reach 126 characters; a row grows by seven columns per
+// card, so on more cards the gate passed runs that could not fit (outside
+// review, 2026-12-23).  The common columns (seq, curve, visit, idx, t_ms,
+// skew_ms, clamp and their commas) measure about 25 characters; each card
+// adds vcmd, v, i, the two codes and the resistance pair, about 52
+// measured and 64 with room for signs, wide codes and a resistance in the
+// megohms.
+#define RUNSTORE_ROW_BASE_BYTES    32
+#define RUNSTORE_ROW_CARD_BYTES    64
+#define RUNSTORE_BYTES_PER_ROW(nCards) \
+  (RUNSTORE_ROW_BASE_BYTES + RUNSTORE_ROW_CARD_BYTES * (uint32_t)(nCards))
 
 #define RUNSTORE_KEEP_RUNS         12
 
