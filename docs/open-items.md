@@ -103,19 +103,52 @@ Fixed in the host firmware the same day:
   The completion handler now checks the token and reboots only after a
   finished image.
 
-Confirmed by reading, not yet fixed (RA4M1 firmware):
+A second review the same day corrected the first, and its items were fixed
+in source the same day. The host items are committed and not yet flashed;
+the RA4M1 items are built and not yet flashed:
 
-- **`smuApply()` sends the voltage update after a failed limit write**, and
-  the safe-off writes in `shared/smuio.h` ignore their results, so an output
-  whose disable write was refused stays live while recorded as off.
+- **A current overrange now ends the run at once.** The first review called
+  the fault mislabeled and the retry above was applied to it. The second
+  pointed out that the converter reads to about ±54.9 mA and the highest
+  limit is 40 mA, so an overrange means the limiter is not holding. Retrying
+  it kept the output on for 960 ms in its simulation. Flag 0x0002 now
+  panics; only other failed reads are retried.
+- **`/api/ota` still rebooted with a token and no file, even mid-sweep.**
+  `Update.isFinished()` compares a progress of 0 with a size of 0 when no
+  update ran, so it reads true. The handler now uses its own flag, set only
+  when `Update.end()` succeeds in the same request, and refuses with 409
+  during a sweep.
+- **ESP32 core pinned at 3.3.12 or later** by a `static_assert` in
+  `esp32_host.ino`. In 3.3.11 and older, `WebServer::upload()` dereferences
+  a null pointer on a POST that is not multipart, before any token check, on
+  both `/api/ota` and `/api/slave-ota`. 3.3.12 is installed.
+- **An RA4M1 reboot now ends the run.** A reboot during a rest still ended
+  clean. The host now faults the run, and stops the live trace and the wave,
+  when `linkTakeSlaveReboot()` fires. Health records the enable mask first.
+- **`smuApply()` stops at the first refused load**, before the update, so a
+  refused limit leaves the output exactly as it was.
+- **The safe-off writes are retried and checked.** Each is tried three
+  times. A present slot whose writes were not all acknowledged stays marked
+  enabled, so the ping reports it armed, and a note names it. A refused
+  disable tries the safe writes too. The DAC has no readback, so an
+  acknowledgment is the most that can be checked.
+- **A dead converter is tried once per call.** Each converter call retries a
+  conversion apart, four times, about 720 ms when nothing answers; the
+  temperature read made four such calls per converter, 3.24 s against the
+  2 s watchdog. A converter that fails a whole series is marked dead and then
+  gets one attempt per call until it answers again. Restoring normal mode
+  after a temperature read still gets the full retry, because a converter
+  left in temperature mode reads as a believable voltage. A converter that
+  dies partway through a read can therefore still overrun once.
+- **The ping state looks at every slot**, not just 0 and 1.
+- A comment in `ctweb.h` said the resistance columns came with record 5;
+  they arrived within record version 4.
 
-Not yet checked here:
+Check at the next flash: a POST to `/api/ota` with the token and no file
+gives 400 and does not reboot; a temperature read still returns both cards.
 
-- An RA4M1 reset during a rest going unnoticed, with the sweep continuing at
-  the disabled-output voltage and a clean verdict.
-- One dead converter making a temperature read take 3.24 s against a 2 s
-  watchdog.
-- The ping state looking only at slots 0 and 1.
+Still open:
+
 - `runstoreClose()` reading 2 KB of a `meta.json` that can reach 3.5 KB at
   eight cards (two-card runs fit), and `RUNSTORE_BYTES_PER_ROW` at 128
   against a measured 126-character two-card row, so the flash gate

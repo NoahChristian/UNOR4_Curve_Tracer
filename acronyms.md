@@ -137,6 +137,7 @@ Named as the LTC2485 datasheet names them, and tabulated in
 | `NTFS` | New Technology File System, the Windows file system |
 | `OS` | operating system |
 | `PDF` | Portable Document Format, as datasheets arrive in |
+| `POST` | the HTTP method that sends a body, used here for every request that changes something |
 | `SVG` | Scalable Vector Graphics |
 | `SYN` | the TCP connection-opening packet |
 | `TCP` | Transmission Control Protocol |
