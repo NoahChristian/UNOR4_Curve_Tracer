@@ -18,8 +18,9 @@
 namespace harness {
 const std::string &fsRoot(void);
 size_t &fsTotalBytes(void);
-// Writes to any file whose path contains this text return 0 bytes, as a full
-// or failing flash does.  Empty, the default, fails nothing.
+// Writes to any file whose path contains this text report every byte and
+// store none, as a full flash does behind the ESP32 core's file buffer.
+// Empty, the default, fails nothing.
 std::string &fsFailWritesTo(void);
 }
 

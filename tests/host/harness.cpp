@@ -102,8 +102,13 @@ static fs::path hostPath(const char *p) {
 
 size_t File::write(const uint8_t *b, size_t n) {
   if (!open_ || dir_ || !st_->fp) return 0;
+  // A FAILING FLASH ACCEPTS THE WRITE AND STORES NOTHING.  That is what the
+  // ESP32 core does: a File is a FILE* with a 4,096-byte buffer, so write()
+  // copies into RAM and reports every byte, and the error is lost at
+  // close().  Returning 0 here tested a failure the board cannot produce.
+  // Only the file's size, read back after a flush, shows it.
   const std::string &fail = harness::fsFailWritesTo();
-  if (!fail.empty() && path_.find(fail) != std::string::npos) return 0;
+  if (!fail.empty() && path_.find(fail) != std::string::npos) return n;
   return fwrite(b, 1, n, st_->fp);
 }
 

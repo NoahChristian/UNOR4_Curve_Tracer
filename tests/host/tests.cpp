@@ -355,6 +355,16 @@ TEST(a_run_whose_close_failed_can_still_be_deleted) {
   CHECK(!fileExists(dir));
 }
 
+// A run whose record cannot be written does not start, and moves nothing.
+TEST(a_run_that_cannot_write_its_record_does_not_start) {
+  fsFailWritesTo() = "/runs/";
+  CtPlan p = defaultPlan();
+  CHECK(!seqStart(&p, &gRunId));
+  CHECK(verdict() == "faulted");
+  CHECK_CONTAINS(seqWhy(), "could not open");
+  CHECK(!ra.slot[0].enabled && !ra.slot[1].enabled);
+}
+
 // A temperature anchor the flash did not take costs that sample, is said,
 // and does not stop the run.
 TEST(a_temperature_row_the_flash_did_not_take_is_said_and_the_run_goes_on) {
