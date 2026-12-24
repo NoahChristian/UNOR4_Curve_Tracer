@@ -192,6 +192,23 @@ static void runPath(uint32_t id, const char *leaf, char *out, size_t n) {
   snprintf(out, n, RUNS_DIR "/%lu/%s", (unsigned long)id, leaf);
 }
 
+// WRITE n BYTES AND PROVE THEY REACHED THE FLASH.  write()'s count proves
+// nothing on this core: in 3.3.12 a File is a FILE* with a 4,096-byte buffer
+// (libraries/FS/src/vfs_api.cpp), so write() only copies into RAM and
+// reports every byte.  The real write happens at flush() or close(), and
+// both discard the error - flush() returns void, and close() drops
+// fclose()'s result.  So a full flash took rows that never landed, and
+// could have let a rename put an empty meta.json over a good one (outside
+// review, 2026-12-23).  size() re-reads the file's size from the filesystem
+// once it has been written to, so after a flush it says what is really
+// there: the size must have grown by exactly n.
+static bool writeAll(File &f, const void *b, size_t n) {
+  const size_t before = f.size();
+  if (f.write((const uint8_t *)b, n) != n) return false;
+  f.flush();
+  return f.size() == before + n;
+}
+
 /* ---------------------------------------------------------------- open --- */
 
 uint32_t runstoreOpen(const CtPlan *p) {
@@ -219,7 +236,13 @@ uint32_t runstoreOpen(const CtPlan *p) {
     char hdr[640];   // eight cards with resistance columns is ~520 characters
     const int hn = runstoreCsvHeader(p, hdr, sizeof(hdr));
     if (hn <= 0 || hn >= (int)sizeof(hdr)) { f.close(); return 0; }
-    f.write((const uint8_t *)hdr, (size_t)hn);
+    // Proved on the flash like every other write here; a run that cannot
+    // write its header cannot write its rows, so it does not start.
+    if (!writeAll(f, hdr, (size_t)hn)) {
+      f.close();
+      runstoreRemove(id);
+      return 0;
+    }
   }
   f.close();
 
@@ -253,7 +276,15 @@ uint32_t runstoreOpen(const CtPlan *p) {
     if (sn > 0 && sn < (int)sizeof(sj)) {
       runPath(id, "steps.json", path, sizeof(path));
       File sf = LittleFS.open(path, FILE_WRITE);
-      if (sf) { sf.write((const uint8_t *)sj, (size_t)sn); sf.close(); }
+      // Part of a version 4 record, so a step list that did not land
+      // stops the run from starting rather than leaving a record that
+      // reads as a pre-version-4 one.
+      const bool sok = sf && writeAll(sf, sj, (size_t)sn);
+      if (sf) sf.close();
+      if (!sok) {
+        runstoreRemove(id);
+        return 0;
+      }
     }
   }
 
@@ -363,8 +394,12 @@ uint32_t runstoreOpen(const CtPlan *p) {
     return 0;
   }
 
-  f.print(buf);
+  const bool mok = writeAll(f, buf, (size_t)n);
   f.close();
+  if (!mok) {
+    runstoreRemove(id);
+    return 0;
+  }
   return id;
 }
 
@@ -425,7 +460,7 @@ bool runstoreRow(uint32_t runId, const RunRow *r) {
   // EVERY BYTE OR A FAILURE.  The count was dropped, so a flash that took part
   // of a row, or none of it, still returned true and the run ended clean with
   // rows missing: 4 of 9 in the outside review, 2026-12-23.
-  const bool ok = f.write((const uint8_t *)buf, (size_t)n) == (size_t)n;
+  const bool ok = writeAll(f, buf, (size_t)n);
   f.close();
   return ok;
 }
@@ -475,7 +510,7 @@ bool runstoreTempRow(uint32_t runId, const RunTempRow *r) {
       n += snprintf(buf + n, sizeof(buf) - n, "\n");
     }
     if (n <= 0 || n >= (int)sizeof(buf)) { f.close(); return false; }
-    if (f.write((const uint8_t *)buf, (size_t)n) != (size_t)n) { f.close(); return false; }
+    if (!writeAll(f, buf, (size_t)n)) { f.close(); return false; }
     n = 0;
   }
 
@@ -517,7 +552,7 @@ bool runstoreTempRow(uint32_t runId, const RunTempRow *r) {
     n += snprintf(buf + n, sizeof(buf) - n, "\n");
   }
   if (n <= 0 || n >= (int)sizeof(buf)) { f.close(); return false; }
-  const bool ok = f.write((const uint8_t *)buf, (size_t)n) == (size_t)n;
+  const bool ok = writeAll(f, buf, (size_t)n);
   f.close();
   return ok;
 }
@@ -590,10 +625,13 @@ bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {
   snprintf(tmp, sizeof(tmp), "%s.tmp", path);
   f = LittleFS.open(tmp, FILE_WRITE);
   if (!f) return false;
+  // Each piece proved on the flash (writeAll), so the file the rename puts
+  // in place is the whole record: head, fields and tail added together.
   const size_t tailLen = strlen(tail);
-  const bool ok = f.write((const uint8_t *)buf, headLen) == headLen &&
-                  f.write((const uint8_t *)fields, (size_t)fn) == (size_t)fn &&
-                  f.write((const uint8_t *)tail, tailLen) == tailLen;
+  const bool ok = writeAll(f, buf, headLen) &&
+                  writeAll(f, fields, (size_t)fn) &&
+                  writeAll(f, tail, tailLen) &&
+                  f.size() == headLen + (size_t)fn + tailLen;
   f.close();
   if (!ok || !LittleFS.rename(tmp, path)) {
     LittleFS.remove(tmp);
