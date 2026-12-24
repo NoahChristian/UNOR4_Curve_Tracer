@@ -159,6 +159,28 @@ main {
   color: var(--ink);
 }
 
+/* The home page's choices: one card per job, side by side when they fit. */
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+fieldset.choice {
+  margin: 0;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 10px 12px 12px;
+  background: var(--panel-2);
+  min-width: 0;
+}
+fieldset.choice > legend {
+  padding: 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+fieldset.choice > p.hint { margin: 2px 0 10px; font-size: 12px; }
+.more { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.6; }
+
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));

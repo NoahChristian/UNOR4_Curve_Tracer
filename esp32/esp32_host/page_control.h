@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "f180007d"
-#define PAGE_CONTROL_BYTES 19038
+#define PAGE_CONTROL_BUILD "eb0107d8"
+#define PAGE_CONTROL_BYTES 19145
 #define PAGE_CONTROL_DYNAMIC 1
 
 static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -46,7 +46,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="/a/favicon.f9baa5.svg">
 <title>CurveTracer - Complex Curve</title>
-<link rel="stylesheet" href="/a/style.58d5e0.css">
+<link rel="stylesheet" href="/a/style.7e2e7e.css">
 </head>
 <body>
 
@@ -54,11 +54,12 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
   <!-- THE SAME HEADER ON EVERY PAGE: nav, clock, status line and warnings.
        Each page carries its own copy, with its own nav entry marked .here,
        so a change to one is a change to all of them.
-       /control, not /: while the board is provisioning, / serves the setup
-       form, so a link to / would not come back to this page.
+       Complex Curve links /control, not /: / is the home page, and while the
+       board is provisioning / serves the setup form instead. Home links /
+       knowingly - during provisioning the setup form is the home page.
        The clock is the BROWSER's, filled by app.js: the board keeps no
        calendar time. -->
-  <nav class="nav"><a href="/temperature">Temperature</a><span class="here">Complex Curve</span><a href="/dvm">DVM</a><a href="/waveform">Waveform</a><a href="/token">Token Admin</a><a href="/wifi">WiFi</a></nav>
+  <nav class="nav"><a href="/">Home</a><span class="here">Complex Curve</span><a href="/temperature">Temperature</a><a href="/dvm">DVM</a><a href="/waveform">Waveform</a><a href="/token">Token Admin</a><a href="/wifi">WiFi</a></nav>
   <div class="clock"><div class="clk-t" id="clk-time">&nbsp;</div><div class="clk-d" id="clk-date">&nbsp;</div></div>
   <h1>CurveTracer</h1>
   <p class="sub">
@@ -423,7 +424,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.977dcf.js"></script>
+<script src="/a/app.77a21d.js"></script>
 </body>
 </html>
 )HTMLTPL";

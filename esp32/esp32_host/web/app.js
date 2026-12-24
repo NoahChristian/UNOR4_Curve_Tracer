@@ -1159,6 +1159,14 @@ function curveGroups(points) {
   return [...by.entries()].sort((a, b) => a[0] - b[0]);
 }
 
+// A chart option's state, or the given default on a page that has no such
+// checkbox.  The home page draws with this same function and carries none of
+// them: there the chart shows every point, clamped included, autoscaled.
+function optOn(id, dflt) {
+  const e = $(id);
+  return e ? e.checked : dflt;
+}
+
 function draw() {
   const CL = classOf();
   const host = $('chart');
@@ -1173,7 +1181,7 @@ function draw() {
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none' });
 
   const pts = state.points;
-  const showClamped = $('opt-clamped').checked;
+  const showClamped = optOn('opt-clamped', true);
   const shown = showClamped ? pts : pts.filter((p) => !p.clamp);
 
   if (!shown.length) {
@@ -1190,7 +1198,7 @@ function draw() {
   const zoomed = !!state.zoom;
   if (zoomed) {
     ({ xlo, xhi, ylo, yhi } = state.zoom);
-  } else if ($('opt-autoscale').checked) {
+  } else if (optOn('opt-autoscale', true)) {
     xlo = Math.min(...shown.map((p) => CL.x(p)));
     xhi = Math.max(...shown.map((p) => CL.x(p)));
     ylo = Math.min(...shown.map((p) => CL.y(p)));
@@ -1300,7 +1308,7 @@ function draw() {
   // line: the points are still consecutive measurements and a gap would imply
   // missing data rather than a different kind of data.
   const groups = curveGroups(shown);
-  const showPoints = $('opt-points').checked;
+  const showPoints = optOn('opt-points', false);
   let clampedCount = 0;
 
   groups.forEach(([cidx, arr], i) => {
@@ -2056,6 +2064,8 @@ async function poll() {
       }
     }
 
+    if ($('basicpanel')) basicPoll(s);
+
     const o = s.ota;
     if (o && o.pending_confirm) {
       const btn = $('btn-confirm');
@@ -2590,6 +2600,13 @@ function wireCurve() {
     $(id).addEventListener('change', draw);
   });
 
+  wireChart();
+  refreshRunList();
+}
+
+/* The run chart's own handlers, shared by every page that draws one: the
+ * Complex Curve page and the home page. */
+function wireChart() {
   // Redraw on resize rather than scaling the SVG.  A stretched SVG scales its
   // text and line widths with it, so the labels end up the wrong size and the
   // graticule the wrong weight; re-laying out costs nothing at this point
@@ -2635,11 +2652,149 @@ function wireCurve() {
   });
 
   draw();
-  refreshRunList();
+}
+
+/* ------------------------------------------------------------- home page --
+ * The basic jobs: trace a diode, trace a transistor.  The page asks only for
+ * what changes from part to part; every other field of the plan is SENT,
+ * never left to the server, because a field a request omits is filled from
+ * the defaults saved on the Complex Curve page - which may be a piecewise
+ * grid, a cooling rest or another class's slots.  A one-click trace has to
+ * mean the same thing every time it is clicked.
+ *
+ * THE POWER CEILING IS COMPUTED, AND SHOWN.  The gate refuses a plan whose
+ * worst case, |V| max times the result channel's current limit, exceeds the
+ * declared p_max_w.  Here that product is the declaration, plus 1% so the
+ * float comparison cannot refuse the plan it was computed from; the page
+ * prints it beside the button so the person pressing it sees what the
+ * limits allow the part to dissipate. */
+const basicNum = (id) => parseFloat($(id).value);
+
+function basicPlan(kind) {
+  const plan = {
+    token: token(),
+    slot_base: '1', slot_coll: '0',
+    order: '3', settle_ms: '250',
+    cool_ms: '0', cool_per_w_ms: '0',
+    vce_sweep: '0', vce_break: '0.5', vce_n_low: '0',
+  };
+  if (kind === 'diode') {
+    const v = basicNum('b-d-vmax'), i = basicNum('b-d-ilim') / 1000;
+    if (!(v > 0) || !(i > 0)) return { err: 'enter a positive voltage and current' };
+    return Object.assign(plan, {
+      mclass: '4', vce_min: '0', vce_max: String(v), n_vce: '61',
+      ilim_c: String(i),
+      // The return carries the same current and must not limit first; the
+      // gate refuses a return limit below the forward one.
+      ilim_b: String(Math.max(0.020, i)),
+      p_max_w: String(Math.max(0.001, v * i * 1.01)),
+      vbe: '0',
+    });
+  }
+  const pnp = $('b-t-pol').value === 'pnp';
+  const v = basicNum('b-t-vmax'), i = basicNum('b-t-ilim') / 1000;
+  const vbe = $('b-t-vbe').value.split(',').map((s) => parseFloat(s))
+                                 .filter((x) => isFinite(x));
+  if (!(v > 0) || !(i > 0) || !vbe.length) {
+    return { err: 'enter a positive voltage, current and at least one base voltage' };
+  }
+  const sg = pnp ? -1 : 1;
+  return Object.assign(plan, {
+    mclass: '0',
+    // A PNP sweep runs from -V up to 0: the gate wants a rising range.
+    vce_min: pnp ? String(-v) : '0', vce_max: pnp ? '0' : String(v),
+    n_vce: '17',
+    vbe: vbe.map((x) => String(sg * Math.abs(x))).join(','),
+    ilim_c: String(i), ilim_b: '0.002',
+    p_max_w: String(Math.max(0.001, v * i * 1.01)),
+  });
+}
+
+function basicPowerShow() {
+  for (const [id, vid, iid] of [['b-d-pw', 'b-d-vmax', 'b-d-ilim'],
+                                ['b-t-pw', 'b-t-vmax', 'b-t-ilim']]) {
+    const w = basicNum(vid) * basicNum(iid) / 1000;
+    $(id).textContent = (w > 0)
+      ? `The limits allow the part up to ${fmtSI(w, 'W', 1)}.`
+      : 'Enter a positive voltage and current.';
+  }
+}
+
+async function basicStart(kind) {
+  const plan = basicPlan(kind);
+  if (plan.err) { note('sweepnote', plan.err, 'bad'); return; }
+  const r = await post('/api/sweep', plan);
+  if (r.status === 422 && r.data) {
+    note('sweepnote', `REFUSED by gate "${r.data.gate}": ${r.data.why}`, 'bad');
+    return;
+  }
+  if (r.status === 409 && r.data) {
+    note('sweepnote', `a run is already going (run ${r.data.run_id})`, 'bad');
+    return;
+  }
+  if (r.status === 403) {
+    note('sweepnote', 'refused: the token is missing or wrong - set it on ' +
+         'the Token Admin page', 'bad');
+    return;
+  }
+  if (!r.ok || !r.data) {
+    note('sweepnote', 'start failed: HTTP ' + r.status, 'bad');
+    return;
+  }
+  note('sweepnote', `run ${r.data.run_id} started: ${r.data.points} points, ` +
+       `about ${r.data.est_s} s. The chart below fills in as it goes.`);
+  state.following = true;
+  selectRun(r.data.run_id);
+}
+
+// Called from poll() with each status.  Follows the newest run, so arriving
+// at the page shows the last result, and a run started elsewhere shows here.
+function basicPoll(s) {
+  const p = s.sweep;
+  $('progress').textContent = p.running
+    ? `run ${p.run_id}: ${p.done} of ${p.total} points, ` +
+      `${(p.elapsed_ms / 1000).toFixed(0)} s`
+    : (p.run_id ? `idle - run ${p.run_id} ended ${p.verdict}` +
+                  (p.why ? ` (${p.why})` : '')
+                : 'idle - no run yet');
+  $('b-d-go').disabled = p.running || !s.link.up;
+  $('b-t-go').disabled = p.running || !s.link.up;
+  $('btn-abort').disabled = !p.running;
+  if (!s.link.up) {
+    note('sweepnote', 'The SMU link is down - nothing can be traced. ' +
+         (s.link.note || ''), 'bad');
+  }
+  if (state.liveRunId && state.liveRunId !== state.runId) {
+    selectRun(state.liveRunId);
+  } else if (p.running) {
+    extendPoints();
+  }
+}
+
+function wireBasic() {
+  if (!$('basicpanel')) return;
+  state.following = true;
+  ['b-d-vmax', 'b-d-ilim', 'b-t-vmax', 'b-t-ilim'].forEach((id) => {
+    $(id).addEventListener('input', basicPowerShow);
+  });
+  basicPowerShow();
+  $('b-d-go').addEventListener('click', () => basicStart('diode'));
+  $('b-t-go').addEventListener('click', () => basicStart('transistor'));
+  $('btn-abort').addEventListener('click', async () => {
+    const r = await post('/api/sweep/abort', { token: token() });
+    note('sweepnote', r.ok ? 'stop requested; the outputs come down in order'
+                           : 'stop failed: HTTP ' + r.status,
+         r.ok ? '' : 'bad');
+  });
+  $('btn-csv').addEventListener('click', () => {
+    if (state.runId) window.location = `/api/run?id=${state.runId}&fmt=csv`;
+  });
+  wireChart();
 }
 
 tokenInit();
 wireCommon();
+wireBasic();
 wireCurve();
 wireDvm();
 wireWave();

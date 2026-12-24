@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_DVM_BUILD "41fc829f"
-#define PAGE_DVM_BYTES 5456
+#define PAGE_DVM_BUILD "5cba8efb"
+#define PAGE_DVM_BYTES 5476
 #define PAGE_DVM_DYNAMIC 1
 
 static const char PAGE_DVM[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -32,12 +32,12 @@ static const char PAGE_DVM[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="/a/favicon.f9baa5.svg">
 <title>CurveTracer - DVM</title>
-<link rel="stylesheet" href="/a/style.58d5e0.css">
+<link rel="stylesheet" href="/a/style.7e2e7e.css">
 </head>
 <body>
 
 <header>
-  <nav class="nav"><a href="/temperature">Temperature</a><a href="/control">Complex Curve</a><span class="here">DVM</span><a href="/waveform">Waveform</a><a href="/token">Token Admin</a><a href="/wifi">WiFi</a></nav>
+  <nav class="nav"><a href="/">Home</a><a href="/control">Complex Curve</a><a href="/temperature">Temperature</a><span class="here">DVM</span><a href="/waveform">Waveform</a><a href="/token">Token Admin</a><a href="/wifi">WiFi</a></nav>
   <div class="clock"><div class="clk-t" id="clk-time">&nbsp;</div><div class="clk-d" id="clk-date">&nbsp;</div></div>
   <h1>CurveTracer</h1>
   <p class="sub">
@@ -138,7 +138,7 @@ static const char PAGE_DVM[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.977dcf.js"></script>
+<script src="/a/app.77a21d.js"></script>
 </body>
 </html>
 )HTMLTPL";

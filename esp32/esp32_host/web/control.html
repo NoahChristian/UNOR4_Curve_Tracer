@@ -33,11 +33,12 @@
   <!-- THE SAME HEADER ON EVERY PAGE: nav, clock, status line and warnings.
        Each page carries its own copy, with its own nav entry marked .here,
        so a change to one is a change to all of them.
-       /control, not /: while the board is provisioning, / serves the setup
-       form, so a link to / would not come back to this page.
+       Complex Curve links /control, not /: / is the home page, and while the
+       board is provisioning / serves the setup form instead. Home links /
+       knowingly - during provisioning the setup form is the home page.
        The clock is the BROWSER's, filled by app.js: the board keeps no
        calendar time. -->
-  <nav class="nav"><a href="/temperature">Temperature</a><span class="here">Complex Curve</span><a href="/dvm">DVM</a><a href="/waveform">Waveform</a><a href="/token">Token Admin</a><a href="/wifi">WiFi</a></nav>
+  <nav class="nav"><a href="/">Home</a><span class="here">Complex Curve</span><a href="/temperature">Temperature</a><a href="/dvm">DVM</a><a href="/waveform">Waveform</a><a href="/token">Token Admin</a><a href="/wifi">WiFi</a></nav>
   <div class="clock"><div class="clk-t" id="clk-time">&nbsp;</div><div class="clk-d" id="clk-date">&nbsp;</div></div>
   <h1>CurveTracer</h1>
   <p class="sub">
