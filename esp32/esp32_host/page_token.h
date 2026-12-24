@@ -15,7 +15,7 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_TOKEN_BUILD "14894500"
+#define PAGE_TOKEN_BUILD "c06f8325"
 #define PAGE_TOKEN_BYTES 3127
 #define PAGE_TOKEN_DYNAMIC 1
 
@@ -97,7 +97,7 @@ static const char PAGE_TOKEN[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.0cb71b.js"></script>
+<script src="/a/app.2ecfb2.js"></script>
 </body>
 </html>
 )HTMLTPL";

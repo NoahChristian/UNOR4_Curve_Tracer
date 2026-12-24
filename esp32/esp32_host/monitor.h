@@ -522,10 +522,15 @@ static void monPump(void) {
     if (a && a->valid) {
       MonSample *s = &gMonRing[gMonHead];
       s->t_ms = now;
-      s->v  = a->volts;
-      s->i  = a->amps;
-      s->v2 = (b && b->valid) ? b->volts : NAN;
-      s->i2 = (b && b->valid) ? b->amps  : NAN;
+      // EACH CHANNEL ON ITS OWN vok / iok, not on the line having arrived.
+      // A conversion that timed out decodes as code 0 - about +3.29 V, and
+      // microamps of current - and was drawn as a reading (accuracy review,
+      // 2026-12-23).  NAN is printed as null and drawn as a gap; see
+      // monSamplesJson().  The sweep's record step makes the same check.
+      s->v  = a->vok ? a->volts : NAN;
+      s->i  = a->iok ? a->amps  : NAN;
+      s->v2 = (b && b->valid && b->vok) ? b->volts : NAN;
+      s->i2 = (b && b->valid && b->iok) ? b->amps  : NAN;
 
       // Pulled off its commanded voltage means the CURRENT loop took over;
       // still sitting at the command means the voltage loop still has it.

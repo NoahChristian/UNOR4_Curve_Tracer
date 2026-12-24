@@ -691,7 +691,10 @@ static void ctwebRoutes(WebServer &server) {
   // that stopped answering leaves its last value in place, and a frozen
   // plausible number is the most dangerous thing this endpoint could serve.
   server.on("/api/smu", HTTP_GET, []() {
-    char b[2176];   // eight slots at ~230 B each, with rec and unit_id
+    // ~270 B a slot at eight slots, with rec, unit_id, vok, iok and flags.
+    // Static: only the loop task serves HTTP, and 2.5 KB of stack beside the
+    // other handlers is how this firmware has overflowed the loop task before.
+    static char b[2560];
     int n = snprintf(b, sizeof(b),
       "{\"link_up\":%s,\"mask\":%u,\"count\":%u,\"group_seq\":%lu,"
       "\"reading_age_ms\":%lu,\"slots\":[",
@@ -704,20 +707,43 @@ static void ctwebRoutes(WebServer &server) {
       if (!(linkSlotMask() & (1u << s))) continue;
       const LinkReading *r = linkReading(s);
       const SmuCal *c = linkCal(s);
+      // EACH VALUE ON ITS OWN vok / iok.  `valid` says only that a reading
+      // line arrived; a conversion that timed out inside it decodes as code 0
+      // - about +3.29 V and microamps - and was served as a number (accuracy
+      // review, 2026-12-23).  A failed channel is null, and the raw code and
+      // the flags are still served so the failure can be diagnosed.
+      const bool vok = r && r->valid && r->vok;
+      const bool iok = r && r->valid && r->iok;
+      char vs[20], is[20];
+      if (vok) snprintf(vs, sizeof(vs), "%.6f", (double)r->volts);
+      else     snprintf(vs, sizeof(vs), "null");
+      if (iok) snprintf(is, sizeof(is), "%.9f", (double)r->amps);
+      else     snprintf(is, sizeof(is), "null");
+      // Which calibration fields were measured on this unit (SMU_PROV_* in
+      // shared/smucalrec.h); null from a slave image that does not send it.
+      // A record can be real and still hold typical values in some fields,
+      // and `rec` alone cannot say which (accuracy review, 2026-12-23).
+      char ps[12];
+      if (linkUnitProvKnown(s)) snprintf(ps, sizeof(ps), "%lu",
+                                         (unsigned long)linkUnitProv(s));
+      else                      snprintf(ps, sizeof(ps), "null");
       n += snprintf(b + n, sizeof(b) - n,
         "%s{\"slot\":%u,\"cal_ok\":%s,\"cal_key\":%d,\"selfcheck\":%u,"
-        "\"rec\":%d,\"unit_id\":%u,"
-        "\"owned\":%s,\"valid\":%s,\"v\":%.6f,\"i\":%.9f,"
+        "\"rec\":%d,\"unit_id\":%u,\"prov\":%s,"
+        "\"owned\":%s,\"valid\":%s,\"vok\":%s,\"iok\":%s,\"flags\":%u,"
+        "\"v\":%s,\"i\":%s,"
         "\"vcode\":%ld,\"icode\":%ld",
         first ? "" : ",", s,
         linkCalValid(s) ? "true" : "false",
         c ? (int)c->cal_key : 0, (unsigned)linkCalSelfCheck(s),
         // -1 when the slave sent no `u` line (an older image).
         linkUnitKnown(s) ? (int)linkUnitState(s) : -1,
-        (unsigned)linkUnitId(s),
+        (unsigned)linkUnitId(s), ps,
         seqOwns(s) ? "true" : "false",
         (r && r->valid) ? "true" : "false",
-        (r ? (double)r->volts : 0.0), (r ? (double)r->amps : 0.0),
+        vok ? "true" : "false", iok ? "true" : "false",
+        (unsigned)(r ? r->flags : 0),
+        vs, is,
         (r ? (long)r->vcode : 0L), (r ? (long)r->icode : 0L));
 
       // Resistance from this reading, and its noise SD.  null, not 0, where
@@ -725,7 +751,7 @@ static void ctwebRoutes(WebServer &server) {
       // read as a short.  See ctres.h.
       float ohms = 0.0f, rsd = 0.0f;
       if (n > 0 && n < (int)sizeof(b)) {
-        if (r && r->valid && ctResistance(r->volts, r->amps, &ohms, &rsd)) {
+        if (vok && iok && ctResistance(r->volts, r->amps, &ohms, &rsd)) {
           n += snprintf(b + n, sizeof(b) - n, ",\"r\":%.6g,\"r_sd\":%.3g}",
                         (double)ohms, (double)rsd);
         } else {

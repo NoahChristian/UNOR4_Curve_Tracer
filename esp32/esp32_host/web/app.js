@@ -2085,6 +2085,31 @@ async function poll() {
   }
 }
 
+// WHICH CALIBRATION FIELDS WERE MEASURED ON THIS UNIT.  `prov` is the
+// record's provenance word, one bit per transform field (SMU_PROV_* in
+// shared/smucalrec.h), or 0xFFFFFFFF for a v1 record, which carries none,
+// or null from a slave image that does not send it.  A real record can still
+// hold typical values in some fields, and "ok" alone cannot say which.
+const PROV_FIELDS = [
+  'v_src_offset', 'v_src_lsb', 'i_pu_offset', 'i_pu_lsb', 'i_pd_offset',
+  'i_pd_lsb', 'v_meas_offset', 'v_meas_lsb', 'i_meas_lsb', 'i_meas_rout',
+  'i_meas_offset',
+];
+const PROV_GAIN_LUMPED = 1 << 14;
+function provSummary(prov) {
+  if (prov === null || prov === undefined) return { text: '', title: '' };
+  if (prov === 0xFFFFFFFF) {
+    return { text: ' · v1', title: 'v1 record: no per-field provenance' };
+  }
+  const typ = PROV_FIELDS.filter((_, k) => !(prov & (1 << k)));
+  const n = PROV_FIELDS.length - typ.length;
+  let title = typ.length ? 'typical: ' + typ.join(', ') : 'every field measured';
+  if (prov & PROV_GAIN_LUMPED) {
+    title += '\nsource and measure gain error lumped into v_src_lsb';
+  }
+  return { text: ` · ${n}/${PROV_FIELDS.length} measured`, title };
+}
+
 async function refreshSlots(status) {
   try {
     const d = await getJson('/api/smu');
@@ -2094,9 +2119,11 @@ async function refreshSlots(status) {
       const tr = document.createElement('tr');
       const cells = [
         String(s.slot),
-        s.cal_ok ? 'ok' : 'FAIL 0x' + (s.selfcheck || 0).toString(16),
-        s.valid ? fmtSI(s.v, 'V', 4) : '-',
-        s.valid ? fmtSI(s.i, 'A', 3) : '-',
+        (s.cal_ok ? 'ok' : 'FAIL 0x' + (s.selfcheck || 0).toString(16)) +
+          provSummary(s.prov).text,
+        // null where that conversion failed, even on a valid line.
+        (s.valid && s.v !== null) ? fmtSI(s.v, 'V', 4) : '-',
+        (s.valid && s.i !== null) ? fmtSI(s.i, 'A', 3) : '-',
         s.valid ? String(s.vcode) : '-',
         s.valid ? String(s.icode) : '-',
         s.owned ? 'sweep' : 'free',
@@ -2105,6 +2132,7 @@ async function refreshSlots(status) {
         const td = document.createElement('td');
         td.textContent = c;
         if (i >= 2) td.className = 'mono';
+        if (i === 1) td.title = provSummary(s.prov).title;
         tr.appendChild(td);
       });
       tb.appendChild(tr);

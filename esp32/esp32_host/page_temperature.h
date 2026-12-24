@@ -15,7 +15,7 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_TEMPERATURE_BUILD "4b3ab985"
+#define PAGE_TEMPERATURE_BUILD "22b8791e"
 #define PAGE_TEMPERATURE_BYTES 4056
 #define PAGE_TEMPERATURE_DYNAMIC 1
 
@@ -116,7 +116,7 @@ static const char PAGE_TEMPERATURE[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.0cb71b.js"></script>
+<script src="/a/app.2ecfb2.js"></script>
 </body>
 </html>
 )HTMLTPL";
