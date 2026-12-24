@@ -47,6 +47,10 @@ std::map<std::string, std::vector<uint8_t>> &prefsStore(void) {
 
 static std::string gRoot;
 const std::string &fsRoot(void) { return gRoot; }
+std::string &fsFailWritesTo(void) {
+  static std::string s;
+  return s;
+}
 size_t &fsTotalBytes(void) {
   static size_t t = 1536 * 1024;     // the host's LittleFS partition, about
   return t;
@@ -98,6 +102,8 @@ static fs::path hostPath(const char *p) {
 
 size_t File::write(const uint8_t *b, size_t n) {
   if (!open_ || dir_ || !st_->fp) return 0;
+  const std::string &fail = harness::fsFailWritesTo();
+  if (!fail.empty() && path_.find(fail) != std::string::npos) return 0;
   return fwrite(b, 1, n, st_->fp);
 }
 

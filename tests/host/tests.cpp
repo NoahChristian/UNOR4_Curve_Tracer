@@ -309,6 +309,65 @@ TEST(safe_all_with_no_reply_says_so) {
   CHECK(bad == 0xFF);
 }
 
+// Outside review, 2026-12-23: a row the flash did not take was dropped and
+// the run ended clean - 4 rows saved, 9 points reported.
+TEST(a_row_the_flash_did_not_take_ends_the_run_partial) {
+  CtPlan p = defaultPlan();
+  REQUIRE(seqStart(&p, &gRunId));
+  untilPoints(4);
+  fsFailWritesTo() = "points.csv";
+  REQUIRE(runUntil([] { return !seqRunning(); }, 600000));
+  CHECK(verdict() == "partial");
+  CHECK_CONTAINS(seqWhy(), "not stored: the flash write failed");
+  // What the run reports is what the file holds.
+  CHECK(csvRows(runFile("points.csv")).size() == seqPointsDone());
+}
+
+// The same review: a meta.json that could not be closed kept `verdict:
+// null` on the flash while the status reported the run clean.
+TEST(a_record_that_cannot_be_closed_is_not_reported_clean) {
+  CtPlan p = defaultPlan();
+  REQUIRE(seqStart(&p, &gRunId));
+  untilPoints(seqPlanPoints(&p));
+  fsFailWritesTo() = "meta.json";
+  REQUIRE(runUntil([] { return !seqRunning(); }, 600000));
+  CHECK(verdict() == "partial");
+  CHECK_CONTAINS(seqWhy(), "RUN RECORD NOT CLOSED");
+  // The record that was there is still there: plan, run id, verdict null.
+  const std::string meta = readFile(runFile("meta.json"));
+  CHECK_CONTAINS(meta, "\"verdict\":null");
+  CHECK_CONTAINS(meta, "\"plan\":");
+  CHECK(!fileExists(runFile("meta.json.tmp")));
+}
+
+// A run whose close failed can still be deleted: nothing it leaves behind
+// keeps its directory.
+TEST(a_run_whose_close_failed_can_still_be_deleted) {
+  CtPlan p = defaultPlan();
+  REQUIRE(seqStart(&p, &gRunId));
+  untilPoints(seqPlanPoints(&p));
+  fsFailWritesTo() = "meta.json";
+  REQUIRE(runUntil([] { return !seqRunning(); }, 600000));
+  fsFailWritesTo() = "";
+  CHECK(runstoreRemove(gRunId));
+  char dir[32];
+  snprintf(dir, sizeof(dir), "/runs/%lu", (unsigned long)gRunId);
+  CHECK(!fileExists(dir));
+}
+
+// A temperature anchor the flash did not take costs that sample, is said,
+// and does not stop the run.
+TEST(a_temperature_row_the_flash_did_not_take_is_said_and_the_run_goes_on) {
+  CtPlan p = defaultPlan();
+  REQUIRE(seqStart(&p, &gRunId));
+  untilPoints(2);
+  fsFailWritesTo() = "temp.csv";
+  REQUIRE(runUntil([] { return !seqRunning(); }, 600000));
+  CHECK(verdict() == "clean");
+  CHECK(seqPointsDone() == seqPlanPoints(&p));
+  CHECK_CONTAINS(seqWhy(), "temperature anchor not stored");
+}
+
 // The gate refuses a plan the flash cannot hold, before any output moves.
 TEST(gate_refuses_a_run_the_flash_cannot_hold) {
   fsTotalBytes() = 8 * 1024;

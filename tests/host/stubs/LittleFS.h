@@ -18,6 +18,9 @@
 namespace harness {
 const std::string &fsRoot(void);
 size_t &fsTotalBytes(void);
+// Writes to any file whose path contains this text return 0 bytes, as a full
+// or failing flash does.  Empty, the default, fails nothing.
+std::string &fsFailWritesTo(void);
 }
 
 class File {
