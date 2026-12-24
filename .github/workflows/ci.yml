@@ -60,6 +60,17 @@ jobs:
           python ../../tools/mkhtml.py --src web --out . --registry ct_vars.h
           --budget 49152 --check
 
+  behavior:
+    # The host's real sweep.cpp, link.cpp and runstore.cpp, compiled on the
+    # runner against small stand-ins for the Arduino core and driven by a
+    # fake RA4M1 (tests/host).  Each test replays a failure the firmware once
+    # got wrong and checks the run's verdict and its stored files.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host behavior tests
+        run: bash tests/host/build.sh
+
   build:
     runs-on: ubuntu-latest
     env:
