@@ -366,6 +366,36 @@ Fixed in source the same day, with tests:
   waveform's return card never check setpoint echoes, so for them this
   refusal is the only guard.
 
+Flashed to both chips the same day. The byte-count checks above turned out
+not to work on the board, which the next review found:
+
+## Sixth outside review, 2026-12-23
+
+- **`write()` cannot see a full flash on this core, so the checks above
+  could not fire.** In ESP32 core 3.3.12 a `File` is a `FILE*` with a
+  4,096-byte buffer (`libraries/FS/src/vfs_api.cpp`): `write()` copies into
+  RAM and reports every byte, `flush()` returns nothing, and `close()`
+  discards `fclose()`'s result. Confirmed by reading that source. So rows
+  could still be lost under a clean verdict, and worse, a close whose
+  temporary file looked complete could rename an empty or partial
+  `meta.json` over a good one.
+  - Every write in run storage now goes through `writeAll()`: note the
+    size, write, flush, and require the size - which `size()` re-reads from
+    the filesystem once the file is written - to have grown by exactly the
+    bytes written. That covers rows, temperature rows, the close (each
+    piece, then the whole file against the three pieces added) and, for the
+    first time, `runstoreOpen()`'s header, step list and first `meta.json`;
+    a run that cannot write its record does not start.
+  - The harness's write-failure switch now behaves as the board does: the
+    write reports every byte and stores none. Returning 0, as it did, tested
+    a failure the core cannot produce, which is why the earlier tests passed
+    over this. With the size check planted out of `writeAll()`, three tests
+    fail (rows, the record at start, the temperature row); the close test
+    still passes, because its whole-file size check catches it alone.
+- **Not yet seen on the board.** The check this needs is a filesystem
+  filled partway through a run, and the firmware has no route that fills
+  it. The flash-space gate before each run makes the case unlikely in use.
+
 ## Next firmware work
 
 - **The RA4M1's die reference is this board's alone.** `LINK_MCU_VREF`,
