@@ -1792,9 +1792,25 @@ void seqPump(void) {
       // bias, because a single failed conversion is more often a bus hiccup
       // than a dead converter and one bad read should not end a long run.
       // After that the run ends PARTIAL, naming the card and the channel.
-      // This comes BEFORE the compliance check below, so an overranged
-      // current read - a conversion that failed, not a limiter that did -
-      // is reported as what it is rather than as a compliance panic.
+      //
+      // EXCEPT A CURRENT OVERRANGE, which panics at once.  The current
+      // converter reads to about +-54.9 mA and the highest limit a card can
+      // be given is 40 mA, so an overranged current is not a failed
+      // conversion: it is current the limiter did not hold.  Retrying it
+      // kept the output on for 960 ms in the reviewer's simulation (second
+      // outside review, 2026-12-23, which corrected the first one's advice
+      // to treat it as a failed read).
+      for (uint8_t k = 0; k < gPlan.n_bind && k < CT_MAX_BIND; k++) {
+        const LinkReading *rd = linkReading(gPlan.bind[k].card);
+        if (rd && rd->valid && (rd->flags & LINK_FLAG_I_OVR)) {
+          char w[96];
+          snprintf(w, sizeof(w),
+                   "slot %u current overrange at point %u: the limiter is "
+                   "not holding", gPlan.bind[k].card, gDone);
+          seqPanic(w);
+          return;
+        }
+      }
       {
         int bad = -1;
         bool badV = false;

@@ -81,6 +81,13 @@ FOUR PROPERTIES ENFORCED BY THE PROTOCOL'S SHAPE RATHER THAN BY COMMENT:
 #define LINK_MAX_SLOTS      8
 #define LINK_LINE_MAX       192
 
+// The `flags` bits of an `r` line, as ra4m1_io.ino builds them.
+#define LINK_FLAG_V_OVR      0x0001   // voltage converter overrange
+#define LINK_FLAG_I_OVR      0x0002   // current converter overrange
+#define LINK_FLAG_V_ALLONES  0x0004   // voltage read came back all ones
+#define LINK_FLAG_I_ALLONES  0x0008   // current read came back all ones
+#define LINK_FLAG_TYPICALS   0x0010   // no calibration record; typicals used
+
 // One channel's settled reading.  Codes AND SI, for the reason in the header.
 typedef struct {
   int32_t  vcode, icode;
