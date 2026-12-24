@@ -388,8 +388,8 @@ static void waveStart(char **cur) {
   st->lease   = IO_LEASE_DEFAULT_MS;
   st->expires = millis() + st->lease;
   if (!applySlot((uint8_t)slot)) {
+    note("A refused: the first write failed; going safe");
     safeAllRecorded();
-    note("A refused: the first write failed; outputs safe");
     return;
   }
 
@@ -445,8 +445,8 @@ static void waveTick(void) {
   linkTxPump();
   if (gW.stopReq) {
     waveHalt();
+    note("wave stopped: DAC writes failing; going safe");
     safeAllRecorded();
-    note("wave stopped: DAC writes failing; outputs safe");
     waveStatus();
     return;
   }

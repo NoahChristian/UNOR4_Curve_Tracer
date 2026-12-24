@@ -116,6 +116,7 @@ static bool     gCalReal[8];       /* a real record, not the typicals */
 static uint8_t  gCalState[8];      /* SMU_REC_*: blank, real, corrupt, unread */
 static uint16_t gUnitId[8];        /* which board answered; 0 = unassigned */
 static uint32_t gCalProv[8];       /* SMU_PROV_*: which fields were measured */
+static uint8_t  gSafePend = 0;     /* slots whose safe writes are being retried */
 
 // Live commanded state per slot, so a setpoint change can re-apply the whole
 // register set atomically instead of poking one channel and leaving a window
@@ -503,10 +504,14 @@ static void doEnable(uint8_t slot, bool on, uint32_t holdMs) {
       note("disable: the apply was refused; the safe writes were acknowledged");
     } else {
       gSt[slot].en = true;
-      note("DISABLE NOT ACKNOWLEDGED: that output may still be live");
+      gSafePend |= (uint8_t)(1u << slot);    // retrySafe() keeps at it
+      note("DISABLE NOT ACKNOWLEDGED: that output may still be live; retrying");
     }
     return;
   }
+  // An apply that landed supersedes any safe still being retried on this
+  // slot: an enable is a deliberate new state, and a disable just succeeded.
+  gSafePend &= (uint8_t)~(1u << slot);
 
   gOut->print("e ");
   gOut->print(slot); gOut->print(' ');
@@ -751,23 +756,71 @@ static void waveHalt(void);      // wavegen.h, included below the parsers
 // 2026-12-23).  A present slot whose writes were not all acknowledged now
 // stays marked enabled - so the ping reports it armed - and is named in a
 // note.  Absent slots never acknowledge and are masked out.
+//
+// THE HOST IS TOLD, EVERY TIME, AND THE FAILURE IS RETRIED.  Every caller
+// used to report its own outcome, or none: the lease path sent no `x` at all,
+// so the host kept believing the outputs were on and a sweep went on
+// recording at the disabled-output voltage, and `x` went out whether or not
+// the DAC had acknowledged (outside review, 2026-12-23).  So this sends
+//
+//   x <mask>     mask = present slots whose safe writes were NOT all
+//                acknowledged, in decimal; 0 means every output is off
+//
+// to the host whoever asked, then the warning note LAST, so a caller's own
+// note after it cannot be the only one the host keeps.  The unacknowledged
+// slots go into gSafePend, which retrySafe() works on from loop() until each
+// is acknowledged.
+
+static void safeWarn(uint8_t bad) {
+  char m[112];
+  snprintf(m, sizeof(m), "SAFE NOT ACKNOWLEDGED by slot mask 0x%02X: "
+           "those outputs may still be live; retrying", bad);
+  if (gOut != (Print *)&gLinkTx) { gOut->print("! "); gOut->println(m); }
+  gLinkTx.print("! ");
+  gLinkTx.println(m);
+}
+
 static uint8_t safeAllRecorded(void) {
   const uint8_t bad = smuSafeAll() & gSlotMask;
   for (uint8_t s = 0; s < 8; s++) gSt[s].en = (bad & (1u << s)) != 0;
-  if (bad) {
-    char m[112];
-    snprintf(m, sizeof(m), "SAFE NOT ACKNOWLEDGED by slot mask 0x%02X: "
-             "those outputs may still be live", bad);
-    note(m);
-  }
+  gSafePend = bad;
+  if (gOut != (Print *)&gLinkTx) { gOut->print("x "); gOut->println(bad); }
+  gLinkTx.print("x ");
+  gLinkTx.println(bad);
+  if (bad) safeWarn(bad);
   return bad;
+}
+
+// A REFUSED SHUTDOWN IS RETRIED UNTIL IT IS ACKNOWLEDGED.  Each slot left in
+// gSafePend gets its three safe writes again every SAFE_RETRY_MS.  The bus
+// fault that refused them is usually transient, and before this an output
+// whose disable was refused stayed live indefinitely after the bus recovered
+// (outside review, 20 s in simulation).  Each recovery is reported with an
+// `e <slot> 0` echo, which clears that slot in the host's enable mask.
+#define SAFE_RETRY_MS 50UL
+
+static void retrySafe(uint32_t now) {
+  static uint32_t last = 0;
+  if (!gSafePend || (uint32_t)(now - last) < SAFE_RETRY_MS) return;
+  last = now;
+  for (uint8_t s = 0; s < 8; s++) {
+    const uint8_t bit = (uint8_t)(1u << s);
+    if (!(gSafePend & bit)) continue;
+    if (!smuSafeSlot(s)) continue;
+    gSafePend &= (uint8_t)~bit;
+    gSt[s].en = false;
+    gLinkTx.print("e "); gLinkTx.print(s); gLinkTx.println(" 0");
+    char m[72];
+    snprintf(m, sizeof(m), "slot %u safe writes acknowledged on retry", s);
+    gLinkTx.print("! ");
+    gLinkTx.println(m);
+  }
 }
 
 static void doSafeAll(const char *why) {
   waveHalt();
-  safeAllRecorded();
-  gOut->println("x");
   if (why) note(why);
+  safeAllRecorded();
 }
 
 /* ---------------------------------------------------------------- parse --- */
@@ -1342,6 +1395,7 @@ void loop(void) {
 
   pumpLink();
   waveTick();
+  retrySafe(millis());
 
   const uint32_t now = millis();
 
@@ -1383,11 +1437,13 @@ void loop(void) {
     if (quiet != 0xFF) {
       gSafeByLease = true;
       waveHalt();
-      safeAllRecorded();
+      // The note first and the safe after, so the `x` line and any warning
+      // are the last the host hears, not overwritten by this note.
       gOut = &gLinkTx;
       note(quiet == IO_STREAM_USB
              ? "console lease expired: outputs disabled and limits zeroed"
              : "host lease expired: outputs disabled and limits zeroed");
+      safeAllRecorded();
       Serial.print(F("# lease: "));
       Serial.print(quiet == IO_STREAM_USB ? F("console") : F("host"));
       Serial.println(F(" expired, outputs safe"));
