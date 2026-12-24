@@ -315,7 +315,9 @@ Then closed the same day:
 
 ## Code review, 2026-12-23 (adversarial, after the fourth review)
 
-Fixed in source the same day, built, not yet flashed:
+Fixed in source and flashed to both chips the same day; link up, both
+cards with provenance, `/api/smu/safe` 200, and the new `en_mask` and
+`safe_unacked` fields read 0:
 
 - **Stale setpoint echo** (above).
 - **A setpoint could re-enable a slot whose shutdown was being retried.**
@@ -332,6 +334,37 @@ Fixed in source the same day, built, not yet flashed:
   out without a token, which the protocol does not carry.
 - **After a reboot, one point could pass with the outputs off.** The RA4M1
   sends a ping and `x 0` at boot, before it answers anything queued.
+
+## Fifth outside review, 2026-12-23
+
+Fixed in source the same day, with tests:
+
+- **A run could lose rows and end clean**: 4 rows saved, 9 points reported,
+  verdict clean. `runstoreRow()` dropped the write's byte count, and the
+  sequencer dropped `runstoreRow()`'s result. Every row write now checks
+  every byte, and a row the flash did not take ends the run partial with
+  "row N not stored". The temperature anchor rows check theirs too; a
+  failed one is said in the reason, and the run goes on, as a timed-out
+  anchor already does.
+- **A failed close was not reported, and destroyed the record.** Both
+  callers ignored `runstoreClose()`'s result, so a status could say clean
+  over a `meta.json` the close never finished. The harness's new
+  write-failure switch then showed worse: opening `meta.json` to write
+  truncated it, so a failed close left it empty - plan, calibration and run
+  id gone. The close now writes `meta.json.tmp` and renames it over the
+  record only when every byte is down, so a failure leaves `verdict: null`
+  and everything else intact. The reported verdict stops claiming clean, and
+  the reason leads with `RUN RECORD NOT CLOSED`. Run deletion removes a
+  leftover `.tmp`, so a power cut between the write and the rename cannot
+  pin a run's directory.
+- **An enable during a shutdown retry could bring back the old voltage.**
+  `S` was refused for a slot in the retry set, but `E 1` was not: a card
+  that had been driving 12 V at 40 mA, whose disable was refused, came back
+  at 12 V and 40 mA once the bus recovered, and the successful apply
+  canceled the retry. `E 1` is now refused there too; `E 0` is still
+  allowed, as one more attempt at the shutdown. The live trace and the
+  waveform's return card never check setpoint echoes, so for them this
+  refusal is the only guard.
 
 ## Next firmware work
 
