@@ -36,6 +36,17 @@ told to roll back would never be told.
 #include <LittleFS.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_arduino_version.h>
+
+// THE ESP32 CORE IS PINNED AT 3.3.12 OR LATER.  In 3.3.11 and older,
+// WebServer::upload() dereferences a null pointer when a POST that is not
+// multipart reaches a route with an upload handler, before any of this
+// firmware's code runs - so one malformed request to /api/ota or
+// /api/slave-ota could crash the board (outside review, 2026-12-23).
+// 3.3.12 creates an empty, aborted upload instead.
+static_assert(ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 3, 12),
+              "ESP32 core 3.3.12 or later is required: older WebServer "
+              "upload() crashes on a POST that is not multipart");
 
 #include "dietemp.h"
 #include "thermlog.h"
@@ -404,13 +415,25 @@ void loop(void) {
     // RECORD BEFORE RE-SEEDING.  linkSafeAll() clears the enable mask and the
     // next ping overwrites the uptime, so both have to be read on this side
     // of those two calls - after them they describe the run that just
-    // started, not the one that ended.
+    // started, not the one that ended.  The panic below calls linkSafeAll()
+    // too, which is why it comes after this and not before.
     healthSlaveRebooted(linkSlaveUptimeMs(), linkEnableMask());
     {
       char s[128];
       healthSlaveSummary(s, sizeof(s));
       whoamiSetSlave(s);
     }
+
+    // A RUN CANNOT SURVIVE THE RA4M1 REBOOTING UNDER IT.  The slave comes
+    // up with every output disabled, so each point after this would be
+    // taken against an output sitting at the disabled-output voltage while
+    // the run believed it was biased - and a reboot during a rest went
+    // unnoticed and ended clean (outside review, reproduced twice in
+    // simulation, 2026-12-23).  Fault the run, and let the live trace and
+    // the wave go too, since the outputs they believe they drive are off.
+    if (seqRunning()) seqPanic("the RA4M1 rebooted during the run");
+    if (monOn()) monRefuse("stopped: the RA4M1 rebooted");
+    if (waveOn()) waveStop("stopped: the RA4M1 rebooted");
 
     linkSafeAll();
     linkRequestInventory();
