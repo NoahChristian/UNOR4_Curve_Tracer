@@ -65,7 +65,7 @@ static void siblingInit(uint8_t slot, uint8_t cmd) {
 
 // The SPLIT read form: write the configuration and end with a STOP, which
 // starts a conversion; wait one conversion; then read the frame.  It was
-// smuAdcReadSplit() in shared/smuio.h until 61d1ec5 rewrote the reads, and
+// smuAdcReadSplit() in shared/smuio.h until df83d35 rewrote the reads, and
 // is rebuilt here from the primitives that replaced it, so this sketch keeps
 // testing the read form it was written to compare.  smuAdcSetConfig()
 // retries while the part NAKs as busy, which is what the old one did too.
