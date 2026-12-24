@@ -123,6 +123,10 @@ static SeqPhase  gTempNext   = SQ_ADVANCE;
 static bool      gRanToEnd   = false;
 // Rows where an output missed its commanded voltage; see CT_VERDICT_INVALID.
 static uint16_t  gClampRows  = 0;
+// Re-reads taken at the current point after a failed conversion; see the
+// check at the top of SQ_RECORD.  Reset when a point records cleanly.
+#define SEQ_READ_RETRIES 2
+static uint8_t   gReadRetries = 0;
 
 // SCRATCH FOR EVERY CALLER THAT NEEDS A LIST WITHOUT RUNNING ONE - the gate,
 // the point count, the estimate.  Static rather than automatic because a
@@ -1475,6 +1479,7 @@ bool seqStart(const CtPlan *p, uint32_t *runIdOut) {
   gStepEndMs     = gStartMs;
   gRunWhy[0] = '\0';
   gClampRows = 0;
+  gReadRetries = 0;
 
   gRunId = runstoreOpen(&gPlan);
   if (!gRunId) {
@@ -1776,6 +1781,57 @@ void seqPump(void) {
         break;
       }
 
+      // A FAILED CONVERSION IS NOT DATA.  `valid` says a reading line
+      // arrived; `vok` and `iok` say each conversion came back and fell in
+      // its plausible window.  This step used to check only `valid`, so a
+      // dead voltage read was stored as 3.2936 V and a dead current read as
+      // -89 uA, both in runs whose verdict was clean (found by an outside
+      // review running this file against a simulated link, 2026-12-23).
+      //
+      // The read is taken again, up to SEQ_READ_RETRIES times, at the same
+      // bias, because a single failed conversion is more often a bus hiccup
+      // than a dead converter and one bad read should not end a long run.
+      // After that the run ends PARTIAL, naming the card and the channel.
+      // This comes BEFORE the compliance check below, so an overranged
+      // current read - a conversion that failed, not a limiter that did -
+      // is reported as what it is rather than as a compliance panic.
+      {
+        int bad = -1;
+        bool badV = false;
+        for (uint8_t k = 0; k < gPlan.n_bind && k < CT_MAX_BIND; k++) {
+          const LinkReading *rd = linkReading(gPlan.bind[k].card);
+          if (rd && rd->valid && (!rd->vok || !rd->iok)) {
+            bad = gPlan.bind[k].card;
+            badV = !rd->vok;
+            break;
+          }
+        }
+        if (bad >= 0) {
+          if (gReadRetries < SEQ_READ_RETRIES) {
+            gReadRetries++;
+            gPhase = SQ_READ_REQ;
+            break;
+          }
+          snprintf(gRunWhy, sizeof(gRunWhy),
+                   "slot %d %s read failed %u times at point %u", bad,
+                   badV ? "voltage" : "current",
+                   (unsigned)(SEQ_READ_RETRIES + 1), gDone);
+          gVerdict = CT_VERDICT_PARTIAL;
+          gPhase   = SQ_DISABLE;
+          break;
+        }
+        gReadRetries = 0;
+      }
+
+      // WHAT EACH CARD WAS COMMANDED TO WHEN THIS READING WAS TAKEN.  The
+      // power servo below moves gVNow before the row is written, so the row
+      // must not read gVNow after it: it used to, which stored the NEXT
+      // command beside this point's measurement and, for a correction over
+      // 50 mV, set the clamp flag on a point that was not clamped (same
+      // review).
+      float vAt[CT_MAX_BIND];
+      for (uint8_t k = 0; k < CT_MAX_BIND; k++) vAt[k] = gVNow[k];
+
       // COMPLIANCE VIOLATED BY MEASUREMENT IS A PANIC, and now checked on
       // EVERY bound card against ITS OWN limit.  The limiter is supposed to
       // hold this; a measured current above the limit means the limiter is
@@ -1872,8 +1928,10 @@ void seqPump(void) {
       row.n_ch = (gPlan.n_bind < CT_MAX_BIND) ? gPlan.n_bind : CT_MAX_BIND;
       for (uint8_t k = 0; k < row.n_ch; k++) {
         const LinkReading *rd = linkReading(gPlan.bind[k].card);
-        // What THIS card was commanded to, which only the engine knows.
-        row.v_cmd[k] = gVNow[k];
+        // What THIS card was commanded to for this reading, which only the
+        // engine knows - the snapshot, not gVNow, which the servo may have
+        // moved since.
+        row.v_cmd[k] = vAt[k];
         row.v[k]     = (rd && rd->valid) ? rd->volts : 0.0f;
         row.i[k]     = (rd && rd->valid) ? rd->amps  : 0.0f;
         row.vcode[k] = (rd && rd->valid) ? rd->vcode : 0;
@@ -1899,7 +1957,7 @@ void seqPump(void) {
       // point on an output characteristic.  Recorded per row, because without
       // it a clamped flat top plots as saturation behavior and reads as a
       // real device property.
-      row.clamp     = (fabsf(c->volts - gVNow[rix]) > 0.050f) ? 1 : 0;
+      row.clamp     = (fabsf(c->volts - vAt[rix]) > 0.050f) ? 1 : 0;
 
       // SELF-LINEARITY HAS NO RESULT CARD TO SPEAK FOR THE PAIR: both are
       // peers, and either one held in its limit means the outputs are
@@ -1908,7 +1966,7 @@ void seqPump(void) {
       if (gPlan.mclass == CT_CLASS_SELFLIN) {
         for (uint8_t k = 0; k < row.n_ch; k++) {
           const LinkReading *rd = linkReading(gPlan.bind[k].card);
-          if (rd && rd->valid && fabsf(rd->volts - gVNow[k]) > 0.050f) {
+          if (rd && rd->valid && fabsf(rd->volts - vAt[k]) > 0.050f) {
             row.clamp = 1;
           }
         }
