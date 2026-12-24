@@ -62,6 +62,7 @@ Identifiers as they appear in code are not in scope and never will be:
 | `DNL` | differential nonlinearity, the step-to-step error of a converter |
 | `EOC` | end of conversion |
 | `DUT` | device under test |
+| `DVM` | digital voltmeter; here, the web page for the live trace, which also sources and reads current |
 | `INL` | integral nonlinearity, the end-to-end error of a converter |
 | `LED` | light-emitting diode |
 | `LSB` | least significant bit; as a unit, one code of a converter |

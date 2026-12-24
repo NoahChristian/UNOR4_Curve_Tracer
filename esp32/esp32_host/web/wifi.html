@@ -18,7 +18,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CurveTracer setup</title>
+<title>CurveTracer - WiFi</title>
 <style>
   :root { color-scheme: dark light; }
   body {
@@ -65,7 +65,13 @@
   .nav .here { color: #dde6ef; font-weight: 600; }
   .nav a { color: #8a9aab; text-decoration: none; }
   .nav a:hover { color: #4aa8ff; }
+  /* The clock rules from style.css, copied for the same reason. */
+  .clock { float: right; text-align: right; margin-left: 1rem; }
+  .clk-t { font-size: 30px; letter-spacing: -0.02em; line-height: 1.15;
+           font-variant-numeric: tabular-nums; }
+  .clk-d { color: #8a9aab; font-size: 13px; }
   @media (prefers-color-scheme: light) {
+    .clk-d { color: #5b6b7c; }
     body { background: #f4f6f8; color: #1b2430; }
     .card { background: #fff; border-color: #d6dde4; }
     input { background: #f0f3f6; color: #1b2430; border-color: #d6dde4; }
@@ -78,9 +84,10 @@
 <body>
 <div class="wrap">
 
-  <nav class="nav"><a href="/control">control</a><span class="here">setup</span></nav>
+  <nav class="nav"><a href="/temperature">Temperature</a><a href="/control">Complex Curve</a><a href="/dvm">DVM</a><a href="/waveform">Waveform</a><a href="/token">Token Admin</a><span class="here">WiFi</span></nav>
+  <div class="clock"><div class="clk-t" id="clk-time">&nbsp;</div><div class="clk-d" id="clk-date">&nbsp;</div></div>
 
-  <h1>CurveTracer setup</h1>
+  <h1>CurveTracer WiFi</h1>
   <p class="sub">Give the instrument a network to join.</p>
 
   <div class="card">
@@ -176,6 +183,31 @@ $('save').addEventListener('click', async () => {
   }
 });
 
+// The browser's clock, as on every page here; the board keeps no calendar
+// time.  The same formatting as clockTick() in app.js.
+function clockTick() {
+  const d = new Date();
+  $('clk-time').textContent = d.toLocaleTimeString([],
+    { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  $('clk-date').textContent = d.toLocaleDateString([],
+    { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+}
+
+// The token saved on the Token Admin page, if any, so it need not be typed
+// again here.  The cookie name matches TOKEN_COOKIE in app.js.
+function savedToken() {
+  for (const part of document.cookie.split(';')) {
+    const kv = part.trim();
+    if (kv.startsWith('ct_token=')) {
+      try { return decodeURIComponent(kv.slice(9)); } catch (_) { return ''; }
+    }
+  }
+  return '';
+}
+
+if (!$('token').value) $('token').value = savedToken();
+clockTick();
+setInterval(clockTick, 1000);
 refresh();
 setInterval(refresh, 5000);
 </script>

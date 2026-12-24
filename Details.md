@@ -307,9 +307,20 @@ Three rules this arrangement exists to enforce:
   yields neither a fleet nor even that unit's own token, while the firmware can
   still hash what arrived and compare.
 - **The token is printed once, to the terminal, and nowhere else.** Paste it
-  into the page's token field. It is not written to a file, because a file
-  holding the live token beside the repository is the thing the whole
-  arrangement avoids.
+  into the **Token Admin** page and press Save. It is not written to a file,
+  because a file holding the live token beside the repository is the thing
+  the whole arrangement avoids.
+
+**The Token Admin page keeps the token in a cookie on that browser**, for a
+year, so it is entered once rather than on every page. It is a stored
+plaintext copy, which the rules above otherwise avoid, so the page has
+**Forget** and says to use it on a shared workstation. The cookie is
+`SameSite=Strict`, and the page script reads it and puts the token in each
+request's body as before: the board does not authenticate by the cookie.
+**Check against the board** posts it to `POST /api/token/check`, which answers
+200 or 403 and does nothing else. A token an earlier image remembered in the
+browser's local storage is moved into the cookie the first time any page
+loads.
 
 ---
 
@@ -467,8 +478,22 @@ confirm.
 ### From the web page
 
 Open `http://<host>/` — `curvetracer.local` if multicast Domain Name System
-resolution is working on your network. Paste the token into the token field
-once; the Measurement panel builds a plan, and **Save as defaults** at the
+resolution is working on your network. Every page carries the same menu and
+header, with the browser's own time and date at the top right (the board
+keeps no calendar time):
+
+| Page | Path | What it is |
+|---|---|---|
+| Temperature | `/temperature` | latest die temperatures and the two-hour trend |
+| Complex Curve | `/control` | the chart, stored runs, and the Measurement panel |
+| DVM (digital voltmeter) | `/dvm` | the live trace: supply, meters, probe, thermometer (`?mode=temp` opens it on the thermometer) |
+| Waveform | `/waveform` | the waveform generator |
+| Token Admin | `/token` | save, check or forget the API token |
+| WiFi | `/wifi` | the network setup form |
+
+`/` is the Complex Curve page, or the WiFi form while the board is
+provisioning. Save the token on the Token Admin page once; on the Complex
+Curve page the Measurement panel builds a plan, and **Save as defaults** at the
 bottom stores the form as the plan every later plan starts from, in
 non-volatile storage (NVS), surviving reboots and OTA updates.
 

@@ -61,6 +61,17 @@ header {
 .nav a { color: var(--ink-dim); text-decoration: none; }
 .nav a:hover { color: var(--accent); }
 
+/* The clock, top right under the nav: the browser's local time large, the
+   date beneath it dimmer.  wifi.html carries a copy; change both together. */
+.clock { float: right; text-align: right; margin-left: 1rem; }
+.clk-t { font-size: 30px; letter-spacing: -0.02em; line-height: 1.15;
+         font-variant-numeric: tabular-nums; }
+.clk-d { color: var(--ink-dim); font-size: 13px; }
+
+/* A link in running text, in the accent: the browser's default blue is
+   nearly invisible on the dark panel. */
+a { color: var(--accent); }
+
 h1 { margin: 0; font-size: 19px; letter-spacing: 0.02em; }
 h2 { margin: 0; font-size: 15px; font-weight: 600; }
 
@@ -245,8 +256,7 @@ label {
 label > input,
 label > select,
 label > .hint,
-label > small,
-label > .tokrow {
+label > small {
   display: block;
   margin-top: 3px;
 }
@@ -261,32 +271,6 @@ input, select {
   font: 13px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 input:focus, select:focus { outline: 1px solid var(--accent); }
-
-/* The token field's second row: remember / forget / state.
- *
- * `label` above is a column flexbox, so this row has to be its own flex
- * container or the checkbox, the button and the state text each become a
- * full-width row of their own. */
-.tokrow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 2px;
-}
-
-/* A label INSIDE a label.  The outer one is block now, so this has to assert
-   flex rather than merely redirect it. */
-.tokrow label.inline {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 4px;
-  margin: 0;
-}
-/* ...and its checkbox must not take the full-width treatment above. */
-.tokrow label.inline > input { display: inline-block; width: auto; margin: 0; }
-.tokrow input[type="checkbox"] { padding: 0; margin: 0; }
 
 /* A button that reads as a link: this one is a small, reversible escape
    hatch, and giving it button weight would put it on a par with "Abort". */

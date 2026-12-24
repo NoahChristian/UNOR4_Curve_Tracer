@@ -84,37 +84,79 @@ async function post(path, params) {
   return { ok: r.ok, status: r.status, data };
 }
 
-function token() { return $('f-token').value.trim(); }
-
 /* ---------------------------------------------------------------- token --- */
 
-/* Remembering the API token, opt-in, with a way back out.
+/* The API token, entered once on the Token Admin page and kept in a cookie.
  *
- * WHY THIS IS OFF BY DEFAULT.  localStorage is per-origin and this board is
- * its own origin, so nothing else on the network can read it - but it is
- * plain text on disk, it survives the browser closing, and the instrument is
- * the sort of thing that gets opened from a shared bench workstation.  So the
- * box is unticked until somebody ticks it, and the state is shown rather than
- * implied: a token that silently persisted is one nobody remembers leaving.
+ * A COOKIE, because every page of this origin reads the same one, so the
+ * token is typed once rather than on each page.  It is read here, by the
+ * script, and sent in each request's body exactly as before; the board does
+ * not authenticate by the cookie, so it adds no way in.  SameSite=Strict
+ * keeps another site's page from making this browser send it here at all.
+ * There is no Secure flag because the board serves plain HTTP, and a Secure
+ * cookie would never be stored.
  *
- * EVERY ACCESS IS WRAPPED.  localStorage throws rather than returning null in
- * a private window and wherever site data is blocked, and an exception here
- * would take the whole page's wiring down with it - the token field is read
- * by every gated action on the page. */
-const TOKEN_KEY = 'ct.token';
+ * Anyone with access to this browser's profile can read it, which is why the
+ * Token Admin page carries Forget and says so.
+ *
+ * THE OLD localStorage COPY IS MOVED, NOT LEFT BEHIND.  Earlier images kept
+ * an opt-in copy under ct.token; a browser that had it gets it as the cookie
+ * once, and the old copy is removed so there is one place to forget. */
+const TOKEN_COOKIE = 'ct_token';       // wifi.html reads the same name
+const TOKEN_MAX_AGE_S = 365 * 24 * 3600;
+const TOKEN_OLD_KEY = 'ct.token';
 
-function tokenStoreGet() {
-  try { return window.localStorage.getItem(TOKEN_KEY); }
-  catch (_) { return null; }
+function tokenCookieGet() {
+  for (const part of document.cookie.split(';')) {
+    const kv = part.trim();
+    if (kv.startsWith(TOKEN_COOKIE + '=')) {
+      try { return decodeURIComponent(kv.slice(TOKEN_COOKIE.length + 1)); }
+      catch (_) { return ''; }
+    }
+  }
+  return '';
 }
 
-function tokenStoreSet(v) {
-  try { window.localStorage.setItem(TOKEN_KEY, v); return true; }
-  catch (_) { return false; }
+function tokenCookieSet(v) {
+  document.cookie = `${TOKEN_COOKIE}=${encodeURIComponent(v)}; ` +
+                    `Max-Age=${TOKEN_MAX_AGE_S}; Path=/; SameSite=Strict`;
+  return tokenCookieGet() === v;       // false where cookies are blocked
 }
 
-function tokenStoreClear() {
-  try { window.localStorage.removeItem(TOKEN_KEY); } catch (_) { /* gone */ }
+function tokenCookieClear() {
+  document.cookie = `${TOKEN_COOKIE}=; Max-Age=0; Path=/; SameSite=Strict`;
+}
+
+function tokenMigrate() {
+  let old = null;
+  try { old = window.localStorage.getItem(TOKEN_OLD_KEY); } catch (_) { return; }
+  if (old && !tokenCookieGet()) tokenCookieSet(old);
+  try { window.localStorage.removeItem(TOKEN_OLD_KEY); } catch (_) { /* gone */ }
+}
+
+// The Token Admin page's field while it holds something, so Check tests what
+// was typed before it is saved; the cookie everywhere else.
+function token() {
+  const f = $('f-token');
+  const typed = f ? f.value.trim() : '';
+  return typed || tokenCookieGet();
+}
+
+// The header's token entry, on every page: whether one is saved, and where
+// to set it when it is not.
+function tokenSubShow() {
+  const s = $('tok-sub');
+  if (!s) return;
+  s.textContent = '';
+  if (tokenCookieGet()) {
+    s.textContent = 'token saved';
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = '/token';
+  a.textContent = 'no token saved';
+  a.className = 'bad';
+  s.appendChild(a);
 }
 
 function tokenStateShow(msg, cls) {
@@ -124,46 +166,60 @@ function tokenStateShow(msg, cls) {
   el.className = 'hint' + (cls ? ' ' + cls : '');
 }
 
-/* Called whenever the field or the checkbox changes.  Writing on every
- * keystroke is deliberate: the alternative is saving when a request succeeds,
- * which means a mistyped token is never saved and a correct one is only saved
- * after a round trip the person may not make. */
-function tokenPersist() {
-  if (!$('f-token-remember').checked) {
-    tokenStoreClear();
-    tokenStateShow('not remembered');
-    return;
-  }
-  const v = token();
-  if (!v) {
-    tokenStoreClear();
-    tokenStateShow('nothing to remember');
-    return;
-  }
-  tokenStateShow(tokenStoreSet(v)
-    ? 'remembered on this browser'
-    : 'this browser refused to store it', 'hint-bad');
-}
-
-function tokenForget() {
-  tokenStoreClear();
-  $('f-token').value = '';
-  $('f-token-remember').checked = false;
-  tokenStateShow('forgotten');
-}
-
 function tokenInit() {
-  const saved = tokenStoreGet();
-  if (saved) {
-    $('f-token').value = saved;
-    $('f-token-remember').checked = true;
-    tokenStateShow('remembered on this browser');
-  } else {
-    tokenStateShow('not remembered');
-  }
-  $('f-token').addEventListener('input', tokenPersist);
-  $('f-token-remember').addEventListener('change', tokenPersist);
-  $('btn-token-forget').addEventListener('click', tokenForget);
+  tokenMigrate();
+  tokenSubShow();
+  if (!$('btn-token-save')) return;   // only the Token Admin page has these
+
+  // The field starts EMPTY even when a token is saved, so the page never
+  // puts it back on screen; the state line says whether one is saved.
+  tokenStateShow(tokenCookieGet() ? 'a token is saved on this browser'
+                                  : 'no token saved');
+
+  $('btn-token-save').addEventListener('click', () => {
+    const v = $('f-token').value.trim();
+    if (!v) { tokenStateShow('type a token first', 'hint-bad'); return; }
+    if (tokenCookieSet(v)) {
+      $('f-token').value = '';
+      tokenStateShow('saved on this browser');
+    } else {
+      tokenStateShow('this browser refused to store it', 'hint-bad');
+    }
+    tokenSubShow();
+  });
+
+  $('btn-token-forget').addEventListener('click', () => {
+    tokenCookieClear();
+    $('f-token').value = '';
+    tokenStateShow('forgotten');
+    tokenSubShow();
+  });
+
+  // A side-effect-free route that answers 200 for the right token and 403
+  // for anything else, so a token can be tested without starting anything.
+  $('btn-token-check').addEventListener('click', async () => {
+    const t = token();
+    if (!t) { note('token-note', 'no token typed or saved', 'bad'); return; }
+    const r = await post('/api/token/check', { token: t });
+    note('token-note', r.ok ? 'the board accepts this token'
+         : r.status === 403 ? 'the board REFUSES this token'
+         : 'check failed: HTTP ' + r.status, r.ok ? '' : 'bad');
+  });
+}
+
+/* ---------------------------------------------------------------- clock --- */
+
+// The browser's local time and date, top right of every page, as on a sibling
+// project on this bench.  The board keeps no calendar time, so this is the
+// viewer's clock and says nothing about when a run was taken.
+function clockTick() {
+  const t = $('clk-time'), d = $('clk-date');
+  if (!t || !d) return;
+  const now = new Date();
+  t.textContent = now.toLocaleTimeString([],
+    { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  d.textContent = now.toLocaleDateString([],
+    { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
 }
 
 /* --------------------------------------------------------------- scales --- */
@@ -1956,6 +2012,13 @@ function tempInit() {
   });
   const b = $('btn-temp-refresh');
   if (b) b.addEventListener('click', tempFetch);
+  // The Temperature page opens the trend from its markup, and a toggle event
+  // for an element parsed open is not something to rely on, so start it here.
+  if (d.open) {
+    tempState.open = true;
+    tempState.lastFetch = Date.now();
+    tempFetch();
+  }
 }
 
 async function poll() {
@@ -1964,28 +2027,33 @@ async function poll() {
     state.pollMs = s.poll_ms || state.pollMs;
     state.liveRunId = s.sweep.run_id || 0;
 
+    // THE SWEEP PART ONLY WHERE THE SWEEP IS: this poll runs on every page
+    // for the header's temperature and firmware-confirm countdown, and only
+    // the Complex Curve page has a chart, a progress line and sweep buttons.
     const p = s.sweep;
-    $('progress').textContent = p.running
-      ? `run ${p.run_id}, ${p.done} of ${p.total} points, ` +
-        `${(p.elapsed_ms / 1000).toFixed(0)} s elapsed, phase ${p.phase}`
-      : `idle, run ${p.run_id || '-'}, verdict ${p.verdict}` +
-        (p.why ? ` (${p.why})` : '');
+    if ($('chartpanel')) {
+      $('progress').textContent = p.running
+        ? `run ${p.run_id}, ${p.done} of ${p.total} points, ` +
+          `${(p.elapsed_ms / 1000).toFixed(0)} s elapsed, phase ${p.phase}`
+        : `idle, run ${p.run_id || '-'}, verdict ${p.verdict}` +
+          (p.why ? ` (${p.why})` : '');
 
-    $('btn-start').disabled = p.running;
-    $('btn-abort').disabled = !p.running;
+      $('btn-start').disabled = p.running;
+      $('btn-abort').disabled = !p.running;
 
-    if (!s.link.up) {
-      note('sweepnote', 'The SMU link is down - no sweep can run. ' +
-           (s.link.note || ''), 'bad');
-    }
+      if (!s.link.up) {
+        note('sweepnote', 'The SMU link is down - no sweep can run. ' +
+             (s.link.note || ''), 'bad');
+      }
 
-    // Follow the live run while following, so starting a sweep draws itself
-    // without anyone touching the selector.
-    if (state.following && state.liveRunId && state.liveRunId !== state.runId) {
-      selectRun(state.liveRunId);
-      refreshRunList();
-    } else if (p.running) {
-      extendPoints();
+      // Follow the live run while following, so starting a sweep draws
+      // itself without anyone touching the selector.
+      if (state.following && state.liveRunId && state.liveRunId !== state.runId) {
+        selectRun(state.liveRunId);
+        refreshRunList();
+      } else if (p.running) {
+        extendPoints();
+      }
     }
 
     const o = s.ota;
@@ -2007,9 +2075,10 @@ async function poll() {
       tempFetch();
     }
 
-    await refreshSlots(s);
+    if ($('slots')) await refreshSlots(s);
   } catch (e) {
-    $('progress').textContent = 'status unavailable: ' + e.message;
+    const pr = $('progress');
+    if (pr) pr.textContent = 'status unavailable: ' + e.message;
   } finally {
     clearTimeout(state.timer);
     state.timer = setTimeout(poll, Math.max(1000, state.pollMs));
@@ -2259,7 +2328,86 @@ function planParams() {
   });
 }
 
-function wire() {
+/* ONE SCRIPT FOR EVERY PAGE, each part wired only where its panel is.
+ * The pages share the header, the token, the poll and the drawing helpers,
+ * and one file keeps one copy of each; a part whose panel is absent returns
+ * before touching an element that is not there. */
+
+// The DVM page: the live trace in all its modes.
+function wireDvm() {
+  if (!$('monpanel')) return;
+
+  // ?mode=temp from the Temperature page's link opens the thermometer.
+  const want = new URLSearchParams(window.location.search).get('mode');
+  if (want && MON_MODES[want]) $('m-mode').value = want;
+
+  $('m-mode').addEventListener('change', monModeShow);
+  monModeShow();
+
+  $('btn-mon').addEventListener('click', () => monApply(!monState.on));
+
+  // Editing a field while it is running re-applies immediately, because the
+  // whole point of a live trace is to turn a knob and watch. Only while it is
+  // running: typing into a stopped form should not start driving an output.
+  ['m-v', 'm-ilim', 'm-win', 'm-mode'].forEach((id) => {
+    $(id).addEventListener('change', () => { if (monState.on) monApply(true); });
+  });
+
+  // Its own timer, not the sweep poll. The sweep polls every 2 s by the
+  // server's own instruction; a trace at that cadence is not a trace.
+  setInterval(monPoll, 1000);
+  monPoll();
+}
+
+// The Waveform page.  The preview follows every keystroke; the board only
+// hears about it on Start.
+function wireWave() {
+  if (!$('wavepanel')) return;
+  ['w-shape', 'w-mode', 'w-amp', 'w-tau', 'w-freq'].forEach((id) => {
+    $(id).addEventListener('input', waveShow);
+    $(id).addEventListener('change', waveShow);
+  });
+  $('btn-wave').addEventListener('click', () => waveApply(!waveState.on));
+  waveHint();
+  waveDraw();
+  setInterval(wavePoll, 1000);
+  wavePoll();
+}
+
+// What every page has: the clock, the firmware-confirm button in the header,
+// and Outputs safe on each page that can drive an output.
+function wireCommon() {
+  clockTick();
+  setInterval(clockTick, 1000);
+
+  const safe = $('btn-safe');
+  if (safe) {
+    safe.addEventListener('click', async () => {
+      const r = await post('/api/smu/safe', { token: token() });
+      const msg = r.ok ? 'outputs safe'
+        : r.status === 403 ? 'safe refused: the token is missing or wrong'
+        : 'safe failed: HTTP ' + r.status;
+      // Whichever note line this page has.
+      for (const id of ['sweepnote', 'mon-note', 'w-note']) {
+        if ($(id)) { note(id, msg, r.ok ? '' : 'bad'); break; }
+      }
+    });
+  }
+
+  const confirmBtn = $('btn-confirm');
+  if (confirmBtn) {
+    confirmBtn.addEventListener('click', async () => {
+      const r = await post('/api/ota/confirm', { token: token() });
+      confirmBtn.textContent = (r.ok && r.data && r.data.confirmed)
+        ? 'Firmware confirmed' : 'Confirm failed - check the token';
+    });
+  }
+}
+
+// The Complex Curve page: the chart, the run list and the measurement form.
+function wireCurve() {
+  if (!$('chartpanel')) return;
+
   // The class selector swaps the visible fields AND is applied once at wire
   // time, so a page reloaded with a non-default class selected does not show
   // another class's form.
@@ -2296,37 +2444,6 @@ function wire() {
       }
     });
   });
-
-  $('m-mode').addEventListener('change', monModeShow);
-  monModeShow();
-
-  tempInit();
-
-  $('btn-mon').addEventListener('click', () => monApply(!monState.on));
-
-  // Editing a field while it is running re-applies immediately, because the
-  // whole point of a live trace is to turn a knob and watch. Only while it is
-  // running: typing into a stopped form should not start driving an output.
-  ['m-v', 'm-ilim', 'm-win', 'm-mode'].forEach((id) => {
-    $(id).addEventListener('change', () => { if (monState.on) monApply(true); });
-  });
-
-  // Its own timer, not the sweep poll. The sweep polls every 2 s by the
-  // server's own instruction; a trace at that cadence is not a trace.
-  setInterval(monPoll, 1000);
-  monPoll();
-
-  // The waveform panel.  The preview follows every keystroke; the board
-  // only hears about it on Start.
-  ['w-shape', 'w-mode', 'w-amp', 'w-tau', 'w-freq'].forEach((id) => {
-    $(id).addEventListener('input', waveShow);
-    $(id).addEventListener('change', waveShow);
-  });
-  $('btn-wave').addEventListener('click', () => waveApply(!waveState.on));
-  waveHint();
-  waveDraw();
-  setInterval(wavePoll, 1000);
-  wavePoll();
 
   $('btn-dry').addEventListener('click', async () => {
     const r = await post('/api/sweep/dryrun', planParams());
@@ -2408,21 +2525,6 @@ function wire() {
     });
   });
 
-  $('btn-safe').addEventListener('click', async () => {
-    const r = await post('/api/smu/safe', { token: token() });
-    note('sweepnote', r.ok ? 'outputs safe' : 'safe failed: HTTP ' + r.status,
-         r.ok ? '' : 'bad');
-  });
-
-  const confirmBtn = $('btn-confirm');
-  if (confirmBtn) {
-    confirmBtn.addEventListener('click', async () => {
-      const r = await post('/api/ota/confirm', { token: token() });
-      confirmBtn.textContent = (r.ok && r.data && r.data.confirmed)
-        ? 'Firmware confirmed' : 'Confirm failed - check the token';
-    });
-  }
-
   $('btn-csv').addEventListener('click', () => {
     if (!state.runId) return;
     window.location = `/api/run?id=${state.runId}&fmt=csv`;
@@ -2492,10 +2594,15 @@ function wire() {
     $('btn-unzoom').disabled = true;
     draw();
   });
+
+  draw();
+  refreshRunList();
 }
 
-wire();
 tokenInit();
-draw();
-refreshRunList();
+wireCommon();
+wireCurve();
+wireDvm();
+wireWave();
+tempInit();
 poll();

@@ -186,8 +186,12 @@ def main():
             subprocess.run(["arduino-cli", "config", "get", "directories.user"],
                            capture_output=True, text=True).stdout.strip(),
             "libraries", "Arduino_HTTP_HTML", "tools", "mkhtml.py")
+    # --budget 49152: app.js, gzipped, reached the 32768 default with every
+    # page's script in it.  Nothing here depends on that number; flash is
+    # about a third used.  The generated headers record the flag, so
+    # mkhtml.py --check reproduces it without being told.
     cmd = [sys.executable, mkhtml, "--src", "web", "--out", ".",
-           "--registry", "ct_vars.h"]
+           "--registry", "ct_vars.h", "--budget", "49152"]
     if args.dry_run:
         print("  (dry run) " + " ".join(cmd) + "   (in %s)" % SKETCH)
     else:

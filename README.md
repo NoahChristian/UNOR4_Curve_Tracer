@@ -93,11 +93,14 @@ All five measurement classes have run on real devices:
 | Self-linearity — two channels against each other | 3 | yes, outputs tied; about 2 ppm of span left after offset and gain |
 | Diode — I against V, two terminals | 4 | yes |
 
-The web page also has a **live trace**: a constant-voltage or constant-current
+The board serves one page per job, under a menu on every page: Temperature,
+Complex Curve (the measurements above), DVM (digital voltmeter), Waveform,
+Token Admin and WiFi.
+The **DVM** page is a live trace: a constant-voltage or constant-current
 supply, a voltmeter, an ammeter, and a thermometer that reads the converters'
 own die temperature. Each card's resistance, V/I with its noise spread, is in
-`/api/smu` and in every run's points, checked against 0.01 % resistors. And
-the page has a **waveform generator**:
+`/api/smu` and in every run's points, checked against 0.01 % resistors. The
+**Waveform** page is a generator:
 sine, triangle, square, exponential or ramp from 0.01 Hz to 3.8 kHz on one
 card, up to ±12.5 V, with nothing measured while it runs. A slow wave keeps
 the full resolution of the digital-to-analog converter (DAC); a fast one is

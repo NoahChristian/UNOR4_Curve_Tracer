@@ -711,6 +711,15 @@ static void ctwebRoutes(WebServer &server) {
 
   // NEVER GATED BEHIND A RUNNING SWEEP.  The one request that must always be
   // answerable is the one that removes the bias.
+  // THE TOKEN CHECK: 200 for the right token, 403 for anything else, and
+  // nothing else happens.  The Token Admin page uses it so a token can be
+  // tested without starting or stopping anything.  It tells a caller nothing
+  // the gated routes do not already: each of those answers 403 the same way.
+  server.on("/api/token/check", HTTP_POST, []() {
+    if (!ctTokenOk()) { ctDeny(); return; }
+    gCtSrv->send(200, "application/json", "{\"ok\":true}");
+  });
+
   server.on("/api/smu/safe", HTTP_POST, []() {
     if (!ctTokenOk()) { ctDeny(); return; }
     if (seqRunning()) seqAbort("safe requested over HTTP");

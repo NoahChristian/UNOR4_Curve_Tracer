@@ -23,15 +23,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CurveTracer</title>
+<title>CurveTracer - Complex Curve</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 
 <header>
-  <!-- /control, not /: while the board is provisioning, / serves the setup
-       form, so a link to / from here would not come back to this page. -->
-  <nav class="nav"><span class="here">control</span><a href="/wifi">setup</a></nav>
+  <!-- THE SAME HEADER ON EVERY PAGE: nav, clock, status line and warnings.
+       Each page carries its own copy, with its own nav entry marked .here,
+       so a change to one is a change to all of them.
+       /control, not /: while the board is provisioning, / serves the setup
+       form, so a link to / would not come back to this page.
+       The clock is the BROWSER's, filled by app.js: the board keeps no
+       calendar time. -->
+  <nav class="nav"><a href="/temperature">Temperature</a><span class="here">Complex Curve</span><a href="/dvm">DVM</a><a href="/waveform">Waveform</a><a href="/token">Token Admin</a><a href="/wifi">WiFi</a></nav>
+  <div class="clock"><div class="clk-t" id="clk-time">&nbsp;</div><div class="clk-d" id="clk-date">&nbsp;</div></div>
   <h1>CurveTracer</h1>
   <p class="sub">
     <span id="hostname"><!--#vp host-->curvetracer<!--#/--></span>
@@ -42,6 +48,7 @@
       <!--#vp slot_mask-->3<!--#/--></span><!--#else--><span class="bad">SMU
       link DOWN - no measurement is possible</span><!--#/-->
     &middot; <span id="t-sub">temperature &mdash;</span>
+    &middot; <span id="tok-sub">token &mdash;</span>
   </p>
   <!--#if ota_pending-->
   <p class="warn">
@@ -103,167 +110,6 @@
     <span id="storage-txt">storage: &hellip;</span>
     <button id="btn-erase" type="button" class="link">Erase all runs</button>
   </p>
-</section>
-
-<!-- =========================== live trace ============================ -->
-<!-- NOT A RUN, AND THE PANEL SAYS SO.  Nothing here is stored: the ring is
-     in RAM and is overwritten continuously. A trace with no plan behind it
-     has no gates, no declared power ceiling, no ordering policy and no
-     anchors, so writing it into /runs would put a file there that looks like
-     a measurement and is not. This is for looking; a result needs a plan.
-     - - -
-     FOUR MODES IN ONE PANEL RATHER THAN A SUPPLY PANEL AND A METER PANEL,
-     because the difference between them is which cards are enabled and
-     nothing else. Two panels would be two copies of the yield-to-the-sweep
-     rule and the let-go-on-stop rule, and the day they disagreed the one
-     that mattered would be whichever the operator had open. -->
-<section class="panel" id="monpanel">
-  <div class="panelhead">
-    <h2>Live trace</h2>
-    <div class="chartctl">
-      <span class="hint" id="mon-state">off</span>
-      <button id="btn-mon" type="button">Start</button>
-    </div>
-  </div>
-
-  <div class="grid">
-    <label>Mode
-      <select id="m-mode">
-        <option value="v" selected>supply, constant voltage - the voltage loop regulates</option>
-        <option value="i">supply, constant current - the current loop regulates at the limit</option>
-        <option value="meter_v">voltmeter - read an external source, nothing driven</option>
-        <option value="meter_i">ammeter - read an external current across a 0 V burden</option>
-        <option value="probe">probe - drive one card, the other only reads</option>
-        <option value="temp">thermometer - trace the converters' own die temperature, nothing driven</option>
-      </select></label>
-    <label><span id="m-slotlabel">Drive slot</span> <input id="m-slot" value="0"></label>
-    <label>Return slot <input id="m-ret" value="1">
-      <span class="hint" id="m-rethint">held at 0 V, enabled</span></label>
-  </div>
-
-  <div class="grid">
-    <label id="m-vrow"><span id="m-vlabel">V set (V)</span> <input id="m-v" value="1.000">
-      <span class="hint" id="m-vhint">what the drive channel holds</span></label>
-    <label><span id="m-ilimlabel">I limit (A)</span> <input id="m-ilim" value="0.005">
-      <span class="hint" id="m-ilimhint">&nbsp;</span></label>
-    <label>Buffer (s) <input id="m-win" value="60">
-      <span class="hint" id="m-winhint">clamped to what the ring holds at the
-        measured sample rate</span></label>
-  </div>
-
-  <div id="monchart" class="chart chart-small" role="img"
-       aria-label="Voltage and current against time"></div>
-  <p class="readout" id="mon-read">&nbsp;</p>
-  <!-- THE TEMPERATURES BESIDE THE VOLTS AND AMPS, because driving an output
-       is what warms the cards and this is the panel that drives one.  Fed by
-       the background ring rather than by this trace - the link has one owner
-       and the trace is using it - so it updates every 15 s while this panel
-       is running, and says so rather than pretending to be live. -->
-  <p class="readout" id="mon-temp">&nbsp;</p>
-  <p class="note" id="mon-note">&nbsp;</p>
-</section>
-
-<!-- ============================ waveform ============================= -->
-<!-- THE PICTURE IS THE REQUEST, NOT A MEASUREMENT, and the panel says so.
-     The RA4M1 writes the points with no converter reads at all - a read
-     holds the bus for its whole conversion and would stall the wave - so
-     the only thing coming back is the generator's own count of writes.
-     The preview is drawn here from the same formula the RA4M1 uses
-     (ra4m1/ra4m1_io/wavegen.h), so a change to one wants the other. -->
-<section class="panel" id="wavepanel">
-  <div class="panelhead">
-    <h2>Waveform</h2>
-    <div class="chartctl">
-      <span class="hint" id="w-state">off</span>
-      <button id="btn-wave" type="button">Start</button>
-    </div>
-  </div>
-
-  <div class="grid">
-    <label>Shape
-      <select id="w-shape">
-        <option value="sine" selected>sine</option>
-        <option value="triangle">triangle</option>
-        <option value="square">square</option>
-        <option value="exp">exponential - an RC node driven by a square wave</option>
-        <option value="ramp">ramp - rising sawtooth</option>
-      </select></label>
-    <label>Frequency (Hz) <input id="w-freq" value="10">
-      <span class="hint" id="w-freqhint">0.01 to 3800</span></label>
-    <label>Range
-      <select id="w-mode">
-        <option value="uni" selected>0 to +amplitude</option>
-        <option value="bi">-amplitude to +amplitude</option>
-      </select></label>
-  </div>
-
-  <div class="grid">
-    <label>Amplitude (V) <input id="w-amp" value="1.000">
-      <span class="hint">peak, at most 12.5</span></label>
-    <label>I limit (A) <input id="w-ilim" value="0.005">
-      <span class="hint">both cards; still enforced, but a clipped point
-        is not seen</span></label>
-    <label id="w-taurow" style="display:none">Time constant <input id="w-tau" value="0.2">
-      <span class="hint">in half-periods, 0.01 to 10</span></label>
-  </div>
-
-  <div class="grid">
-    <label>Drive slot <input id="w-slot" value="0"></label>
-    <label>Return slot <input id="w-ret" value="1">
-      <span class="hint">held at 0 V, enabled</span></label>
-  </div>
-
-  <div id="w-preview" class="chart chart-small"
-       role="img" aria-label="One period of the requested waveform"></div>
-  <p class="readout" id="w-read">&nbsp;</p>
-  <p class="note" id="w-note">Two periods of what was asked for, drawn here.
-    Nothing is measured while a wave runs.</p>
-</section>
-
-<!-- THE NUMBERS AND THE SLOW RING.  The LIVE trace of temperature is a mode
-     of the panel above - `temp` in its mode list, beside the voltmeter and
-     the ammeter - because watching a temperature move while turning a knob
-     is the same act as watching a current move, on the same engine and the
-     same chart.
-
-     What is left here is what that trace is not: the latest absolute numbers
-     with their plausibility flags, and the slow background ring that samples
-     about once a minute whenever no sweep is running. Two different records
-     on purpose - the trace is what is happening now, this is the bench over
-     hours. -->
-<section class="panel">
-  <div class="panelhead"><h2>Temperature - the numbers and the slow ring</h2></div>
-
-  <p class="hint">A <strong>live trace</strong> of these is a mode of the
-    panel above: choose <strong>temp</strong> in its mode list. This panel
-    carries the latest readings and the background log instead.</p>
-
-  <p class="hint">The four converter dies are what drift attribution wants:
-    they sit inside the parts doing the conversion, and repeat to 5-30 mK.
-    Each is in degrees from its own code at 298 K, set against a thermometer
-    at a cold start and stored in its board's EEPROM. The RA4M1's die is in
-    degrees from its reference, set at the same cold start. The host's own
-    die is quantized at about 1 &deg;C, on a different board with a radio on
-    it.</p>
-
-  <div class="grid">
-    <label>RA4M1 die <output id="t-mcu">&mdash;</output></label>
-    <label>Host die <output id="t-host">&mdash;</output></label>
-    <label>Log <output id="t-meta">&mdash;</output></label>
-  </div>
-
-  <table>
-    <thead><tr><th>Slot</th><th>V converter</th><th>I converter</th>
-      <th>Value check</th></tr></thead>
-    <tbody id="t-conv"></tbody>
-  </table>
-
-  <details id="t-details" class="fs">
-    <summary>Trend - absolute, the last two hours</summary>
-    <p class="hint" id="t-trendnote">nothing logged yet.</p>
-    <div id="t-trend"></div>
-    <button type="button" id="btn-temp-refresh">Refresh trend</button>
-  </details>
 </section>
 
 <section class="panel">
@@ -478,10 +324,9 @@
   </fieldset>
 
   <!-- ======================= shared by every class =====================
-       OUTSIDE the per-class groups.  These were inside the curve group until
-       the other three classes existed, which would have hidden the token
-       field - and therefore the ability to start a run at all - on three of
-       the four views. -->
+       OUTSIDE the per-class groups, so every class shows them.  The API
+       token is not here: it is entered once on the Token Admin page and read
+       from this browser's cookie by every page. -->
   <fieldset class="fs">
     <legend>Channels</legend>
     <div class="grid">
@@ -510,22 +355,6 @@
         <span class="hint">interleaved turns drift into a high-frequency
           residual instead of an axis-correlated slope, and a truncated run is
           still a valid coarse sweep of the whole axis</span></label>
-    </div>
-  </fieldset>
-
-  <fieldset class="fs">
-    <legend>Access</legend>
-    <div class="grid">
-      <label>API token
-        <input id="f-token" type="password" autocomplete="off">
-        <span class="tokrow">
-          <label class="inline"><input id="f-token-remember" type="checkbox">
-            remember on this browser</label>
-          <button id="btn-token-forget" type="button"
-                  class="link">Forget</button>
-          <span id="token-state" class="hint"></span>
-        </span>
-      </label>
     </div>
   </fieldset>
 

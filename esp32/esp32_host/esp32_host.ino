@@ -70,6 +70,10 @@ told to roll back would never be told.
 // changes; --check chained ahead of the compile turns a forgotten regenerate
 // into a build failure instead of yesterday's page in the image.
 #include "page_control.h"
+#include "page_dvm.h"
+#include "page_waveform.h"
+#include "page_temperature.h"
+#include "page_token.h"
 #include "page_wifi.h"
 #include "asset_style_css.h"
 #include "asset_app_js.h"
@@ -297,6 +301,25 @@ void setup(void) {
   server.on("/control", HTTP_GET, []() {
     webStateRefresh();
     htmlTplServe(server, gCtTpl, TPL_FROM_FLASH(PAGE_CONTROL));
+  });
+
+  // The other menu pages.  Each is a template with the same header as the
+  // control page, so each refreshes the web state once, as that one does.
+  server.on("/dvm", HTTP_GET, []() {
+    webStateRefresh();
+    htmlTplServe(server, gCtTpl, TPL_FROM_FLASH(PAGE_DVM));
+  });
+  server.on("/waveform", HTTP_GET, []() {
+    webStateRefresh();
+    htmlTplServe(server, gCtTpl, TPL_FROM_FLASH(PAGE_WAVEFORM));
+  });
+  server.on("/temperature", HTTP_GET, []() {
+    webStateRefresh();
+    htmlTplServe(server, gCtTpl, TPL_FROM_FLASH(PAGE_TEMPERATURE));
+  });
+  server.on("/token", HTTP_GET, []() {
+    webStateRefresh();
+    htmlTplServe(server, gCtTpl, TPL_FROM_FLASH(PAGE_TOKEN));
   });
 
   /* Assets are registered at the URL IN THEIR OWN DESCRIPTOR, never at a

@@ -15,10 +15,10 @@
       "ct_vars.h"
     ],
     "asset_prefix": "/a/",
-    "flags": "",
+    "flags": "--budget 49152",
     "extract_inline": false,
     "no_gzip": false,
-    "budget": 32768,
+    "budget": 49152,
     "tool": "../../tools/mkhtml.py"
   },
   "vars": [
