@@ -238,15 +238,22 @@ static inline uint8_t smuDacWrite(uint8_t dacAddr, uint8_t chan, uint16_t code) 
 // The voltage channel deliberately carries the update, because it is the one
 // value that must never lead the limits.
 // ---------------------------------------------------------------------------
+//
+// STOPS AT THE FIRST REFUSED LOAD, before the update.  It used to OR the
+// results together and send the update regardless, so a refused limit load
+// was followed by a voltage update that pushed the new voltage out against
+// whatever limit the register still held (outside review, 2026-12-23).  A
+// refused load now leaves every output exactly as it was - the update is the
+// only write that moves an output - and the caller is told.
 static inline uint8_t smuApply(uint8_t slot, uint16_t vcode,
                                uint16_t ilimHi, uint16_t ilimLo, bool enable) {
   uint8_t d = kSmuSlot[slot].dac;
-  uint8_t rc = 0;
-  rc |= smuDacLoad(d, SMU_DAC_ILIM_HI, ilimHi);
-  rc |= smuDacLoad(d, SMU_DAC_ILIM_LO, ilimLo);
-  rc |= smuDacLoad(d, SMU_DAC_ENABLE,  enable ? 0xFFFF : 0x0000);
-  rc |= smuDacRaw(d, SMU_DAC_CMD_UPDATE_ALL, SMU_DAC_V, vcode);
-  return rc;
+  uint8_t rc;
+  if ((rc = smuDacLoad(d, SMU_DAC_ILIM_HI, ilimHi)) != 0) return rc;
+  if ((rc = smuDacLoad(d, SMU_DAC_ILIM_LO, ilimLo)) != 0) return rc;
+  if ((rc = smuDacLoad(d, SMU_DAC_ENABLE, enable ? 0xFFFF : 0x0000)) != 0)
+    return rc;
+  return smuDacRaw(d, SMU_DAC_CMD_UPDATE_ALL, SMU_DAC_V, vcode);
 }
 
 // ---------------------------------------------------------------------------
@@ -404,15 +411,43 @@ static inline bool smuAdcRecover(uint8_t addr) {
 // and both limits at zero no update can deliver current, so the voltage
 // register does not need touching and must not be guessed at.
 // ---------------------------------------------------------------------------
-static inline void smuSafeSlot(uint8_t slot) {
-  const SmuSlotAddr *a = &kSmuSlot[slot];
-  smuDacWrite(a->dac, SMU_DAC_ENABLE,  0x0000);   /* stops current first */
-  smuDacWrite(a->dac, SMU_DAC_ILIM_HI, 0x0000);
-  smuDacWrite(a->dac, SMU_DAC_ILIM_LO, 0x0000);
+//
+// EACH WRITE IS RETRIED AND ITS ACKNOWLEDGMENT REPORTED.  These writes used
+// to ignore their results, so a disable the DAC refused left the output live
+// while every caller recorded it as off (outside review, 2026-12-23).  The
+// DAC has no readback, so an acknowledged write is the most that can be
+// verified from here; an unacknowledged one is now reported rather than
+// assumed.  Returns true only if all three writes were acknowledged.
+#define SMU_SAFE_TRIES 3
+
+static inline bool smuSafeWrite(uint8_t dac, uint8_t chan) {
+  for (uint8_t t = 0; t < SMU_SAFE_TRIES; t++) {
+    if (smuDacWrite(dac, chan, 0x0000) == 0) return true;
+    delayMicroseconds(200);
+  }
+  return false;
 }
 
-static inline void smuSafeAll(void) {
-  for (uint8_t s = 0; s < 8; s++) smuSafeSlot(s);
+static inline bool smuSafeSlot(uint8_t slot) {
+  const SmuSlotAddr *a = &kSmuSlot[slot];
+  // All three are attempted whatever the first returns: if the enable write
+  // is refused, zero limits are the other way to stop current.
+  const bool en = smuSafeWrite(a->dac, SMU_DAC_ENABLE);   /* stops current first */
+  const bool hi = smuSafeWrite(a->dac, SMU_DAC_ILIM_HI);
+  const bool lo = smuSafeWrite(a->dac, SMU_DAC_ILIM_LO);
+  return en && hi && lo;
+}
+
+// Every slot, present or not, because at power-on nothing is known yet.
+// Returns the mask of slots whose writes were NOT all acknowledged; a caller
+// that knows which slots are present ANDs it with that mask, since an absent
+// slot never acknowledges anything.
+static inline uint8_t smuSafeAll(void) {
+  uint8_t bad = 0;
+  for (uint8_t s = 0; s < 8; s++) {
+    if (!smuSafeSlot(s)) bad |= (uint8_t)(1u << s);
+  }
+  return bad;
 }
 
 // ---------------------------------------------------------------------------
