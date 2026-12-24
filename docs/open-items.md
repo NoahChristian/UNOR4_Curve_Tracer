@@ -209,6 +209,39 @@ Calibration work this points to, for a bench session:
   234 ppm in gain and 1.6 mV in offset in the self-linearity run.
 - **A short on slot 0** to measure its voltage converter's offset.
 
+## Third outside review, 2026-12-23
+
+Each claim was checked against the code first; all held. Fixed in source
+the same day, built, not yet flashed:
+
+- **A lease that expired mid-sweep ended clean**, with rows recorded at the
+  disabled-output voltage. The lease path sent no `x`, so the host still
+  believed the outputs were on, and the next setpoint cleared the lease
+  state on the RA4M1 without enabling anything. The lease path now sends
+  `x`, and the host keeps the ping's state field.
+- **A refused enable ended clean**, every row taken with the outputs off.
+  The setpoint check could not see it, because a setpoint is acknowledged
+  whether or not the output is on. The record step now also requires every
+  bound card in the enable mask, which only the RA4M1's echoes set, and
+  names the lease when that is why.
+- **A refused shutdown was never retried.** Unacknowledged slots now go into
+  a pending mask that the RA4M1 retries every 50 ms. Each recovery is
+  reported with `e <slot> 0`.
+- **The host was not told about a failed shutdown.** Every safe path now
+  sends `x <mask>`, the mask being slots whose safe writes were not
+  acknowledged, and the warning goes out last so a later note cannot
+  replace it. The host keeps those slots in its enable mask.
+  `/api/smu/safe` waits up to 500 ms for that reply. It answers 200 only
+  if every output acknowledged, otherwise 503 with `replied` and `unacked`,
+  and the page names the slots that may still be live.
+- **The live trace did not stop on a current overrange**: 16 s of drive in
+  simulation, with the current shown as a gap. It now stops at once, as a
+  sweep does, in every mode that drives.
+- **`ra4m1_probe` had its own copy of the old decode**; it now matches the
+  firmware.
+
+Still open: continuous integration.
+
 ## Next firmware work
 
 - **The RA4M1's die reference is this board's alone.** `LINK_MCU_VREF`,
