@@ -306,7 +306,19 @@ static inline void smuAdcDecode(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3,
                  ((uint32_t)b2 << 8)  | (uint32_t)b3;
   uint32_t u = (raw & 0x7FFFFFFFu) << 1;
   int32_t  s = (int32_t)u;
-  s /= 256;
+  // FLOOR, NOT TRUNCATION.  `s /= 256` rounded negative codes toward zero,
+  // so the zero bin was two codes wide: every input from -1 to +1 code read
+  // 0, a dead band of one code at each reading's sign change (accuracy
+  // review, 2026-12-23).  Flooring gives every code the same width.  Written
+  // as explicit arithmetic rather than `s >> 8`, whose result for a negative
+  // value is implementation-defined before C++20.
+  //
+  // A negative code now reads one lower than before unless it was an exact
+  // multiple of 256 below the sign bit: a step of one code, 2.16 uV or
+  // 6.5 nA, against noise of about 21 uV and 50 nA RMS. Calibrations fitted
+  // before this change absorbed half a code of that as offset, which is
+  // well inside their residuals.
+  s = (s >= 0) ? (s / 256) : -((-(s + 1)) / 256) - 1;
   out->code = s;
   out->rc = SMU_RC_OK;
 }
@@ -504,10 +516,18 @@ static inline bool smuEepromRead(uint8_t addr, uint8_t off,
 // 0xFF combined with anything is that thing, so the written record reads
 // whole and passes.  unit_id is what catches it - the slot reports one board.
 
+// `prov`, when given, receives the record's provenance word (SMU_PROV_* in
+// smucalrec.h): which fields were measured on this unit and which are typical
+// values.  SMU_PROV_V1 for a v1 record, which carries no provenance; 0 for a
+// blank, corrupt or unread record, which runs on typicals throughout.
+#define SMU_PROV_V1 0xFFFFFFFFUL
+
 static inline uint8_t smuCalReadState(uint8_t slot, SmuCal *out,
-                                      uint16_t *unitId) {
+                                      uint16_t *unitId,
+                                      uint32_t *prov = nullptr) {
   smuCalDefaults(out);
   if (unitId) *unitId = 0;
+  if (prov) *prov = 0;
   if (slot >= 8) return SMU_REC_UNREAD;
 
   bool anyRead = false, allFF = true;
@@ -528,6 +548,7 @@ static inline uint8_t smuCalReadState(uint8_t slot, SmuCal *out,
       if (smuCalRecFromBlob(rec, &r)) {
         *out = r.cal;
         if (unitId) *unitId = r.unit_id;
+        if (prov) *prov = r.provenance;
         return SMU_REC_REAL;
       }
       for (uint8_t i = 0; i < SMU_CALREC_SIZE; i++) {
@@ -545,7 +566,11 @@ static inline uint8_t smuCalReadState(uint8_t slot, SmuCal *out,
     anyRead = true;
     SmuCal c;
     smuCalFromAvrBlob(blob, &c);
-    if (smuCalIsCalibrated(&c)) { *out = c; return SMU_REC_REAL; }
+    if (smuCalIsCalibrated(&c)) {
+      *out = c;
+      if (prov) *prov = SMU_PROV_V1;
+      return SMU_REC_REAL;
+    }
   }
 
   smuCalDefaults(out);
