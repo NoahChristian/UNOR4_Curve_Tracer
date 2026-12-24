@@ -417,8 +417,10 @@ static void ctStreamRun(uint32_t id, bool asJson, uint16_t fromSeq) {
     // and uses the count, so it reads BOTH shapes: the five-per-card layout
     // written from record 3, and the fixed transistor columns written before
     // it - which are still on this board and still have to render.
-    // EVERY FIELD COUNTED, AN EMPTY ONE AS NaN.  Since record 5 each row
-    // ends with two resistance columns per card, after skew_ms and clamp,
+    // EVERY FIELD COUNTED, AN EMPTY ONE AS NaN.  Since 2026-12-18 each row
+    // ends with two resistance columns per card, after skew_ms and clamp -
+    // added within record version 4, without a version bump, which is why
+    // the header and not the version decides how a row is read -
     // and they are empty where no resistance could be computed.  The parser
     // used to stop at the first empty field and then judge the row by how
     // many it had read: a row whose cards all had a resistance came to
@@ -454,7 +456,7 @@ static void ctStreamRun(uint32_t id, bool asJson, uint16_t fromSeq) {
       cvm[1] = f[6];  cv[1] = f[9];  ci[1] = f[10];  ccard[1] = -1;
     } else {
       // 5 common columns + 5 per card + skew_ms and clamp, then whatever
-      // later records append (the resistance pairs, from record 5).  The
+      // later rows append (the resistance pairs, from 2026-12-18).  The
       // card count comes from the HEADER, so appended columns cannot be
       // mistaken for cards.  A header with no _vcmd columns cannot happen
       // in a record of this layout; it falls back to the count the row
