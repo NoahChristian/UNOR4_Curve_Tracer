@@ -422,9 +422,12 @@ bool runstoreRow(uint32_t runId, const RunRow *r) {
   }
 
   if (n <= 0 || n >= (int)sizeof(buf)) { f.close(); return false; }
-  f.write((const uint8_t *)buf, (size_t)n);
+  // EVERY BYTE OR A FAILURE.  The count was dropped, so a flash that took part
+  // of a row, or none of it, still returned true and the run ended clean with
+  // rows missing: 4 of 9 in the outside review, 2026-12-23.
+  const bool ok = f.write((const uint8_t *)buf, (size_t)n) == (size_t)n;
   f.close();
-  return true;
+  return ok;
 }
 
 /* ------------------------------------------------------- temp anchor --- */
@@ -472,7 +475,7 @@ bool runstoreTempRow(uint32_t runId, const RunTempRow *r) {
       n += snprintf(buf + n, sizeof(buf) - n, "\n");
     }
     if (n <= 0 || n >= (int)sizeof(buf)) { f.close(); return false; }
-    f.write((const uint8_t *)buf, (size_t)n);
+    if (f.write((const uint8_t *)buf, (size_t)n) != (size_t)n) { f.close(); return false; }
     n = 0;
   }
 
@@ -514,9 +517,9 @@ bool runstoreTempRow(uint32_t runId, const RunTempRow *r) {
     n += snprintf(buf + n, sizeof(buf) - n, "\n");
   }
   if (n <= 0 || n >= (int)sizeof(buf)) { f.close(); return false; }
-  f.write((const uint8_t *)buf, (size_t)n);
+  const bool ok = f.write((const uint8_t *)buf, (size_t)n) == (size_t)n;
   f.close();
-  return true;
+  return ok;
 }
 
 /* --------------------------------------------------------------- close --- */
@@ -576,14 +579,27 @@ bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {
                           seqVerdictName(verdict), why ? why : "");
   if (fn <= 0 || fn >= (int)sizeof(fields)) return false;
 
-  f = LittleFS.open(path, FILE_WRITE);
+  // WRITTEN BESIDE IT, THEN RENAMED OVER IT.  Opening meta.json to write
+  // truncates it, so a write that failed partway left it EMPTY - the plan,
+  // the calibration snapshot and the run id gone with the verdict (found by
+  // tests/host/tests.cpp, a_record_that_cannot_be_closed_is_not_reported_
+  // clean).  A rename replaces the old file only once every byte of the new
+  // one is down, so a failure leaves the record as it was: `verdict: null`,
+  // which is wrong but visibly so.
+  char tmp[80];
+  snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+  f = LittleFS.open(tmp, FILE_WRITE);
   if (!f) return false;
   const size_t tailLen = strlen(tail);
   const bool ok = f.write((const uint8_t *)buf, headLen) == headLen &&
                   f.write((const uint8_t *)fields, (size_t)fn) == (size_t)fn &&
                   f.write((const uint8_t *)tail, tailLen) == tailLen;
   f.close();
-  return ok;
+  if (!ok || !LittleFS.rename(tmp, path)) {
+    LittleFS.remove(tmp);
+    return false;
+  }
+  return true;
 }
 
 /* ------------------------------------------------------------ listing  --- */
@@ -650,6 +666,10 @@ bool runstoreRemove(uint32_t runId) {
   // on it, and the board held 15 runs against a limit of 12 (found by an
   // outside review, 2026-12-23, and seen on /api/runs the same day).
   runPath(runId, "temp.csv", path, sizeof(path));
+  LittleFS.remove(path);
+  // runstoreClose()'s scratch file, left behind only by a power cut between
+  // its write and its rename.
+  runPath(runId, "meta.json.tmp", path, sizeof(path));
   LittleFS.remove(path);
   char dir[48];
   runDir(runId, dir, sizeof(dir));

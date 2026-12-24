@@ -1597,6 +1597,21 @@ void seqAbort(const char *why) {
   gPhase   = SQ_DISABLE;
 }
 
+// Close the run's record, and say so when that fails.  runstoreClose()'s
+// return was ignored, so a meta.json that kept `verdict: null` on the flash
+// sat beside a status that reported the run clean (outside review,
+// 2026-12-23).  The record on the flash cannot be corrected here - that
+// write is what failed - so the verdict reported from memory stops claiming
+// clean, and the reason leads with what happened.
+static CtVerdict seqClose(CtVerdict v) {
+  if (runstoreClose(gRunId, v, gRunWhy)) return v;
+  char was[sizeof(gRunWhy)];
+  snprintf(was, sizeof(was), "%s", gRunWhy);
+  snprintf(gRunWhy, sizeof(gRunWhy), "RUN RECORD NOT CLOSED: meta.json "
+           "write failed%s%s", was[0] ? "; " : "", was);
+  return (v == CT_VERDICT_CLEAN) ? CT_VERDICT_PARTIAL : v;
+}
+
 void seqPanic(const char *why) {
   snprintf(gRunWhy, sizeof(gRunWhy), "%s", why ? why : "panic");
   // Disable first, then safe-all, both NOW.  Not queued, not at the next
@@ -1604,7 +1619,7 @@ void seqPanic(const char *why) {
   // stops current flowing, so it goes before anything that moves a setpoint.
   seqAllEnable(false);
   linkSafeAll();
-  runstoreClose(gRunId, CT_VERDICT_FAULTED, gRunWhy);
+  (void)seqClose(CT_VERDICT_FAULTED);
   gVerdict = CT_VERDICT_FAULTED;
   gPhase   = SQ_FAULT;
   gEndMs   = millis();
@@ -2057,7 +2072,16 @@ void seqPump(void) {
       }
       if (row.clamp && gClampRows < 0xFFFF) gClampRows++;
 
-      runstoreRow(gRunId, &row);
+      // A ROW THAT DID NOT REACH THE FLASH ENDS THE RUN.  Its return was
+      // ignored, so a run with rows missing closed clean (outside review,
+      // 2026-12-23).  Not counted in gDone: the count is of rows stored.
+      if (!runstoreRow(gRunId, &row)) {
+        snprintf(gRunWhy, sizeof(gRunWhy),
+                 "row %u not stored: the flash write failed", gDone);
+        gVerdict = CT_VERDICT_PARTIAL;
+        gPhase   = SQ_DISABLE;
+        break;
+      }
       gDone++;
 
       // THE TEMPERATURE ANCHOR, DIVERTED FROM HERE AND NOWHERE ELSE.
@@ -2131,7 +2155,13 @@ void seqPump(void) {
           t.mcu_refcode = mt->refcode;
           t.mcu_cal125  = mt->cal125;
         }
-        runstoreTempRow(gRunId, &t);
+        // A diagnostic beside the measurement, like a timed-out anchor below:
+        // a failed write costs this sample and is said, not hidden.
+        if (!runstoreTempRow(gRunId, &t) && !gRunWhy[0]) {
+          snprintf(gRunWhy, sizeof(gRunWhy),
+                   "temperature anchor not stored at point %u: the flash "
+                   "write failed; run continues", gDone);
+        }
         gPhase = gTempNext;
         break;
       }
@@ -2309,7 +2339,7 @@ void seqPump(void) {
                    (unsigned)unsafe, was[0] ? "; " : "", was);
         }
       }
-      runstoreClose(gRunId, gVerdict, gRunWhy);
+      gVerdict = seqClose(gVerdict);
       gOwns  = false;
       gPhase = (gVerdict == CT_VERDICT_ABORTED) ? SQ_ABORT : SQ_DONE;
       gEndMs = millis();
