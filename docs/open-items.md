@@ -181,9 +181,13 @@ Fixed the same day:
   that timed out decodes as code 0, about +3.29 V. Each channel is now
   gated on its own `vok`/`iok`; a failed one is null, and `/api/smu` also
   serves `vok`, `iok` and `flags`.
-- **The frame decode truncated toward zero**, making the zero bin two codes
-  wide. It floors now, so every code is one code wide. Negative codes read
-  one code lower than before, against a noise floor about eight codes wide.
+- **Negative readings decoded one code high.** The converter's frame is two's
+  complement, and its 24-bit code is the frame with the sub-LSB bits
+  dropped, which rounds down. The decode divided rounding toward zero, which
+  matches for positive readings and gives one code more for negative ones.
+  It now rounds down, so it returns the converter's own code for both signs.
+  Negative readings come out one code lower than before, 2.16 µV or 6.5 nA,
+  against a noise floor about eight codes wide.
 - **A refused setpoint went undetected.** The setpoint echo was parsed and
   never consulted. The record step now ends a run `partial` when a bound
   card's setpoint was not acknowledged.

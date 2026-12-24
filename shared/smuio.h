@@ -306,18 +306,20 @@ static inline void smuAdcDecode(uint8_t b0, uint8_t b1, uint8_t b2, uint8_t b3,
                  ((uint32_t)b2 << 8)  | (uint32_t)b3;
   uint32_t u = (raw & 0x7FFFFFFFu) << 1;
   int32_t  s = (int32_t)u;
-  // FLOOR, NOT TRUNCATION.  `s /= 256` rounded negative codes toward zero,
-  // so the zero bin was two codes wide: every input from -1 to +1 code read
-  // 0, a dead band of one code at each reading's sign change (accuracy
-  // review, 2026-12-23).  Flooring gives every code the same width.  Written
+  // THE CONVERTER'S OWN 24-BIT CODE, FOR BOTH SIGNS.  The frame is two's
+  // complement, and dropping the low bits of a two's complement value rounds
+  // DOWN, toward minus infinity - for a negative value that makes the
+  // magnitude larger (-4.375 codes becomes -5).  That is what the datasheet's
+  // 24-bit result is.  The old `s /= 256` rounded toward zero instead: right
+  // for positive readings, and one code high for every negative reading
+  // whose sub-LSB bits were not all zero, which is nearly all of them
+  // (accuracy review, 2026-12-23).  So this divides rounding down.  Written
   // as explicit arithmetic rather than `s >> 8`, whose result for a negative
   // value is implementation-defined before C++20.
   //
-  // A negative code now reads one lower than before unless it was an exact
-  // multiple of 256 below the sign bit: a step of one code, 2.16 uV or
-  // 6.5 nA, against noise of about 21 uV and 50 nA RMS. Calibrations fitted
-  // before this change absorbed half a code of that as offset, which is
-  // well inside their residuals.
+  // Negative readings therefore come out one code lower than before this
+  // change, 2.16 uV or 6.5 nA, against noise of about 21 uV and 50 nA RMS.
+  // Calibrations fitted before it absorbed most of that as offset.
   s = (s >= 0) ? (s / 256) : -((-(s + 1)) / 256) - 1;
   out->code = s;
   out->rc = SMU_RC_OK;
