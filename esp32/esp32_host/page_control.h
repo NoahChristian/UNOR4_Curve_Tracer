@@ -15,7 +15,7 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_CONTROL_BUILD "eb0107d8"
+#define PAGE_CONTROL_BUILD "17774632"
 #define PAGE_CONTROL_BYTES 19145
 #define PAGE_CONTROL_DYNAMIC 1
 
@@ -46,7 +46,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="/a/favicon.f9baa5.svg">
 <title>CurveTracer - Complex Curve</title>
-<link rel="stylesheet" href="/a/style.7e2e7e.css">
+<link rel="stylesheet" href="/a/style.055dc3.css">
 </head>
 <body>
 
@@ -424,7 +424,7 @@ static const char PAGE_CONTROL[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.77a21d.js"></script>
+<script src="/a/app.bf48a0.js"></script>
 </body>
 </html>
 )HTMLTPL";

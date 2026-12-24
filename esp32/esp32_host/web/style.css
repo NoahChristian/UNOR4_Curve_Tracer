@@ -336,7 +336,9 @@ button {
   cursor: pointer;
 }
 button:hover { border-color: var(--grid-axis); }
-button.primary { background: #15395c; border-color: #2d6da3; }
+/* Light text set here, not inherited: in light mode the inherited ink is
+ * dark, and dark on this blue measured 1.3:1 (outside review, 2026-12-23). */
+button.primary { background: #15395c; border-color: #2d6da3; color: #e6f1ff; }
 button.danger  { background: #3d1a1a; border-color: #7a3030; color: #ffc9c9; }
 button:disabled { opacity: 0.45; cursor: default; }
 

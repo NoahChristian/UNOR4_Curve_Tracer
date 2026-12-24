@@ -15,7 +15,7 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_TOKEN_BUILD "f3f322ce"
+#define PAGE_TOKEN_BUILD "b677ebb0"
 #define PAGE_TOKEN_BYTES 3147
 #define PAGE_TOKEN_DYNAMIC 1
 
@@ -31,7 +31,7 @@ static const char PAGE_TOKEN[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="/a/favicon.f9baa5.svg">
 <title>CurveTracer - Token Admin</title>
-<link rel="stylesheet" href="/a/style.7e2e7e.css">
+<link rel="stylesheet" href="/a/style.055dc3.css">
 </head>
 <body>
 
@@ -97,7 +97,7 @@ static const char PAGE_TOKEN[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.77a21d.js"></script>
+<script src="/a/app.bf48a0.js"></script>
 </body>
 </html>
 )HTMLTPL";

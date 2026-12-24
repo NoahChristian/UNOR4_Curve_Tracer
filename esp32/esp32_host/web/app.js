@@ -1159,6 +1159,15 @@ function curveGroups(points) {
   return [...by.entries()].sort((a, b) => a[0] - b[0]);
 }
 
+// What a 409 from /api/sweep means.  Two things answer it: a run in progress,
+// which names its run_id, and a waveform holding the outputs, which names no
+// run and says so in err.  Reading run_id alone printed "run undefined" for
+// the second (outside review, 2026-12-23).
+function busyWhy(d, runMsg) {
+  if (d && d.run_id) return `${runMsg} (run ${d.run_id})`;
+  return 'refused: ' + ((d && d.err) || 'the outputs are busy');
+}
+
 // A chart option's state, or the given default on a page that has no such
 // checkbox.  The home page draws with this same function and carries none of
 // them: there the chart shows every point, clamped included, autoscaled.
@@ -2039,6 +2048,13 @@ async function poll() {
     // for the header's temperature and firmware-confirm countdown, and only
     // the Complex Curve page has a chart, a progress line and sweep buttons.
     const p = s.sweep;
+    // ONE MORE FETCH ON THE POLL THAT SEES THE RUN END.  Points were fetched
+    // only while running was true, so whatever the run recorded after the
+    // last running poll never reached the chart: 60 of 68 points in a
+    // sped-up test, the last curve cut short, while the stored run and its
+    // CSV were whole (outside review, 2026-12-23).
+    state.runEnded = !!state.wasRunning && !p.running;
+    state.wasRunning = !!p.running;
     if ($('chartpanel')) {
       $('progress').textContent = p.running
         ? `run ${p.run_id}, ${p.done} of ${p.total} points, ` +
@@ -2059,7 +2075,7 @@ async function poll() {
       if (state.following && state.liveRunId && state.liveRunId !== state.runId) {
         selectRun(state.liveRunId);
         refreshRunList();
-      } else if (p.running) {
+      } else if (p.running || state.runEnded) {
         extendPoints();
       }
     }
@@ -2510,7 +2526,7 @@ function wireCurve() {
       return;
     }
     if (r.status === 409 && r.data) {
-      note('sweepnote', `a sweep is already running (run ${r.data.run_id})`, 'bad');
+      note('sweepnote', busyWhy(r.data, 'a sweep is already running'), 'bad');
       return;
     }
     if (!r.ok || !r.data) {
@@ -2698,6 +2714,10 @@ function basicPlan(kind) {
   if (!(v > 0) || !(i > 0) || !vbe.length) {
     return { err: 'enter a positive voltage, current and at least one base voltage' };
   }
+  // Said here before the request; the server refuses the same list too.
+  if (vbe.length > 8) {
+    return { err: `${vbe.length} base voltages entered; the limit is 8 curves` };
+  }
   const sg = pnp ? -1 : 1;
   return Object.assign(plan, {
     mclass: '0',
@@ -2729,7 +2749,7 @@ async function basicStart(kind) {
     return;
   }
   if (r.status === 409 && r.data) {
-    note('sweepnote', `a run is already going (run ${r.data.run_id})`, 'bad');
+    note('sweepnote', busyWhy(r.data, 'a run is already going'), 'bad');
     return;
   }
   if (r.status === 403) {
@@ -2766,7 +2786,7 @@ function basicPoll(s) {
   }
   if (state.liveRunId && state.liveRunId !== state.runId) {
     selectRun(state.liveRunId);
-  } else if (p.running) {
+  } else if (p.running || state.runEnded) {
     extendPoints();
   }
 }

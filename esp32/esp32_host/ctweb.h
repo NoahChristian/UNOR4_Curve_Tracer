@@ -79,15 +79,22 @@ static long ctArgI(const char *name, long dflt) {
 // 0 if nothing parsed - the caller treats 0 as "leave the default", never as
 // "an empty sweep", because an empty axis is a plan that would run no points
 // and report success.
+// Stores at most cap values but COUNTS EVERY ONE, so a caller can tell a list
+// that was too long from one that fit.  It used to stop at cap, and a request
+// for 10 base voltages ran 8 curves with nothing said (outside review,
+// 2026-12-23); ctPlanArgsOk() now refuses that list instead.
 static uint8_t ctParseVbeList(const String &s, float *out, uint8_t cap) {
   uint8_t n = 0;
   int i = 0;
-  while (i < (int)s.length() && n < cap) {
+  while (i < (int)s.length() && n < 255) {
     int c = s.indexOf(',', i);
     if (c < 0) c = s.length();
     String tok = s.substring(i, c);
     tok.trim();
-    if (tok.length()) out[n++] = tok.toFloat();
+    if (tok.length()) {
+      if (n < cap) out[n] = tok.toFloat();
+      n++;
+    }
     i = c + 1;
   }
   return n;
@@ -157,6 +164,22 @@ static bool ctUnknownPlanArg(char *out, size_t cap) {
 // rule; it is a request that could not be understood, which is what 400 is
 // for and what malformed JSON already returns.
 static bool ctPlanArgsOk(void) {
+  // A BASE LIST LONGER THAN THE PLAN HOLDS, refused for the same reason as an
+  // unknown argument: the curves past the eighth would be dropped in silence.
+  // Shaped as a gate refusal, so both pages report it as one.
+  if (gCtSrv->hasArg("vbe")) {
+    float tmp[SEQ_MAX_CURVES];
+    const uint8_t nv = ctParseVbeList(gCtSrv->arg("vbe"), tmp, SEQ_MAX_CURVES);
+    if (nv > SEQ_MAX_CURVES) {
+      char b[160];
+      const int n = snprintf(b, sizeof(b),
+        "{\"pass\":false,\"gate\":\"curve_count\",\"why\":\"vbe lists %u "
+        "values; the limit is %d curves\"}", (unsigned)nv, SEQ_MAX_CURVES);
+      ctSendJson(422, b, n, sizeof(b));
+      return false;
+    }
+  }
+
   char bad[40] = "";
   if (!ctUnknownPlanArg(bad, sizeof(bad))) return true;
 
@@ -225,7 +248,9 @@ static bool ctPlanFromArgs(CtPlan *p) {
   if (gCtSrv->hasArg("vbe")) {
     float tmp[SEQ_MAX_CURVES];
     const uint8_t n = ctParseVbeList(gCtSrv->arg("vbe"), tmp, SEQ_MAX_CURVES);
-    if (n) {
+    // n counts every value; past the limit ctPlanArgsOk() has refused the
+    // request, and copying n of them would overrun both arrays.
+    if (n && n <= SEQ_MAX_CURVES) {
       for (uint8_t i = 0; i < n; i++) p->vbe[i] = tmp[i];
       p->n_vbe = n;
     }
