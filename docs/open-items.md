@@ -420,6 +420,31 @@ Curve. Fixed in source the same day:
   now counts every value, and every plan route refuses a list over 8 as a
   `curve_count` gate refusal; the Home page also refuses it before sending.
 
+## Closed 2026-12-24
+
+- **The RA4M1's stack ran past its 1 KB block, by about 520 bytes** (a
+  1,544-byte peak on 2026-12-23), into the heap's region. The block is
+  `BSP_CFG_STACK_MAIN_BYTES` in the board core, compiled into its prebuilt
+  library, so a sketch cannot resize it. The sketch now runs on a 4 KB stack
+  of its own in `.bss`: `setup()` moves the stack pointer there and never
+  returns (`memStackRun()` in `ra4m1/ra4m1_io/iomem.h`). The chip's stack
+  pointer monitor is set to its bounds and resets the chip if the stack ever
+  leaves them, so an overflow reads `stack_error` as the reset cause instead
+  of corrupting memory. The heap can no longer meet the stack: it ends at the
+  old block, and the new stack is below it.
+- **The core already ran that monitor, and nothing heard it.** Its
+  `SystemInit()` sets the monitor over the 1 KB block in non-maskable
+  interrupt (NMI) mode, and its `NMI_Handler` clears the flag and returns
+  when no callback is registered, as here. So every overrun past 1 KB was
+  detected and dropped. Read from this image's disassembly; it is also why
+  the monitor has to be turned off before the stack pointer moves.
+- **Check at the next RA4M1 flash:** the `?` memory line should read a peak
+  under 4,096 B and `guarded`, and the identity report's reset cause should
+  never read `stack_error`.
+- **A fast wave is a staircase, and that stays.** No analog filter is
+  planned, so it is no longer listed as a rough edge. Details.md, "As a
+  waveform generator", says where full DAC resolution ends.
+
 ## Next firmware work
 
 - **The RA4M1's die reference is this board's alone.** `LINK_MCU_VREF`,
@@ -501,30 +526,6 @@ Curve. Fixed in source the same day:
 
 ## Rough edges
 
-- **The RA4M1's stack runs past its 1 KB block, by about 520 bytes.** Peak
-  1,544 bytes on 2026-12-23 (1,456 bytes on 2026-12-19), from the `?` memory
-  line, which watches
-  both the stack and the heap. The block's size is `BSP_CFG_STACK_MAIN_BYTES`
-  in the board core, which a sketch cannot change, and nothing stops the
-  stack at its end, so the overshoot lands in unused heap. **Harmless while
-  the heap stays empty; it corrupts what the heap holds if it ever grows up
-  to it.** The deep path is the identity report (`W?`), which the host asks
-  for at every boot. Its buffers are already off the stack (static, and
-  `iowhoReport()` is `noinline`); the frames `-fstack-usage` lists add to
-  about 1,170 bytes, and the rest is the C library's `snprintf` under the
-  vendored identity core. Getting under 1,024 needs that core to use less
-  stack, which is an upstream change. Since 2026-12-23 the RA4M1 says so if
-  that changes: when the heap's top comes within 128 bytes of the stack's
-  deepest point, it sends a RAM note and the `?` memory line ends in
-  `WARNING` (`memCheck()` in `ra4m1/ra4m1_io/iomem.h`). The reading after
-  that flash was a 1,544-byte peak, with no warning.
-- **A fast wave is a staircase.** One DAC write per tick of at least 130 us,
-  about 7,690 a second, is the limit at 400 kHz in spec, so a 1 kHz sine
-  gets 7 points a cycle, about 2 effective bits, and each point is held
-  until the next; the top frequency is 3,800 Hz, two points a cycle. A wave
-  keeps full DAC resolution only while it moves less than one code per write
-  (Details.md, "As a waveform generator"). Above that, smoothing needs an
-  analog low-pass filter on the output, which is a hardware change.
 - **The host's own die sensor quantizes at about 1 °C**, measured: 82 samples
   over 60 s returned exactly two values a degree apart. It is logged and
   published because a coarse attributed temperature beats none, but it cannot

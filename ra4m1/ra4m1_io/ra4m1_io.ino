@@ -1309,12 +1309,13 @@ static void pumpLink(void) {
 
 /* ----------------------------------------------------------------- main --- */
 
-void setup(void) {
+// setup() and loop() are at the end of the file: setup() moves the sketch
+// onto its own 4 KB stack and runs these two from there (iomem.h).
+static void ioSetup(void) {
   // FIRST, BEFORE ANYTHING ELSE CAN CLEAR WHAT IT READS.  The reset-cause
   // flags are sticky and have to be read before they are cleared.  Nothing
   // here needs a peripheral, so there is no reason for it to be later.
   ioResetBegin();
-  memPaint();     // before anything deep runs; see iomem.h
 
   // USB console first, so a board that cannot talk to its host can still say
   // why.  Bounded wait: nothing here depends on anyone being attached.
@@ -1431,7 +1432,7 @@ void setup(void) {
   }
 }
 
-void loop(void) {
+static void ioLoop(void) {
   // ONCE PER PASS, AT THE TOP, AND NOWHERE ELSE.
   //
   // Refreshing anywhere inside the work - in the NAK-poll that waits on a
@@ -1512,3 +1513,9 @@ void loop(void) {
   const uint32_t loopUs = micros() - loopT0;
   if (loopUs > gLoopMaxUs) gLoopMaxUs = loopUs;
 }
+
+// The core calls setup() once on its own 1 KB stack, then loop() for ever.
+// setup() never returns: it moves to the sketch's 4 KB guarded stack and runs
+// ioSetup() and ioLoop() from there (iomem.h), so loop() is never reached.
+void setup(void) { memStackRun(ioSetup, ioLoop); }
+void loop(void)  { }

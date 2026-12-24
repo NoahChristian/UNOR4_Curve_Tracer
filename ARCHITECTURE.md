@@ -228,12 +228,13 @@ alone and misunderstood.
 - **Nothing else may use the I2C bus while a wave runs**, because the timer
   interrupt starts writes on it at any moment. `waveVerbAllowed()` is the
   gate, and anything added to it must not touch the bus.
-- **The RA4M1's stack overruns its 1 KB block** into unused heap, by about
-  520 bytes (a 1,544-byte peak on 2026-12-23). Anything that starts using
-  the heap, or deepens the identity report's path, can corrupt memory with
-  no fault; the `?` memory line reports both. If the heap's top comes within 128 bytes of the stack's
-  deepest point, the RA4M1 sends a RAM note and the `?` memory line ends in
-  `WARNING` (`memCheck()` in `ra4m1/ra4m1_io/iomem.h`).
+- **The RA4M1 runs on a 4 KB stack of its own**, not the core's 1 KB block,
+  which the identity report overran by about 520 bytes. `setup()` moves the
+  stack pointer there and never returns, and the chip's stack pointer
+  monitor resets the chip if the stack leaves it, with `stack_error` as the
+  reset cause (`memStackRun()` in `ra4m1/ra4m1_io/iomem.h`). The `?` memory
+  line reports the peak, and a RAM note goes out if less than 512 bytes have
+  never been used.
 
 ## Companion documents
 

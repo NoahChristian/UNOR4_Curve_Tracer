@@ -174,8 +174,6 @@ The main ones:
   figures carry ≥10% systematic error. Time constants are unaffected.
 - A few DAC writes fail in a wave, about 1 in 30,000 to 1 in 60,000, for a
   reason not yet known. Each is retried at the next tick, about 130 us later.
-- The RA4M1's stack peaks about 520 bytes past its 1 KB block, into unused
-  heap; the RA4M1 warns if the heap grows to within 128 bytes of it.
 - The sequencer, the link and run storage now have behavior tests
   (`tests/host`, run by continuous integration (CI)), but the RA4M1 firmware
   and the web routes do not.

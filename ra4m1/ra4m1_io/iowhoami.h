@@ -121,8 +121,8 @@ static void iowhoUptime(char *buf, size_t cap) {
 // which is a successful read rather than an error.
 // NOINLINE AND STATIC BUFFERS, for the stack.  Inlined, these buffers sat in
 // handleLine()'s frame for every command, and this report already runs on
-// top of the vendored core's 784 bytes: the 1 KB main stack peaked at 1,608
-// (docs/open-items.md).  Static is safe because nothing re-enters it.
+// top of the vendored core's 784 bytes, the deepest path in this firmware
+// (iomem.h).  Static is safe because nothing re-enters it.
 __attribute__((noinline))
 static void iowhoReport(Print *out, int major) {
   static char uptime[24];
