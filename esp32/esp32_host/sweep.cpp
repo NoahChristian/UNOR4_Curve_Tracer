@@ -1809,6 +1809,36 @@ void seqPump(void) {
         }
       }
 
+      // AND EVERY BOUND CARD'S OUTPUT IS ON.  The setpoint check above cannot
+      // see this: the RA4M1 acknowledges a setpoint whether or not the output
+      // is enabled.  So a refused enable, or a lease that expired mid-run,
+      // left the sweep recording rows at the disabled-output voltage with a
+      // clean verdict (outside review, 2026-12-23: all nine rows, and five
+      // rows, in simulation).  The enable mask is the slave's own word: an
+      // `e <slot> 1` echo sets a bit only after the enable write lands, and
+      // an `x` clears it, which the lease path now sends.  An echo arrives
+      // before the readings that follow it, so this is current.
+      {
+        const uint8_t en = linkEnableMask();
+        int off = -1;
+        for (uint8_t k = 0; k < gPlan.n_bind && k < CT_MAX_BIND; k++) {
+          if (!(en & (1u << gPlan.bind[k].card))) {
+            off = gPlan.bind[k].card;
+            break;
+          }
+        }
+        if (off >= 0) {
+          snprintf(gRunWhy, sizeof(gRunWhy),
+                   linkSlaveState() == 2
+                     ? "slot %d output off at point %u: the RA4M1's lease expired"
+                     : "slot %d output not enabled at point %u",
+                   off, gDone);
+          gVerdict = CT_VERDICT_PARTIAL;
+          gPhase   = SQ_DISABLE;
+          break;
+        }
+      }
+
       // A FAILED CONVERSION IS NOT DATA.  `valid` says a reading line
       // arrived; `vok` and `iok` say each conversion came back and fell in
       // its plausible window.  This step used to check only `valid`, so a
