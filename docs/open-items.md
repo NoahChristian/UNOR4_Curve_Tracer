@@ -144,15 +144,25 @@ the RA4M1 items are built and not yet flashed:
 - A comment in `ctweb.h` said the resistance columns came with record 5;
   they arrived within record version 4.
 
-Check at the next flash: a POST to `/api/ota` with the token and no file
-gives 400 and does not reboot; a temperature read still returns both cards.
+All of the above were flashed the same day. Checked on the board: a POST to
+`/api/ota` with the token and no file gives 400 and the board does not
+reboot, and a temperature read returns all four converters valid. Not
+exercised, because each needs a fault that cannot be made safely from the
+bench: a dead converter, a refused off write, and a reboot mid-run.
+
+Fixed in source afterward, not yet flashed:
+
+- **`runstoreClose()` read 2 KB of a `meta.json` the writer allows to reach
+  3,584 bytes**, so a run on more than about four cards would have been
+  closed as a prefix of itself. It now reads up to 4 KB, refuses a file that
+  does not fit rather than truncating it, and writes the patched record in
+  three pieces from that one buffer, which drops three more static buffers.
+- **The flash gate's row size is per card now**: 32 bytes plus 64 per card,
+  against a measured 126-character row at two cards. It was a flat 128, so
+  it underestimated runs on more cards.
 
 Still open:
 
-- `runstoreClose()` reading 2 KB of a `meta.json` that can reach 3.5 KB at
-  eight cards (two-card runs fit), and `RUNSTORE_BYTES_PER_ROW` at 128
-  against a measured 126-character two-card row, so the flash gate
-  underestimates runs on more cards.
 - No continuous integration, and the pre-commit hook is not tracked. The
   review's PC harness could be the first automated regression test.
 
