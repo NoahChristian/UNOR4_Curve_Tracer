@@ -79,6 +79,50 @@ Taken off this list; each result is in
   a stored run's `temp.csv` converts by itself. Seen in run 102 (a 5-point
   diode-class sweep into 10 kΩ on slot 0): both pairs, equal to the records.
 
+## Outside review, 2026-12-23
+
+A review of commit 1a9cafd ran `sweep.cpp`, `link.cpp`, `runstore.cpp` and
+`smuio.h` on a PC against a simulated RA4M1 and I2C bus. Each claim was
+checked against the code before acting on it.
+
+Fixed in the host firmware the same day:
+
+- **A failed conversion was stored as data.** The record step checked only
+  that a reading line arrived, never `vok`/`iok`. It now re-reads up to twice
+  and then ends the run `partial`, naming the slot and channel.
+- **Rows carried the next command.** The power servo moved `gVNow` before the
+  row copied it, which also set the clamp flag on corrections over 50 mV. The
+  row now uses a snapshot taken before the servo.
+- **The run chart dropped rows** whose cards all had a resistance: the JSON
+  reshaper counted fields and did not expect the resistance pairs. It now
+  takes the card count from the header and reads empty fields as missing. The
+  line buffer went from 192 to 768 characters, enough for eight cards.
+- **Delete and rotation left directories behind**: `runstoreRemove()` did not
+  delete `temp.csv`. The board held 15 runs against a limit of 12.
+- **`POST /api/ota` with no file part rebooted the board without a token.**
+  The completion handler now checks the token and reboots only after a
+  finished image.
+
+Confirmed by reading, not yet fixed (RA4M1 firmware):
+
+- **`smuApply()` sends the voltage update after a failed limit write**, and
+  the safe-off writes in `shared/smuio.h` ignore their results, so an output
+  whose disable write was refused stays live while recorded as off.
+
+Not yet checked here:
+
+- An RA4M1 reset during a rest going unnoticed, with the sweep continuing at
+  the disabled-output voltage and a clean verdict.
+- One dead converter making a temperature read take 3.24 s against a 2 s
+  watchdog.
+- The ping state looking only at slots 0 and 1.
+- `runstoreClose()` reading 2 KB of a `meta.json` that can reach 3.5 KB at
+  eight cards (two-card runs fit), and `RUNSTORE_BYTES_PER_ROW` at 128
+  against a measured 126-character two-card row, so the flash gate
+  underestimates runs on more cards.
+- No continuous integration, and the pre-commit hook is not tracked. The
+  review's PC harness could be the first automated regression test.
+
 ## Next firmware work
 
 - **The RA4M1's die reference is this board's alone.** `LINK_MCU_VREF`,
