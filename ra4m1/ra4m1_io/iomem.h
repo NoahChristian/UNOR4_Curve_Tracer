@@ -88,6 +88,56 @@ static uint32_t memHeapFree(void) {
   return (brk && brk <= &__HeapLimit) ? (uint32_t)(&__HeapLimit - brk) : 0;
 }
 
+// A WARNING IF THE OVERRUN STOPS BEING HARMLESS.  The stack runs about 432
+// bytes past its 1 KB block into heap nobody uses, which is harmless only
+// while the heap stays below it - and nothing said so if that changed
+// (outside review, 2026-12-23).  Checked once a second from loop():
+//
+//   * the heap's top has come within MEM_WARN_GAP bytes of the deepest point
+//     the stack has reached, so one more allocation or one deeper call
+//     corrupts the other; or
+//   * the paint is gone, so the stack has reached the heap's guard gap and
+//     its true depth is no longer known.
+//
+// Said as a note, repeated every 60 s while it holds so a later note cannot
+// be the only one the host keeps, and always shown in the `?` line.  It does
+// not stop anything: what to do about a full RAM is a decision for a person.
+#define MEM_WARN_GAP     128
+#define MEM_WARN_EVERY   60000UL
+
+static bool gMemWarn = false;
+
+static bool memDanger(char *why, size_t cap) {
+  if (!gMemPaintLo) return false;
+  const uint8_t *top = (const uint8_t *)&__StackTop;
+  const uint8_t *p   = gMemPaintLo;
+  while (p < top && *p == MEM_FILL) p++;          // the stack's deepest byte
+  const uint8_t *brk = (const uint8_t *)_sbrk(0);
+  if (p == gMemPaintLo) {
+    snprintf(why, cap, "RAM: the stack has used all the paint above the "
+             "heap; its depth is no longer known");
+    return true;
+  }
+  if (brk + MEM_WARN_GAP > p) {
+    snprintf(why, cap, "RAM: the heap's top is %ld B from the stack's "
+             "deepest point", (long)(p - brk));
+    return true;
+  }
+  return false;
+}
+
+static void memCheck(uint32_t now, void (*say)(const char *)) {
+  static uint32_t lastCheck = 0, lastSaid = 0;
+  if ((uint32_t)(now - lastCheck) < 1000UL) return;
+  lastCheck = now;
+  char why[96];
+  gMemWarn = memDanger(why, sizeof(why));
+  if (gMemWarn && (lastSaid == 0 || (uint32_t)(now - lastSaid) >= MEM_WARN_EVERY)) {
+    lastSaid = now ? now : 1;
+    say(why);
+  }
+}
+
 // One line for the `?` block, in the same `# ` form as the rest of it.
 static void memReport(Print *o) {
   o->print(F("# mem: stack peak "));
@@ -95,5 +145,6 @@ static void memReport(Print *o) {
   o->print(memStackSize());       o->print(F(" B block, "));
   o->print(memStackMargin());     o->print(F(" B of paint left below it; heap "));
   o->print(memHeapFree());        o->print(F(" of "));
-  o->print(memHeapSize());        o->println(F(" B free"));
+  o->print(memHeapSize());        o->print(F(" B free"));
+  o->println(gMemWarn ? F("; WARNING, see the RAM note") : F(""));
 }

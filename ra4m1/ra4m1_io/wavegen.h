@@ -332,6 +332,15 @@ static void waveStart(char **cur) {
   tokFloat(cur, &tau);
 
   if (gW.on) { note("A refused: a wave is already running; AX first"); return; }
+  // NOT WHILE A SHUTDOWN IS STILL BEING RETRIED.  Some output did not
+  // acknowledge its safe writes and may still be live (see retrySafe()).
+  // Starting a wave on top of that would drive the bus at 400 kHz against
+  // the fault the retry is waiting out, and re-enable outputs while the
+  // host has been told they are going safe (outside review, 2026-12-23).
+  if (gSafePend) {
+    note("A refused: a shutdown is still being retried; outputs not confirmed safe");
+    return;
+  }
   if (slot < 0 || slot > 7 || !(gSlotMask & (1u << (uint8_t)slot))) {
     note("A refused: that slot is not present");
     return;

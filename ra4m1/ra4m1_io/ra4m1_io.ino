@@ -771,6 +771,13 @@ static void waveHalt(void);      // wavegen.h, included below the parsers
 // slots go into gSafePend, which retrySafe() works on from loop() until each
 // is acknowledged.
 
+// A note for the host whoever is talking: loop()'s own warnings belong to
+// nobody's command, so they go to the link rather than to gOut.
+static void noteHost(const char *s) {
+  gLinkTx.print("! ");
+  gLinkTx.println(s);
+}
+
 static void safeWarn(uint8_t bad) {
   char m[112];
   snprintf(m, sizeof(m), "SAFE NOT ACKNOWLEDGED by slot mask 0x%02X: "
@@ -1396,6 +1403,7 @@ void loop(void) {
   pumpLink();
   waveTick();
   retrySafe(millis());
+  memCheck(millis(), noteHost);
 
   const uint32_t now = millis();
 
