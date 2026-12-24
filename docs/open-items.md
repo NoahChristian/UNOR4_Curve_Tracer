@@ -231,7 +231,7 @@ the same day, built, not yet flashed:
   sends `x <mask>`, the mask being slots whose safe writes were not
   acknowledged, and the warning goes out last so a later note cannot
   replace it. The host keeps those slots in its enable mask.
-  `/api/smu/safe` waits up to 500 ms for that reply. It answers 200 only
+  `/api/smu/safe` waits up to 1500 ms for that reply. It answers 200 only
   if every output acknowledged, otherwise 503 with `replied` and `unacked`,
   and the page names the slots that may still be live.
 - **The live trace did not stop on a current overrange**: 16 s of drive in
@@ -262,6 +262,34 @@ lease expiring mid-run, and a refused shutdown.
 It does not run the secrets and spelling gates, which live on the
 workstation rather than in the repository, and the pre-commit hook itself
 is still untracked.
+
+## Fourth outside review, 2026-12-23
+
+Fixed in source the same day, built, not yet flashed:
+
+- **`/api/smu/safe` waits 1500 ms**, not 500. The RA4M1 handles commands in
+  order, and a temperature read ahead of the `X` holds it about 0.75 s, so
+  the shorter wait could report NOT CONFIRMED SAFE for a safe that worked.
+- **The live trace's `driving` follows the RA4M1**, not the mode's intent,
+  and the trace stops with a reason when its driven output goes off, such
+  as on a lease expiry. Only replies to reads sent after the latest enable
+  are judged, so a read in flight during a re-enable cannot stop it.
+- **A wave is refused while a shutdown retry is pending.**
+- **Details.md documented a `drift_exceeded` verdict** the firmware does not
+  have; the row is gone.
+- **The RA4M1 warns if its stack overrun stops being harmless.** Once a
+  second it checks that the heap's top is at least 128 bytes below the
+  deepest point the stack has reached, and that paint remains between them.
+  If either fails it sends a RAM note every 60 s, and the `?` memory line
+  says `WARNING`.
+
+Still open:
+
+- **Behavior tests.** CI covers builds, docs, argument lists and the probe
+  parser, but nothing exercises the sequencer, the link or storage, which is
+  where most of the reviews' bugs were. The reviewer's PC harness, running
+  the real `sweep.cpp`, `link.cpp` and `runstore.cpp` against a simulated
+  RA4M1 and bus, found most of them.
 
 ## Next firmware work
 
