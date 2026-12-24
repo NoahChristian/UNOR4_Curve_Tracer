@@ -234,6 +234,11 @@ bool     linkReadTemp(uint8_t slotMask);
 const LinkTemp *linkTemp(uint8_t slot);
 bool     linkTempPending(void);     // a Tm group is open, not an R group
 bool     linkSafeAll(void);
+// Safe-all and wait for the slave's `x` reply: true if it came, with *bad
+// the slots whose safe writes were not acknowledged (0 = all off).
+bool     linkSafeAllWait(uint32_t waitMs, uint8_t *bad);
+// The slave's ping state: 0 safe, 1 armed, 2 safe because a lease expired.
+uint8_t  linkSlaveState(void);
 
 // ONE LINE TO THE RA4M1, AND ITS REPLY LINES BACK, for calibration only.
 // Sends `line`, pumps the link for waitMs, and copies every line that

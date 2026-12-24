@@ -2412,8 +2412,19 @@ function wireCommon() {
   if (safe) {
     safe.addEventListener('click', async () => {
       const r = await post('/api/smu/safe', { token: token() });
+      // 503 is the slave's own answer: no reply, or a disable the DAC did not
+      // acknowledge.  Name the slots, since those outputs may still be live
+      // and the slave is retrying them.
+      const d = r.data || {};
+      const live = [];
+      for (let k = 0; k < 8; k++) if ((d.unacked | 0) & (1 << k)) live.push(k);
       const msg = r.ok ? 'outputs safe'
         : r.status === 403 ? 'safe refused: the token is missing or wrong'
+        : (r.status === 503 && d.replied === false)
+          ? 'NOT CONFIRMED SAFE: the RA4M1 did not reply'
+        : (r.status === 503 && live.length)
+          ? `NOT SAFE: slot ${live.join(', ')} did not acknowledge; ` +
+            'it may still be live, and the RA4M1 is retrying'
         : 'safe failed: HTTP ' + r.status;
       // Whichever note line this page has.
       for (const id of ['sweepnote', 'mon-note', 'w-note']) {

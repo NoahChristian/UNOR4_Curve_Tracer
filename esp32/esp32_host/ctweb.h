@@ -791,8 +791,20 @@ static void ctwebRoutes(WebServer &server) {
     if (monOn()) monRefuse("stopped: a safe-all was requested");
     if (waveOn()) waveStop("stopped: a safe-all was requested");
 
-    linkSafeAll();
-    gCtSrv->send(200, "application/json", "{\"safe\":true}");
+    // THE OUTCOME, NOT THE REQUEST.  This answered {"safe":true} the moment
+    // the command was queued, including when the DAC then refused the
+    // disable (outside review, 2026-12-23).  It now waits for the slave's
+    // `x` reply and reports it: safe only if the reply came and every
+    // present output acknowledged.  `unacked` is the mask of slots that may
+    // still be live; the slave keeps retrying those.
+    uint8_t bad = 0xFF;
+    const bool replied = linkSafeAllWait(500, &bad);
+    char b[96];
+    snprintf(b, sizeof(b),
+             "{\"safe\":%s,\"replied\":%s,\"unacked\":%u}",
+             (replied && bad == 0) ? "true" : "false",
+             replied ? "true" : "false", replied ? (unsigned)bad : 255u);
+    gCtSrv->send((replied && bad == 0) ? 200 : 503, "application/json", b);
   });
 
   // THE CALIBRATION RELAY: one line to the RA4M1, its reply lines back.

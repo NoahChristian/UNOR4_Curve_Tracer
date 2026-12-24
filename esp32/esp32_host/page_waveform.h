@@ -15,7 +15,7 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_WAVEFORM_BUILD "f1622bef"
+#define PAGE_WAVEFORM_BUILD "f5675c24"
 #define PAGE_WAVEFORM_BYTES 4328
 #define PAGE_WAVEFORM_DYNAMIC 1
 
@@ -126,7 +126,7 @@ static const char PAGE_WAVEFORM[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 
 </main>
 
-<script src="/a/app.2ecfb2.js"></script>
+<script src="/a/app.977dcf.js"></script>
 </body>
 </html>
 )HTMLTPL";

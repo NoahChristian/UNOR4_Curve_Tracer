@@ -61,6 +61,9 @@ static bool     gGroupTmo    = false;
 static uint32_t gSlaveMs     = 0;    // the slave's own millis(), from `p`
 static bool     gRebootFlag  = false;
 static uint8_t  gEnMask      = 0;    // from `e` echoes; see onEnable()
+static uint8_t  gSafeBad     = 0;    // last `x`: slots not acknowledged safe
+static uint32_t gSafeSeq     = 0;    // counts `x` replies; see linkSafeAllWait()
+static uint8_t  gSlaveState  = 0;    // ping state: 0 safe, 1 armed, 2 lease
 
 static char     gNote[96];
 
@@ -129,9 +132,12 @@ static bool slotOk(int32_t s) { return s >= 0 && s < LINK_MAX_SLOTS; }
 /* --------------------------------------------------------------- parse --- */
 
 static void onPing(char *cur) {
-  uint32_t ms = 0, seq = 0;
+  uint32_t ms = 0, seq = 0, state = 0;
   if (!tokU32(&cur, &ms)) return;
   (void)tokU32(&cur, &seq);
+  // 0 safe, 1 armed, 2 safe because a lease expired.  Kept so a sweep that
+  // finds its outputs off can say the lease is why.
+  if (tokU32(&cur, &state) && state <= 2) gSlaveState = (uint8_t)state;
 
   // A slave millis() that went BACKWARDS is a reboot.  Nothing else can make
   // a monotonic counter decrease, and the slave cannot announce its own boot
@@ -342,6 +348,20 @@ static void onNote(char *cur) {
 // a <on> <slot> <shape> <writes> <rate> <errs>
 static LinkWave gWave = {};
 
+// x [<mask>] - every output was taken safe.  mask, from an image that sends
+// it, is the slots whose safe writes the DAC did NOT acknowledge: those may
+// still be live, so they stay in the enable mask until the slave's retry
+// reports each with `e <slot> 0`.  A bare `x`, from an older image, means all
+// off, as it always did.
+static void onSafe(char *cur) {
+  int32_t bad = 0;
+  if (!tokI32(&cur, &bad) || bad < 0 || bad > 255) bad = 0;
+  gEnMask   = (uint8_t)bad;
+  gSafeBad  = (uint8_t)bad;
+  gSafeSeq++;
+  gWave.on  = false;
+}
+
 static void onWave(char *cur) {
   int32_t on = 0, slot = 0, shape = 0, rate = 0;
   uint32_t writes = 0, errs = 0;
@@ -456,7 +476,7 @@ static void handleLine(char *s) {
   else if (!strcmp(verb, "!"))  onNote(cur);
   else if (!strcmp(verb, "e"))  onEnable(cur);
   else if (!strcmp(verb, "a"))  onWave(cur);
-  else if (!strcmp(verb, "x"))  { gEnMask = 0; gWave.on = false; }
+  else if (!strcmp(verb, "x"))  onSafe(cur);
   // Anything else is dropped in silence.  Answering an unrecognized line
   // would have the two sides generating traffic at each other.
 }
@@ -721,6 +741,29 @@ bool linkSafeAll(void) {
   SERIAL_AT.print("X\n");
   return true;
 }
+
+// Safe-all, then wait up to waitMs for the slave's `x` reply.  True only if
+// the reply came; *bad gets the slots whose safe writes were not acknowledged
+// (0 = every output off).  For callers that must answer with the outcome
+// rather than the request, such as POST /api/smu/safe.
+bool linkSafeAllWait(uint32_t waitMs, uint8_t *bad) {
+  const uint32_t seq0 = gSafeSeq;
+  if (bad) *bad = 0xFF;
+  if (gQuiet) return false;
+  SERIAL_AT.print("X\n");
+  const uint32_t t0 = millis();
+  while ((uint32_t)(millis() - t0) < waitMs) {
+    linkPump();
+    if (gSafeSeq != seq0) {
+      if (bad) *bad = gSafeBad;
+      return true;
+    }
+    delay(2);
+  }
+  return false;
+}
+
+uint8_t linkSlaveState(void) { return gSlaveState; }
 
 bool linkGroupPending(void)  { return gGroupOpen; }
 bool linkGroupTimedOut(void) { return gGroupTmo; }
