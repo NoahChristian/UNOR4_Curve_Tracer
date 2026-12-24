@@ -217,6 +217,85 @@ static void note(const char *s) {
   gOut->println(s);
 }
 
+/* ------------------------------------------------- converters that died --- */
+
+// A CONVERTER THAT HAS STOPPED ANSWERING IS TRIED ONCE, NOT FOUR TIMES.
+//
+// Every converter call retries a full conversion apart, SMU_ADC_TRIES times:
+// about 720 ms for one that never answers.  The temperature read makes four
+// such calls per converter, so one dead converter held the loop for 3.24 s
+// against the 2 s watchdog (outside review, measured by running smuio.h
+// against a converter that never answers, 2026-12-23), and a whole dead
+// card would hold even the ordinary group read for about 2.9 s.
+//
+// The watchdog contract in loop() - one refresh per pass, never inside work
+// - is kept.  Instead, a converter that fails a whole retry series is marked
+// dead here, and from then on gets ONE attempt per call, under a millisecond
+// when it does not answer.  The first attempt that succeeds clears the mark.
+// discover() runs before the watchdog starts, so a converter dead at power-on
+// is marked before any verb can reach it; only one that dies while running
+// pays the 720 ms, once.
+//
+// A dead converter's reading still goes out, with its rc set, so the host
+// sees vok/iok false rather than a missing line.
+static uint16_t gAdcDead = 0;        // bit 2*slot = voltage, 2*slot+1 = current
+
+static inline uint16_t adcBit(uint8_t s, bool isI) {
+  return (uint16_t)(1u << (2 * s + (isI ? 1 : 0)));
+}
+static inline uint8_t adcAddr(uint8_t s, bool isI) {
+  return isI ? kSmuSlot[s].iadc : kSmuSlot[s].vadc;
+}
+
+static void adcMark(uint8_t s, bool isI, bool dead) {
+  const uint16_t b = adcBit(s, isI);
+  if (dead == ((gAdcDead & b) != 0)) return;
+  if (dead) gAdcDead |= b; else gAdcDead &= (uint16_t)~b;
+  char m[80];
+  snprintf(m, sizeof(m), dead
+           ? "slot %u %s converter not answering; trying it once per call"
+           : "slot %u %s converter answering again",
+           s, isI ? "current" : "voltage");
+  note(m);
+}
+
+static void adcRead(uint8_t s, bool isI, SmuReading *out) {
+  const uint8_t a = adcAddr(s, isI);
+  if (!(gAdcDead & adcBit(s, isI))) {
+    smuAdcReadNow(a, out);
+    if (out->rc != SMU_RC_OK) adcMark(s, isI, true);
+    return;
+  }
+  out->t_start = millis();
+  out->ovr = false;
+  out->code = 0;
+  const uint8_t n = Wire.requestFrom(a, (uint8_t)4, (uint8_t)true);
+  if (n == 4) {
+    const uint8_t b0 = Wire.read(), b1 = Wire.read();
+    const uint8_t b2 = Wire.read(), b3 = Wire.read();
+    smuAdcDecode(b0, b1, b2, b3, out);
+    adcMark(s, isI, false);
+  } else {
+    while (Wire.available()) Wire.read();
+    out->rc = (n == 0) ? SMU_RC_TIMEOUT : SMU_RC_SHORT;
+  }
+  out->t_end = millis();
+}
+
+static bool adcConfig(uint8_t s, bool isI, uint8_t cfg) {
+  const uint8_t a = adcAddr(s, isI);
+  if (!(gAdcDead & adcBit(s, isI))) {
+    const bool ok = smuAdcSetConfig(a, cfg);
+    if (!ok) adcMark(s, isI, true);
+    return ok;
+  }
+  Wire.beginTransmission(a);
+  Wire.write(cfg);
+  const bool ok = (Wire.endTransmission() == 0);
+  if (ok) adcMark(s, isI, false);
+  return ok;
+}
+
 /* ------------------------------------------------------------ discovery --- */
 
 // Presence from the DAC and the EEPROM only.  See the file header for why a
@@ -248,8 +327,12 @@ static void discover(void) {
     // Configure each converter ONCE.  Every read afterwards is a continuous
     // read with no config byte, so there is no config write in the
     // measurement path and no NACK to retry around there.
-    if (!smuAdcSetConfig(kSmuSlot[s].vadc, SMU_ADC_CFG) ||
-        !smuAdcSetConfig(kSmuSlot[s].iadc, SMU_ADC_CFG)) {
+    // Both, not ||: a short-circuit left the current converter unconfigured
+    // whenever the voltage one refused.  adcConfig() marks a refuser dead,
+    // before the watchdog starts.
+    const bool vcfg = adcConfig(s, false, SMU_ADC_CFG);
+    const bool icfg = adcConfig(s, true,  SMU_ADC_CFG);
+    if (!vcfg || !icfg) {
       note("a converter would not take its configuration");
     }
   }
@@ -279,7 +362,11 @@ static void emitPing(void) {
   // distinct from the first on purpose - a slave that went safe on its own and
   // one that was never asked for anything look identical otherwise, and the
   // host needs to know which it is looking at.
-  gOut->print(gSafeByLease ? 2 : (gSt[0].en || gSt[1].en ? 1 : 0));
+  // Armed if ANY slot is enabled.  This looked at slots 0 and 1 only, so a
+  // third card left on read as safe (outside review, 2026-12-23).
+  bool anyEn = false;
+  for (uint8_t s = 0; s < 8; s++) if (gSt[s].en) anyEn = true;
+  gOut->print(gSafeByLease ? 2 : (anyEn ? 1 : 0));
   gOut->print(' ');
   gOut->println(gSlotMask);
 }
@@ -388,6 +475,7 @@ static void doEnable(uint8_t slot, bool on, uint32_t holdMs) {
     return;
   }
 
+  const bool was = gSt[slot].en;
   gSt[slot].en = on;
   // Remember who turned it on and until when.  The deadline is absolute, so
   // nothing has to keep track of elapsed time afterwards.
@@ -398,7 +486,22 @@ static void doEnable(uint8_t slot, bool on, uint32_t holdMs) {
   } else {
     gSt[slot].lease = 0;
   }
-  if (!applySlot(slot)) return;
+  if (!applySlot(slot)) {
+    // smuApply() stops before its update when a load is refused, so the
+    // output is as it was.  For an enable that means still off.  For a
+    // DISABLE it means possibly still on, so the safe writes are tried as
+    // well, and the slot stays marked enabled unless they are acknowledged.
+    if (on) {
+      gSt[slot].en = was;
+    } else if (smuSafeSlot(slot)) {
+      gSt[slot].en = false;
+      note("disable: the apply was refused; the safe writes were acknowledged");
+    } else {
+      gSt[slot].en = true;
+      note("DISABLE NOT ACKNOWLEDGED: that output may still be live");
+    }
+    return;
+  }
 
   gOut->print("e ");
   gOut->print(slot); gOut->print(' ');
@@ -460,8 +563,8 @@ static void doGroupRead(uint8_t mask) {
   SmuReading junk;
   for (uint8_t s = 0; s < 8; s++) {
     if (!(mask & (1u << s))) continue;
-    smuAdcReadNow(kSmuSlot[s].vadc, &junk);
-    smuAdcReadNow(kSmuSlot[s].iadc, &junk);
+    adcRead(s, false, &junk);
+    adcRead(s, true,  &junk);
   }
 
   delay(SMU_ADC_CONV_MS);
@@ -474,8 +577,8 @@ static void doGroupRead(uint8_t mask) {
 
     SmuReading v, i;
     const uint32_t t0 = millis();
-    smuAdcReadNow(kSmuSlot[s].vadc, &v);
-    smuAdcReadNow(kSmuSlot[s].iadc, &i);
+    adcRead(s, false, &v);
+    adcRead(s, true,  &i);
     const uint32_t t1 = millis();
 
     if (v.rc != SMU_RC_OK || i.rc != SMU_RC_OK) {
@@ -542,10 +645,16 @@ static void doTempRead(uint8_t mask) {
   // ends in a STOP and the datasheet says a STOP after a valid write starts a
   // conversion - so this pass starts them all in parallel, the group read's
   // trick applied to a mode change rather than to a read.
+  //
+  // `entered` records which converters took the temperature configuration,
+  // because pass 3 must put exactly those back.  One that refused it never
+  // left normal mode, and a dead one (see adcRead) costs one attempt here
+  // rather than a retry series.
+  uint16_t entered = 0;
   for (uint8_t s = 0; s < 8; s++) {
     if (!(mask & (1u << s))) continue;
-    smuAdcSetConfig(kSmuSlot[s].vadc, SMU_ADC_CFG_TEMP);
-    smuAdcSetConfig(kSmuSlot[s].iadc, SMU_ADC_CFG_TEMP);
+    if (adcConfig(s, false, SMU_ADC_CFG_TEMP)) entered |= adcBit(s, false);
+    if (adcConfig(s, true,  SMU_ADC_CFG_TEMP)) entered |= adcBit(s, true);
   }
 
   delay(SMU_ADC_CONV_MS);
@@ -555,8 +664,8 @@ static void doTempRead(uint8_t mask) {
     if (!(mask & (1u << s))) continue;
 
     SmuReading v, i;
-    smuAdcReadNow(kSmuSlot[s].vadc, &v);
-    smuAdcReadNow(kSmuSlot[s].iadc, &i);
+    adcRead(s, false, &v);
+    adcRead(s, true,  &i);
     if (v.rc != SMU_RC_OK) smuAdcRecover(kSmuSlot[s].vadc);
     if (i.rc != SMU_RC_OK) smuAdcRecover(kSmuSlot[s].iadc);
 
@@ -584,10 +693,24 @@ static void doTempRead(uint8_t mask) {
   // temperature conversion, so every converter is busy right now and this
   // write will NACK; smuAdcSetConfig retries a conversion apart until it
   // lands, which is why it must not be a tight loop.
+  //
+  // EVERY CONVERTER THAT ENTERED TEMPERATURE MODE GETS THE FULL RETRY HERE,
+  // even one marked dead since pass 1.  The single attempt adcConfig() gives a
+  // dead converter would NACK on one that is merely busy, and a converter
+  // left in temperature mode reads as a believable voltage (see pass 4) - so
+  // the time saving is not taken where it could leave that behind.  A
+  // converter that dies between pass 1 and here can therefore still cost a
+  // full series in each pass; only one that is dead before the read starts
+  // is cheap.
   for (uint8_t s = 0; s < 8; s++) {
     if (!(mask & (1u << s))) continue;
-    smuAdcSetConfig(kSmuSlot[s].vadc, SMU_ADC_CFG);
-    smuAdcSetConfig(kSmuSlot[s].iadc, SMU_ADC_CFG);
+    for (uint8_t isI = 0; isI < 2; isI++) {
+      if (!(entered & adcBit(s, isI))) continue;
+      if (!smuAdcSetConfig(adcAddr(s, isI), SMU_ADC_CFG)) {
+        adcMark(s, isI, true);
+        note("a converter may still be in temperature mode");
+      }
+    }
   }
 
   delay(SMU_ADC_CONV_MS);
@@ -599,8 +722,8 @@ static void doTempRead(uint8_t mask) {
   // new hat, so the temperature is consumed here rather than left lying about.
   for (uint8_t s = 0; s < 8; s++) {
     if (!(mask & (1u << s))) continue;
-    smuAdcReadNow(kSmuSlot[s].vadc, &junk);
-    smuAdcReadNow(kSmuSlot[s].iadc, &junk);
+    adcRead(s, false, &junk);
+    adcRead(s, true,  &junk);
   }
 
   // This chip's own die sensor, inside the same group so it arrives with
@@ -616,10 +739,28 @@ static void doTempRead(uint8_t mask) {
 
 static void waveHalt(void);      // wavegen.h, included below the parsers
 
+// SAFE EVERY SLOT AND RECORD WHAT ACTUALLY HAPPENED, for every caller that
+// takes the outputs down.  They all used to clear every enable flag after
+// smuSafeAll() whatever it achieved, so a disable the DAC refused was
+// recorded as off while the output stayed live (outside review,
+// 2026-12-23).  A present slot whose writes were not all acknowledged now
+// stays marked enabled - so the ping reports it armed - and is named in a
+// note.  Absent slots never acknowledge and are masked out.
+static uint8_t safeAllRecorded(void) {
+  const uint8_t bad = smuSafeAll() & gSlotMask;
+  for (uint8_t s = 0; s < 8; s++) gSt[s].en = (bad & (1u << s)) != 0;
+  if (bad) {
+    char m[112];
+    snprintf(m, sizeof(m), "SAFE NOT ACKNOWLEDGED by slot mask 0x%02X: "
+             "those outputs may still be live", bad);
+    note(m);
+  }
+  return bad;
+}
+
 static void doSafeAll(const char *why) {
   waveHalt();
-  smuSafeAll();
-  for (uint8_t s = 0; s < 8; s++) { gSt[s].en = false; }
+  safeAllRecorded();
   gOut->println("x");
   if (why) note(why);
 }
@@ -1237,8 +1378,7 @@ void loop(void) {
     if (quiet != 0xFF) {
       gSafeByLease = true;
       waveHalt();
-      smuSafeAll();
-      for (uint8_t s = 0; s < 8; s++) gSt[s].en = false;
+      safeAllRecorded();
       gOut = &gLinkTx;
       note(quiet == IO_STREAM_USB
              ? "console lease expired: outputs disabled and limits zeroed"
