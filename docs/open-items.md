@@ -166,6 +166,45 @@ Still open:
 - No continuous integration, and the pre-commit hook is not tracked. The
   review's PC harness could be the first automated regression test.
 
+## Measurement review, 2026-12-23
+
+A read-only review aimed at the readings rather than at safety. What the
+instrument is for is precision and repeatability, which this review did not
+dispute: the noise floor is about 50 nA and 21 µV root mean square (RMS),
+and calibration turns repeatable readings into accurate ones. Each claim was
+checked against the code before acting on it.
+
+Fixed the same day:
+
+- **The DVM trace and `/api/smu` published failed conversions as
+  numbers.** Both checked only that a reading line arrived. A conversion
+  that timed out decodes as code 0, about +3.29 V. Each channel is now
+  gated on its own `vok`/`iok`; a failed one is null, and `/api/smu` also
+  serves `vok`, `iok` and `flags`.
+- **The frame decode truncated toward zero**, making the zero bin two codes
+  wide. It floors now, so every code is one code wide. Negative codes read
+  one code lower than before, against a noise floor about eight codes wide.
+- **A refused setpoint went undetected.** The setpoint echo was parsed and
+  never consulted. The record step now ends a run `partial` when a bound
+  card's setpoint was not acknowledged.
+- **"Calibrated" did not say which fields were typical.** The record's
+  provenance word now travels on the `u` line to the host. `/api/smu` serves
+  it as `prov`, each run's calibration snapshot stores it, and the slots
+  table shows how many fields were measured, with the typical ones on hover.
+- The bench note's figure for the folded current gain error at 1 kΩ was
+  10 times too small: about 0.5 µA at 5 mA, not 50 nA. It is a stable scale
+  term, and a fitted `i_meas_lsb` removes it.
+
+Calibration work this points to, for a bench session:
+
+- **Fit `i_meas_lsb`**, rather than folding the current gain error into
+  `i_meas_rout`, which is exact only at the 10 kΩ load it was fitted on.
+- **Read one known voltage from an external source.** Both converters share
+  one reference, so resistor checks cannot separate source gain from measure
+  gain. The review also found the two cards' voltmeters differing by
+  234 ppm in gain and 1.6 mV in offset in the self-linearity run.
+- **A short on slot 0** to measure its voltage converter's offset.
+
 ## Next firmware work
 
 - **The RA4M1's die reference is this board's alone.** `LINK_MCU_VREF`,
