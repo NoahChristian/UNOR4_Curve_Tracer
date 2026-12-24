@@ -1020,7 +1020,7 @@ static uint8_t gateEngine(const CtPlan *p, const CtStepList *l) {
   // no room for the meta record that says what it was, and an unidentifiable
   // run is not a record.
   const uint32_t need = rows * RUNSTORE_BYTES_PER_ROW + 4096UL;
-  const uint32_t have = runstoreFreeBytes();
+  const uint32_t have = runstoreFreeBytesNow();   // fresh, not the cache
   if (have < need + need / 5UL) {
     snprintf(gWhy, sizeof(gWhy),
              "needs %lu B plus 20%% headroom, %lu B free",

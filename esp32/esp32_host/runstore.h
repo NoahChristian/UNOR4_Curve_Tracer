@@ -68,7 +68,11 @@ typedef struct {
 
 bool     runstoreBegin(void);
 bool     runstoreReady(void);
+// Free space.  runstoreFreeBytes() is cached - see the top of runstore.cpp
+// for when it refreshes - and is for display.  runstoreFreeBytesNow() walks
+// the filesystem every time and is for decisions: the flash_free gate.
 uint32_t runstoreFreeBytes(void);
+uint32_t runstoreFreeBytesNow(void);
 
 // The filesystem's size, so a reader can say "532 kB of 1.5 MB" rather than
 // a free figure with nothing to measure it against.  Free alone cannot tell

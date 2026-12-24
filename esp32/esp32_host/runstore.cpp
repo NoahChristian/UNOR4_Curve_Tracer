@@ -14,6 +14,93 @@ static bool gReady = false;
 
 static Preferences gPrefs;
 
+/* --------------------------------------------- the run list, in memory --- */
+
+/* THE RUN IDS AND THE FREE SPACE ARE KEPT IN RAM, because reading them from
+ * the filesystem is what made the pages slow.  Measured by IP address, so
+ * with no name lookup in it: /api/runs took 1.37 s on the board, every time,
+ * and /api/status 0.31 s, against 0.01-0.08 s for routes that do not touch
+ * the filesystem.  Two causes:
+ *
+ *   - Listing the runs walked /runs once to count them and once more per
+ *     run to find the i-th, and each directory entry costs a file open.
+ *   - LittleFS.usedBytes() walks every block of the filesystem, and the
+ *     status poll called it every two seconds.
+ *
+ * Both block the loop task, which is also the task that runs the sweep.
+ *
+ * THE LIST IS BUILT ONCE, at begin, by one walk, and then follows every
+ * change made through this file: runstoreOpen() adds, runstoreRemove()
+ * removes.  Nothing else in the firmware creates or deletes a run directory.
+ * If the walk ever finds more directories than the list holds, the list is
+ * marked unusable and the old walking code answers instead, so an overflow
+ * costs speed rather than giving a wrong list.
+ *
+ * THE FREE SPACE is recomputed only when something was written since the
+ * last time, and while rows are being appended during a run, at most every
+ * FREE_REFRESH_MS.  Opening, closing or removing a run makes the next read
+ * recompute at once, so the storage line is current as soon as a run ends.
+ * The flash_free gate does not use the cache at all: it calls
+ * runstoreFreeBytesNow(), because refusing or allowing a run on a figure up
+ * to ten seconds old is the wrong trade for one walk per start. */
+#define IDS_MAX          64
+#define FREE_REFRESH_MS  10000UL
+
+static uint32_t gIds[IDS_MAX];     // ascending
+static uint16_t gIdN = 0;
+static bool     gIdsOk = false;
+
+static uint32_t gFreeCache = 0;
+static bool     gFreeDirty = true;
+static uint32_t gFreeAtMs  = 0;
+static bool     gFreeForce = true;
+
+static uint32_t idOfEntry(File &e) {
+  const char *nm = e.name();
+  const char *slash = strrchr(nm, '/');
+  if (slash) nm = slash + 1;
+  return (uint32_t)strtoul(nm, nullptr, 10);
+}
+
+static void idsInsert(uint32_t id) {
+  if (!gIdsOk) return;
+  uint16_t at = 0;
+  while (at < gIdN && gIds[at] < id) at++;
+  if (at < gIdN && gIds[at] == id) return;        // already listed
+  if (gIdN >= IDS_MAX) { gIdsOk = false; return; }
+  for (uint16_t k = gIdN; k > at; k--) gIds[k] = gIds[k - 1];
+  gIds[at] = id;
+  gIdN++;
+}
+
+static void idsDelete(uint32_t id) {
+  if (!gIdsOk) return;
+  for (uint16_t k = 0; k < gIdN; k++) {
+    if (gIds[k] != id) continue;
+    for (uint16_t j = k; j + 1 < gIdN; j++) gIds[j] = gIds[j + 1];
+    gIdN--;
+    return;
+  }
+}
+
+static void idsBuild(void) {
+  gIdN = 0;
+  gIdsOk = true;
+  File d = LittleFS.open(RUNS_DIR);
+  if (!d) { gIdsOk = false; return; }
+  File e;
+  while ((e = d.openNextFile())) {
+    if (e.isDirectory()) idsInsert(idOfEntry(e));
+    e.close();
+  }
+  d.close();
+}
+
+static void freeTouch(bool force) {
+  gFreeDirty = true;
+  if (force) gFreeForce = true;
+}
+
 /* --------------------------------------------------------------- begin --- */
 
 bool runstoreBegin(void) {
@@ -27,17 +114,31 @@ bool runstoreBegin(void) {
   }
   if (!LittleFS.exists(RUNS_DIR)) LittleFS.mkdir(RUNS_DIR);
   gReady = true;
+  idsBuild();
   runstoreRotate();
   return true;
 }
 
 bool runstoreReady(void) { return gReady; }
 
-uint32_t runstoreFreeBytes(void) {
+uint32_t runstoreFreeBytesNow(void) {
   if (!gReady) return 0;
   const size_t total = LittleFS.totalBytes();
   const size_t used  = LittleFS.usedBytes();
-  return (total > used) ? (uint32_t)(total - used) : 0;
+  gFreeCache = (total > used) ? (uint32_t)(total - used) : 0;
+  gFreeDirty = false;
+  gFreeForce = false;
+  gFreeAtMs  = millis();
+  return gFreeCache;
+}
+
+uint32_t runstoreFreeBytes(void) {
+  if (!gReady) return 0;
+  if (gFreeForce ||
+      (gFreeDirty && millis() - gFreeAtMs >= FREE_REFRESH_MS)) {
+    return runstoreFreeBytesNow();
+  }
+  return gFreeCache;
 }
 
 uint32_t runstoreTotalBytes(void) {
@@ -105,6 +206,10 @@ uint32_t runstoreOpen(const CtPlan *p) {
     // An existing directory is not a failure; a genuinely unwritable one will
     // fail at the first file open below and be reported there.
   }
+  // Listed if the directory exists, whatever happens below, because a walk
+  // would count it: an empty directory left by a failed open is still one.
+  if (LittleFS.exists(dir)) idsInsert(id);
+  freeTouch(true);
 
   char path[72];
   runPath(id, "points.csv", path, sizeof(path));
@@ -264,6 +369,7 @@ uint32_t runstoreOpen(const CtPlan *p) {
 
 bool runstoreRow(uint32_t runId, const RunRow *r) {
   if (!gReady || !r) return false;
+  freeTouch(false);
 
   char path[72];
   runPath(runId, "points.csv", path, sizeof(path));
@@ -322,6 +428,7 @@ bool runstoreRow(uint32_t runId, const RunRow *r) {
 
 bool runstoreTempRow(uint32_t runId, const RunTempRow *r) {
   if (!gReady || !r) return false;
+  freeTouch(false);
 
   char path[72];
   runPath(runId, "temp.csv", path, sizeof(path));
@@ -413,6 +520,7 @@ bool runstoreTempRow(uint32_t runId, const RunTempRow *r) {
 
 bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {
   if (!gReady) return false;
+  freeTouch(true);
 
   char path[72];
   runPath(runId, "meta.json", path, sizeof(path));
@@ -477,6 +585,7 @@ bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {
 
 uint16_t runstoreRunCount(void) {
   if (!gReady) return 0;
+  if (gIdsOk) return gIdN;
   File d = LittleFS.open(RUNS_DIR);
   if (!d) return 0;
   uint16_t n = 0;
@@ -488,6 +597,11 @@ uint16_t runstoreRunCount(void) {
 
 bool runstoreRunIdAt(uint16_t i, uint32_t *idOut) {
   if (!gReady) return false;
+  if (gIdsOk) {
+    if (i >= gIdN) return false;
+    if (idOut) *idOut = gIds[i];
+    return true;
+  }
   File d = LittleFS.open(RUNS_DIR);
   if (!d) return false;
   uint16_t k = 0;
@@ -528,7 +642,12 @@ bool runstoreRemove(uint32_t runId) {
   LittleFS.remove(path);
   char dir[48];
   runDir(runId, dir, sizeof(dir));
-  return LittleFS.rmdir(dir);
+  freeTouch(true);
+  const bool gone = LittleFS.rmdir(dir);
+  // Off the list only if the directory really went, because a walk would
+  // still count one that did not.
+  if (gone || !LittleFS.exists(dir)) idsDelete(runId);
+  return gone;
 }
 
 void runstoreRotate(void) {
