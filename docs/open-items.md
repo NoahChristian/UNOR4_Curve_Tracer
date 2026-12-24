@@ -396,6 +396,30 @@ not to work on the board, which the next review found:
   filled partway through a run, and the firmware has no route that fills
   it. The flash-space gate before each run makes the case unlikely in use.
 
+Flashed and confirmed the same day.
+
+## Home page review, 2026-12-23
+
+Four findings against the new Home page, three of them shared with Complex
+Curve. Fixed in source the same day:
+
+- **The chart missed a run's last points.** Points were fetched only while
+  `running` was true, so anything recorded after the last running poll never
+  appeared: 60 of 68 points in the reviewer's sped-up test, the last curve
+  cut short. The stored run and its CSV were whole. Both pages now fetch once
+  more on the poll that sees the run end.
+- **The primary buttons were unreadable in light mode**: inherited dark text
+  on dark blue, 1.3:1. `button.primary` now sets its own light text, 10.4:1
+  in both modes.
+- **A start refused by a running waveform read "run undefined".** That 409
+  carries `err` and no `run_id`; both pages now show `err` when there is no
+  run to name.
+- **More than 8 base voltages were dropped in silence**: 10 entered, 8
+  curves run. The server's list parser stopped at 8 and said nothing, the
+  same silent-truncation shape the unknown-argument rule exists to refuse. It
+  now counts every value, and every plan route refuses a list over 8 as a
+  `curve_count` gate refusal; the Home page also refuses it before sending.
+
 ## Next firmware work
 
 - **The RA4M1's die reference is this board's alone.** `LINK_MCU_VREF`,
