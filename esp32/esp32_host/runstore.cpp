@@ -640,6 +640,12 @@ bool runstoreRemove(uint32_t runId) {
   // not an error.
   runPath(runId, "steps.json", path, sizeof(path));
   LittleFS.remove(path);
+  // temp.csv was missing from this list, so every run that reached a
+  // temperature anchor kept its directory: delete and rotation both failed
+  // on it, and the board held 15 runs against a limit of 12 (found by an
+  // outside review, 2026-12-23, and seen on /api/runs the same day).
+  runPath(runId, "temp.csv", path, sizeof(path));
+  LittleFS.remove(path);
   char dir[48];
   runDir(runId, dir, sizeof(dir));
   freeTouch(true);
