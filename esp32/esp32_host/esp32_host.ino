@@ -77,6 +77,7 @@ told to roll back would never be told.
 #include "page_wifi.h"
 #include "asset_style_css.h"
 #include "asset_app_js.h"
+#include "asset_favicon_svg.h"
 
 #ifndef CT_BUILD_ID
 #define CT_BUILD_ID "dev"
@@ -336,6 +337,7 @@ void setup(void) {
   static const HtmlTplAsset *kAssets[] = {
     &ASSET_STYLE_CSS_DESC,
     &ASSET_APP_JS_DESC,
+    &ASSET_FAVICON_SVG_DESC,
   };
   for (const HtmlTplAsset *a : kAssets) {
     server.on(a->url, HTTP_GET, [a]() { htmlTplServeAsset(server, *a); });

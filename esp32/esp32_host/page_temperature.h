@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_TEMPERATURE_BUILD "2061fe3a"
-#define PAGE_TEMPERATURE_BYTES 3988
+#define PAGE_TEMPERATURE_BUILD "4b3ab985"
+#define PAGE_TEMPERATURE_BYTES 4056
 #define PAGE_TEMPERATURE_DYNAMIC 1
 
 static const char PAGE_TEMPERATURE[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -29,6 +29,7 @@ static const char PAGE_TEMPERATURE[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/a/favicon.f9baa5.svg">
 <title>CurveTracer - Temperature</title>
 <link rel="stylesheet" href="/a/style.58d5e0.css">
 </head>

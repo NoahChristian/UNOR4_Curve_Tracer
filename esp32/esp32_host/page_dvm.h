@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_DVM_BUILD "48436638"
-#define PAGE_DVM_BYTES 5388
+#define PAGE_DVM_BUILD "5fca7f32"
+#define PAGE_DVM_BYTES 5456
 #define PAGE_DVM_DYNAMIC 1
 
 static const char PAGE_DVM[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -30,6 +30,7 @@ static const char PAGE_DVM[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/a/favicon.f9baa5.svg">
 <title>CurveTracer - DVM</title>
 <link rel="stylesheet" href="/a/style.58d5e0.css">
 </head>

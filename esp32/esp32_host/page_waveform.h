@@ -15,8 +15,8 @@ thing to edit, and its text previews in a browser as it stands.
 
 #include <HtmlTplPort.h>
 
-#define PAGE_WAVEFORM_BUILD "6afd0956"
-#define PAGE_WAVEFORM_BYTES 4260
+#define PAGE_WAVEFORM_BUILD "95118f92"
+#define PAGE_WAVEFORM_BYTES 4328
 #define PAGE_WAVEFORM_DYNAMIC 1
 
 static const char PAGE_WAVEFORM[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
@@ -29,6 +29,7 @@ static const char PAGE_WAVEFORM[] PROGMEM = R"HTMLTPL(<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/a/favicon.f9baa5.svg">
 <title>CurveTracer - Waveform</title>
 <link rel="stylesheet" href="/a/style.58d5e0.css">
 </head>
