@@ -84,7 +84,7 @@ Taken off this list; each result is in
 
 ## Outside review, 2026-12-23
 
-A review of commit 1a9cafd ran `sweep.cpp`, `link.cpp`, `runstore.cpp` and
+A review of commit 094adbb ran `sweep.cpp`, `link.cpp`, `runstore.cpp` and
 `smuio.h` on a PC against a simulated RA4M1 and I2C bus. Each claim was
 checked against the code before acting on it.
 

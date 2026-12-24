@@ -119,9 +119,12 @@ step. Measuring is roughly 318× finer than sourcing, and that asymmetry drives
 the design.
 
 The board schematics, pinouts and part datasheets for both the EasySMU and the
-UNO R4 WiFi are in [`datasheets/`](datasheets/README.md), each with its
-source link. Which other Arduino boards could carry the same bus, and on what
-conditions, is in
+UNO R4 WiFi are listed in [`datasheets/`](datasheets/README.md), each with its
+source link. Only the UNO R4 WiFi's own board documents, which Arduino
+publishes under a Creative Commons license, are in the repository; the rest
+are their publishers' copyright and are linked, and that README says why.
+Which other Arduino boards could carry the same bus, and on what conditions,
+is in
 [`docs/host-compatibility-2026-12-18.md`](docs/host-compatibility-2026-12-18.md).
 
 ## Getting started
@@ -157,7 +160,7 @@ esp32/esp32_host/  web host, sequencer, gates, run storage, OTA, web pages
 tools/           workstation side: flashing, OTA, run clients (Python and
                  MATLAB), reductions, fits, calibration
 docs/            measured results, raw captures kept beside the fits
-datasheets/      board schematics, pinouts and part datasheets, with sources
+datasheets/      UNO R4 WiFi board documents, and source links for the rest
 ```
 
 **Never copy a file out of `shared/`.** Two copies of a transform that must

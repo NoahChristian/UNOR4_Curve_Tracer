@@ -76,8 +76,9 @@ this instrument waits on the answer.
 ## 2. The coprocessor's die — one number away
 
 > **2026-12-18: the number is in the manual, and the reader is written.** The
-> RA4M1 hardware manual (`datasheets/uno-r4-wifi/r01uh0887ej0110-ra4m1.pdf`,
-> section 37.3.1) defines `CAL125` as a 12-bit conversion taken at
+> RA4M1 hardware manual (`r01uh0887ej0110-ra4m1.pdf`, linked from
+> `datasheets/README.md`, section 37.3.1) defines `CAL125` as a 12-bit
+> conversion taken at
 > **Tj = 125 °C with AVCC0 = 3.3 V**, and table 48.54 gives the slope as
 > −3.65 mV/°C typical with ±1.5 °C relative accuracy. So the missing
 > constant was documented, not unknowable.

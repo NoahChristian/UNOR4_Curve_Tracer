@@ -163,6 +163,8 @@ inconvenient.
 | Term | Expansion |
 |---|---|
 | `AVR` | the 8-bit Atmel microcontroller family |
+| `BY-SA` | Attribution-ShareAlike: credit the author, and share changes under the same license |
+| `CC` | Creative Commons, the nonprofit that publishes the license family; `CC BY-SA 4.0` is the one Arduino uses |
 | `KB` | kilobyte, 1024 bytes |
 | `MB` | megabyte, 1024 kilobytes |
 | `MATLAB` | the numerical computing environment |

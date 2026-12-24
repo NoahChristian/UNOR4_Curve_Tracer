@@ -31,6 +31,20 @@ datasheets/ventuno-q/*.pdf
 datasheets/giga-r1-wifi/*.pdf
 datasheets/mega-2560/*.pdf
 
+# Vendor documents for the EasySMU and the UNO R4 WiFi's chips, kept locally
+# and ignored because they are their publishers' copyright: a public
+# repository may link them but not redistribute them. Their source links are
+# tracked in datasheets/README.md. Named one by one, so a document that IS
+# redistributable (the Arduino board files beside them) is never ignored by
+# accident, and a new vendor file has to be thought about rather than
+# swept in.
+datasheets/easysmu-dc2591a/*.pdf
+datasheets/easysmu-dc2591a/*.PDF
+datasheets/uno-r4-wifi/esp32-s3-mini-1_mini-1u_datasheet_en.pdf
+datasheets/uno-r4-wifi/esp32-s3_datasheet_en.pdf
+datasheets/uno-r4-wifi/r01ds0355ej0110-ra4m1.pdf
+datasheets/uno-r4-wifi/r01uh0887ej0110-ra4m1.pdf
+
 # Bench captures land here before they are curated into docs/.
 captures/
 *.raw.txt
