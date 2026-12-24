@@ -24,12 +24,26 @@ permissions:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    # WINDOWS AND PYTHON 3.14, TO MATCH THE WORKSTATION THE ASSETS ARE MADE ON.
+    # The generated web headers hold gzip streams, and the deflate stream
+    # differs between zlib builds: Python 3.14 on Windows bundles zlib-ng,
+    # Linux Pythons use the system zlib.  On ubuntu-latest every gzipped
+    # asset read as stale although nothing had changed - the case
+    # tools/mkhtml.py's gzip_bytes() documents.  Line-ending conversion is
+    # off before checkout, or Windows would hash the sources with CRLF.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Check out with LF line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.x'
+          python-version: '3.14'
+      - name: Python's zlib build, which the gzipped assets depend on
+        run: python -c "import zlib; print(zlib.ZLIB_RUNTIME_VERSION)"
       - name: Terms used in the docs are defined in acronyms.md
         run: python tools/acrocheck.py
       - name: acrocheck self-test
