@@ -255,6 +255,7 @@ static float     gMonIlim  = 0.001f;
 static uint32_t  gMonWinS  = 60;     // what the caller asked to keep
 static uint32_t  gMonDue   = 0;
 static bool      gMonWait  = false;  // a group read is outstanding
+static bool      gMonReadAfterEn = false;  // the outstanding read was sent after the last enable
 
 // The temperature trace's zero, captured on its first sample and cleared by
 // every monSet() - so restarting the trace rebases it rather than carrying a
@@ -388,11 +389,11 @@ static bool monSet(bool on, uint8_t slot, uint8_t ret, uint8_t mode,
   //                      needs an open-terminal reading first, so the enable
   //                      happens in monArmCheck() when that reading lands.
   if (mode == MON_MODE_PROBE) {
-    linkEnable(gMonSlot, true);
+    linkEnable(gMonSlot, true);  gMonReadAfterEn = false;
     gMonArm = MON_ARM_LIVE;
   } else if (!MON_MODE_IS_METER(mode)) {
     linkEnable(gMonRet, true);
-    linkEnable(gMonSlot, true);
+    linkEnable(gMonSlot, true);  gMonReadAfterEn = false;
     gMonArm = MON_ARM_LIVE;
   } else {
     gMonArm = (mode == MON_MODE_METER_I) ? MON_ARM_READ : MON_ARM_LIVE;
@@ -442,7 +443,7 @@ static void monArmCheck(const LinkReading *a, const LinkReading *b) {
 
   // Admitted.  Limits are already written; this only closes the outputs.
   linkEnable(gMonRet, true);
-  linkEnable(gMonSlot, true);
+  linkEnable(gMonSlot, true);  gMonReadAfterEn = false;
   gMonArm = MON_ARM_LIVE;
 }
 
@@ -541,6 +542,23 @@ static void monPump(void) {
       // review, 2026-12-23).  Only in modes that drive: a voltmeter has no
       // limiter to fail.  The sample is kept, so the gap that caused the
       // stop stays on the chart beside the reason.
+      // AN OUTPUT THE SLAVE TOOK DOWN STOPS THE TRACE, rather than leaving a
+      // supply that reads as running while it drives nothing.  The enable
+      // echo for this mode's own enable arrives before the readings of any
+      // read SENT AFTER it, and gMonReadAfterEn says this one was: a read
+      // already in flight when the trace re-enabled answers first, and is not
+      // judged.  Only while live: the ammeter's admission read is taken
+      // before anything is enabled.
+      if (MON_MODE_ENABLES(gMonMode) && gMonArm == MON_ARM_LIVE &&
+          gMonReadAfterEn && !(linkEnableMask() & (1u << gMonSlot))) {
+        gMonHead = (uint16_t)((gMonHead + 1) % MON_CAP);
+        gMonSeq++;
+        monRefuse(linkSlaveState() == 2
+                    ? "stopped: the RA4M1's lease expired and it took the outputs down"
+                    : "stopped: the RA4M1 reports the driven output off");
+        return;
+      }
+
       if (MON_MODE_ENABLES(gMonMode)) {
         const bool ovrA = (a->flags & LINK_FLAG_I_OVR) != 0;
         const bool ovrB = b && b->valid && (b->flags & LINK_FLAG_I_OVR);
@@ -606,7 +624,7 @@ static void monPump(void) {
   // what makes a fifth mode a different read rather than a different engine.
   const bool sent = (gMonMode == MON_MODE_TEMP) ? linkReadTemp(mask)
                                                 : linkReadGroup(mask);
-  if (sent) gMonWait = true;
+  if (sent) { gMonWait = true; gMonReadAfterEn = true; }
 }
 
 // How many samples the window asks for, bounded by what the ring holds.  The
@@ -627,8 +645,14 @@ static int monStateJson(char *b, size_t cap) {
   // same for one sample.  A panel that inferred "an output is live" from
   // "the mode is running" would say the wrong one of those four times out of
   // four, so the state block answers both questions separately.
+  //
+  // AND THE SLAVE SAYS THE OUTPUT IS ON.  This was the mode's intent alone,
+  // so an output the RA4M1 took down by itself - a lease expiry, a safe-all -
+  // went on reading `driving: true` (outside review, 2026-12-23).  The enable
+  // mask is set only by the slave's own echoes.
   const bool driving = gMonOn && gMonArm == MON_ARM_LIVE &&
-                       MON_MODE_ENABLES(gMonMode);
+                       MON_MODE_ENABLES(gMonMode) &&
+                       (linkEnableMask() & (1u << gMonSlot)) != 0;
 
   return snprintf(b, cap,
       "{\"on\":%s,\"driving\":%s,\"arming\":%s,\"slot\":%u,\"ret\":%u,"
