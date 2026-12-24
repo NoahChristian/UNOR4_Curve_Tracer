@@ -19,6 +19,10 @@ static bool     gPending   = false;
 static uint32_t gPendingAt = 0;
 static char     gRevertTo[20];
 static char     gErr[96];
+// Set only when Update.end() succeeds, cleared at every upload's START and
+// after every completion, so a reboot needs a finished image from the
+// request being answered.
+static bool     gImageOk   = false;
 static char     gRunning[20];
 
 #define NVS_NS       "ctrace"
@@ -187,13 +191,24 @@ void otaRoutes(WebServer &server) {
       // a POST that carries no file part never reaches START - so this
       // handler used to see no error and reboot the board, with no token
       // at all (outside review, 2026-12-23, from reading this code).  Now
-      // it reboots only for an authorized upload that Update.end() has
-      // finished; anything else is answered and the board keeps running.
+      // it reboots only for an authorized upload whose Update.end()
+      // succeeded in THIS request, and never while a sweep runs.
+      //
+      // gImageOk, NOT Update.isFinished(): that compares progress with
+      // size, and with no update started both are 0, so it reports
+      // finished for a POST that sent no image (second review, same day).
+      const bool imageOk = gImageOk;
+      gImageOk = false;   // one completion per image, whatever happens next
       if (!tokenOk(*srv)) {
         srv->send(403, "application/json", "{\"ok\":false,\"err\":\"token\"}");
         return;
       }
-      if (gErr[0] || Update.hasError() || !Update.isFinished()) {
+      if (seqRunning()) {
+        srv->send(409, "application/json",
+                  "{\"ok\":false,\"err\":\"a sweep is running\"}");
+        return;
+      }
+      if (gErr[0] || Update.hasError() || !imageOk) {
         char b[160];
         snprintf(b, sizeof(b), "{\"ok\":false,\"err\":\"%s\"}",
                  gErr[0] ? gErr : "no complete image received");
@@ -213,6 +228,7 @@ void otaRoutes(WebServer &server) {
 
       if (up.status == UPLOAD_FILE_START) {
         gErr[0] = '\0';
+        gImageOk = false;
 
         if (!tokenOk(*srv)) {
           snprintf(gErr, sizeof(gErr), "token");
@@ -257,7 +273,9 @@ void otaRoutes(WebServer &server) {
       }
 
       if (up.status == UPLOAD_FILE_END) {
-        if (!Update.end(true)) {
+        if (Update.end(true)) {
+          gImageOk = true;
+        } else {
           snprintf(gErr, sizeof(gErr), "end: %s", Update.errorString());
           // The revert record stays set.  An upload that failed at the end
           // may have left a partially written slot marked bootable, and the
