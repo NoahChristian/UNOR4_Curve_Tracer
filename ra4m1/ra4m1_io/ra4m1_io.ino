@@ -479,6 +479,17 @@ static void doEnable(uint8_t slot, bool on, uint32_t holdMs) {
     return;
   }
 
+  // NOT WHILE THIS SLOT'S SHUTDOWN IS BEING RETRIED.  `S` was refused there
+  // and `E 1` was not, so a card that had been driving 12 V at 40 mA, whose
+  // disable was refused, came back on at 12 V and 40 mA when the bus
+  // recovered: its new setpoint was refused, the enable applied the old one,
+  // and the successful apply cleared the retry (outside review, 2026-12-23).
+  // A disable is still allowed - it is one more attempt at the same thing.
+  if (on && (gSafePend & (1u << slot))) {
+    note("enable refused: this slot's shutdown is still being retried");
+    return;
+  }
+
   // A RECORD THAT IS THERE AND DOES NOT CHECK IS REFUSED.  Two boards set to
   // the same DIP position read that way, and so would be driven by one set of
   // DAC writes while one pair of converters fought over the bus.  Blank is
