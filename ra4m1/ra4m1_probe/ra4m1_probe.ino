@@ -187,13 +187,19 @@ static int adcRead(uint8_t addr, uint8_t cfg, int32_t *code, bool *ovr,
 
         uint32_t raw = ((uint32_t)b0 << 24) | ((uint32_t)b1 << 16) |
                        ((uint32_t)b2 << 8)  | (uint32_t)b3;
-        // Reference semantics: clear the sign bit, shift left one to restore
-        // two's complement, then /256 back down to 24 bits.  Done in unsigned
-        // so the shift cannot overflow a signed type; the /256 is a
-        // sign-preserving arithmetic shift once reinterpreted.
+        // Clear the sign bit, shift left one to restore two's complement,
+        // then drop the low eight bits down to the 24-bit code.  Done in
+        // unsigned so the shift cannot overflow a signed type.
+        //
+        // ROUNDED DOWN, NOT TOWARD ZERO.  Dropping the low bits of a two's
+        // complement value rounds toward minus infinity, and that is the
+        // converter's own 24-bit code.  This used `s /= 256`, which rounds
+        // toward zero and so read one code high for nearly every negative
+        // reading.  Same expression as smuAdcDecode() in shared/smuio.h, so
+        // this sketch and the firmware report the same code.
         uint32_t u = (raw & 0x7FFFFFFFu) << 1;
         int32_t  s = (int32_t)u;
-        s /= 256;
+        s = (s >= 0) ? (s / 256) : -((-(s + 1)) / 256) - 1;
         *code = s;
         return 0;
       }
