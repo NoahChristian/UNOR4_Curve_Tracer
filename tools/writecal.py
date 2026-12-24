@@ -1,9 +1,24 @@
 #!/usr/bin/env python3
-"""Build a v2 calibration record from measured constants and write it.
+"""Build a v2 calibration record from one board's measured constants and write it.
 
-    python tools/writecal.py <port> <slot> --backup-dir docs           (dry run)
-    python tools/writecal.py <port> <slot> --backup-dir docs --commit
-    python tools/writecal.py --host <board> <slot> --backup-dir docs [--commit]
+    python tools/writecal.py <port> <slot> --board cal/1000.json        (dry run)
+    python tools/writecal.py <port> <slot> --board cal/1000.json --commit
+    python tools/writecal.py --host <board> <slot> --board cal/1000.json [--commit]
+
+THE CONSTANTS ARE IN A FILE PER BOARD, never in this script, and it refuses to
+run without one.  They used to be here, keyed by slot, so anyone following the
+calibration steps with --commit wrote this bench's two boards' values onto
+their own, marked as measured.  cal/example.json shows the fields, all null;
+copy it to cal/<unit_id>.json, fill in what you measured, and leave the rest
+null.  Files under cal/ other than the example are gitignored, because they
+describe one physical board.
+
+THE FILE NAMES ITS BOARD, AND THE SLOT HAS TO AGREE.  unit_id is required and
+is written into the record.  If the slot already holds a record of ours with a
+different unit_id, the write is refused: that is another board's calibration.
+If the slot holds anything that is neither blank nor a record of ours, such as
+a factory calibration, --commit is refused too, because the new record would
+take its place.  --replace overrides both, after the backup has been saved.
 
 WITH NO USB PATH TO THE RA4M1, --host sends the same lines through the
 host's /api/cal/cmd relay, token derived as tools/otapush.py derives it.
@@ -17,25 +32,34 @@ THE PRIOR CONTENTS ARE SAVED BEFORE ANYTHING IS WRITTEN, to a file under
 That is the only copy that will ever exist of what was there, so it is written
 to disk before the first write and the run aborts if it cannot be.
 
-WHAT IS AND IS NOT CORRECTED.  Only the fields in MEASURED below are written,
-per slot; the rest stay typical with their provenance bits clear.  The bitmap is the whole
-reason this is honest: partial calibration that cannot be told from full
-calibration is worse than none, because the first person to trust it has no
-way to know which half to doubt.
+WHAT IS AND IS NOT CORRECTED.  Only the fields the board file gives are
+written; the rest stay typical with their provenance bits clear.  The bitmap is
+the whole reason this is honest: partial calibration that cannot be told from
+full calibration is worse than none, because the first person to trust it has
+no way to know which half to doubt.
 
-Left typical on purpose:
+The board file's fields (BOARD_FIELDS below), each optional but unit_id:
 
-  i_meas_lsb      measured about 0.41% high, but DERIVED from an apparent
-                  resistance that also contains the voltage-measure gain error
-                  - which is not separated yet.  Correcting it by a figure
-                  whose own uncertainty is its own size buys nothing.
-  i_src_pulldown  the sink limit was never swept; only the source was.
-  v_meas_lsb      the gain error is not apportioned between source and
-                  measure, so all of it goes into v_src_lsb and this stays
-                  typical.  SMU_PROV_GAIN_LUMPED records that.
-  tdie_*          (filled 2026-12-18) each converter's code at 298.000 K, from two
-                  cold starts against a room thermometer; see
-                  docs/bench-2026-12-18.md.
+  gain_err_frac     output gain error from an open-circuit ramp, lumped into
+                    v_src_lsb (SMU_PROV_GAIN_LUMPED)
+  adc_offset_v      the voltage converter's own offset, from a short
+  src_offset_v      the source's offset
+  i_meas_rout,      the current reading's voltage slope and offset, FROM ONE
+  i_meas_offset     FIT AND AS A PAIR (see build())
+  ilim_scale,       the source limit's scale and offset, from the limiter into
+  ilim_offset_a     a short, as a pair
+  tdie_vadc_code,   each converter's code at 298.000 K
+  tdie_iadc_code
+  cal_temp_c        die temperature at calibration
+  ref_uncert_ppm    the reference's uncertainty
+  note              free text, printed with the record
+
+Never written, whatever the file says: i_meas_lsb (derived on this bench from
+an apparent resistance that also holds the voltage-measure gain error),
+i_src_pulldown (the sink limit) and v_meas_lsb (the gain error is not
+apportioned between source and measure).  The methods are in
+docs/calibration-2026-11-21.md and docs/bench-2026-12-18.md, and this bench's
+values are recorded there.
 """
 
 import argparse
@@ -68,89 +92,59 @@ TYP = {
 }
 
 # ---------------------------------------------------------------------------
-# What this bench measured, per slot.  See docs/envelope-2026-11-21.md.
+# The board file.  See the docstring and cal/example.json.
 # ---------------------------------------------------------------------------
-MEASURED = {
-    1: {
-        # Section 3: open-circuit fit, positive ramp.
-        "gain_err_frac": 0.001339,
-        # Section 4b: the short is a 0 V reference, so these are separated.
-        "adc_offset_v": 1.685e-3,
-        "src_offset_v": 11.503e-3,
-        # 2026-12-18: FROM A REAL CURRENT, as a pair.  10 kohm 0.01 % on
-        # slot 1, 201 points over -12..+12 V, true current v / R.  The
-        # 11-21 pair (0.006104, -2002, open output) left +305 nA and
-        # -47.8 nA/V across that sweep; this pair fits it flat, 65 nA rms.
-        # See docs/bench-2026-12-18.md.
-        "i_meas_rout": 0.006088,
-        "i_meas_offset": -2025,
-        # 11-21: FROM THE OFF-STATE FIT - see tools/offstatefit.py and
-        # docs/offstatefit-2026-11-21.capture.txt.  25 points, residual 40 nA
-        # rms, which is the instrument's own noise floor.
-        #
-        # The history is worth keeping, because the failure is instructive.
-        # i_meas_rout was first written as 0.005236, derived from a 1 kohm load
-        # with i_meas_offset taken on trust at its typical -2420.  That broke
-        # this channel's current reading: base current fell to 2.5 uA where it
-        # should have been about 30 uA, and beta came out 659 on a BD139.
-        #
-        # WHY.  amps = (icode + vcode*rout - i_meas_offset) * i_meas_lsb.  At
-        # a single operating voltage rout and i_meas_offset are DEGENERATE -
-        # moving either shifts the reading the same way - so a fit that pins
-        # one while assuming the other is correct is not measuring either.  The
-        # 1 kohm derivation fitted the SLOPE and took i_meas_offset on trust,
-        # and i_meas_offset is demonstrably wrong: an off-state run read
-        # +17.5 uA on this channel with the device off, where the true current
-        # was zero.  Changing rout alone then moved the reading by -23 uA.
-        #
-        # THE FIX IS THE MEASUREMENT THE PLAN ALREADY SPECIFIES and whose
-        # output was half ignored: with the output open, true current is zero
-        # at every voltage, so fitting ic_code = a + b*vc_code over a voltage
-        # sweep gives i_meas_rout = -b AND i_meas_offset = a, both exactly and
-        # with no LSB sizes involved.  They come as a PAIR or not at all.
-        # Section 5: the limiter into a short, where V_out is near zero.
-        "ilim_scale": 0.99351,
-        "ilim_offset_a": -149.28e-6,
-        # 2026-12-18 bench: code at 298.000 K from two cold starts at
-        # 293.71 K room air; no logged temperature for the 12-18 current
-        # sweep, so cal_temp_c is left unset rather than guessed.
-        "tdie_vadc_code": 2150802,
-        "tdie_iadc_code": 2148745,
-        "cal_temp_c": None,
-        "ref_uncert_ppm": 100,       # the 10 kohm, 0.01 %
-        "note": "slot 1: offsets separated by a short; limiter swept 1..40 mA",
-    },
-    0: {
-        # Only the open-circuit fit exists for this board - no short was
-        # applied to it, so the offset is NOT separated and the whole of it
-        # goes into the source term.
-        "gain_err_frac": 0.001115,
-        "adc_offset_v": None,
-        "src_offset_v": 3.764e-3,
-        # Off-state fit, as a pair.  25 points, residual 49 nA rms.  This
-        # reproduces an earlier off-state fit on this board to four figures
-        # (0.005569 against 0.005567), which is the only cross-check either
-        # measurement has.
-        # 2026-12-18: FROM A REAL CURRENT, as a pair.  10 kohm 0.01 % on
-        # slot 0, 201 points over -12..+12 V, true current v / R.  The
-        # 11-21 pair (0.005569, -1483) left -105 nA and -7.7 nA/V; this
-        # pair fits that sweep flat, 59 nA rms.  About -16 nA/V of the
-        # slope is current gain error, folded in here.  Written on request
-        # although near the run-to-run wander; see docs/bench-2026-12-18.md.
-        "i_meas_rout": 0.005566,
-        "i_meas_offset": -1463,
-        "ilim_scale": None,
-        "ilim_offset_a": None,
-        # 2026-12-18 bench: as slot 1.  cal_temp_c is the mean of both
-        # converters over the 10 kohm sweep, 21.5..27.4 C.
-        "tdie_vadc_code": 2157500,
-        "tdie_iadc_code": 2130249,
-        "cal_temp_c": 25.32,
-        "ref_uncert_ppm": 100,       # the 10 kohm, 0.01 %
-        "note": "slot 0: cross-coupling pair measured; offset NOT separated "
-                "(no short applied); limiter not swept",
-    },
-}
+BOARD_FIELDS = (
+    "unit_id", "gain_err_frac", "adc_offset_v", "src_offset_v",
+    "i_meas_rout", "i_meas_offset", "ilim_scale", "ilim_offset_a",
+    "tdie_vadc_code", "tdie_iadc_code", "cal_temp_c", "ref_uncert_ppm", "note",
+)
+MEASURE_FIELDS = BOARD_FIELDS[1:-3]   # those that set a provenance bit
+PAIRS = (("i_meas_rout", "i_meas_offset"), ("ilim_scale", "ilim_offset_a"),
+         ("tdie_vadc_code", "tdie_iadc_code"))
+
+
+def load_board(path):
+    """Return the board file's fields, or raise ValueError saying why not.
+
+    Strict on purpose: an unknown key is most likely a misspelled field, which
+    would otherwise be dropped in silence and leave that value typical.
+    """
+    with open(path, encoding="utf-8") as fh:
+        raw = json.load(fh)
+    if not isinstance(raw, dict):
+        raise ValueError("not a JSON object")
+    m = {k: v for k, v in raw.items() if not k.startswith("_")}
+    unknown = sorted(set(m) - set(BOARD_FIELDS))
+    if unknown:
+        raise ValueError("unknown field(s) %s; the fields are those in "
+                         "cal/example.json" % ", ".join(unknown))
+    for k in BOARD_FIELDS:
+        m.setdefault(k, None)
+    uid = m["unit_id"]
+    if not isinstance(uid, int) or isinstance(uid, bool) or not 1 <= uid <= 0xFFFE:
+        raise ValueError("unit_id must be a whole number from 1 to 65534, "
+                         "naming this board")
+    for a, b in PAIRS:
+        if (m[a] is None) != (m[b] is None):
+            raise ValueError("%s and %s come from one fit and are written "
+                             "together or not at all; only one is given" % (a, b))
+    if all(m[k] is None for k in MEASURE_FIELDS):
+        raise ValueError("no measured value in it; everything would stay "
+                         "typical")
+    m["note"] = m["note"] or ""
+    return m
+
+
+def record_state(prior):
+    """Classify one copy's 80 bytes: 'blank', ('ours', unit_id) or 'foreign'."""
+    if all(x == 0xFF for x in prior):
+        return "blank"
+    magic = struct.unpack_from("<H", prior, 0)[0]
+    crc = struct.unpack_from("<I", prior, 76)[0]
+    if magic == MAGIC and zlib.crc32(bytes(prior[:76])) & 0xFFFFFFFF == crc:
+        return ("ours", struct.unpack_from("<H", prior, 62)[0])
+    return "foreign"
 
 # Provenance bits, mirroring smucalrec.h.
 P_V_SRC_OFF, P_V_SRC_LSB = 1 << 0, 1 << 1
@@ -165,10 +159,9 @@ REC_SIZE, PAGE = 80, 16
 ADDRS = (0x00, 0xB0)
 
 
-def build(slot):
-    """Return (80 bytes, field dict, provenance, list of notes)."""
+def build(m):
+    """Return (80 bytes, field dict, provenance, list of notes) for one board."""
     c = dict(TYP)
-    m = MEASURED[slot]
     prov = 0
     notes = []
 
@@ -176,11 +169,12 @@ def build(slot):
     # Output = v x (k / lsb_assumed), measured as v x (1 + e).  So the true
     # volts-per-code is lsb_assumed x (1 + e), and setting lsb to that makes
     # the commanded value come out.
-    g = 1.0 + m["gain_err_frac"]
-    c["v_src_lsb"] = TYP["v_src_lsb"] * g
-    prov |= P_V_SRC_LSB | P_GAIN_LUMPED
-    notes.append("gain %+.4f%% lumped into v_src_lsb; v_meas_lsb left typical"
-                 % (m["gain_err_frac"] * 100.0))
+    if m["gain_err_frac"] is not None:
+        g = 1.0 + m["gain_err_frac"]
+        c["v_src_lsb"] = TYP["v_src_lsb"] * g
+        prov |= P_V_SRC_LSB | P_GAIN_LUMPED
+        notes.append("gain %+.4f%% lumped into v_src_lsb; v_meas_lsb left "
+                     "typical" % (m["gain_err_frac"] * 100.0))
 
     # --- the converter's own offset, where it is known --------------------
     if m["adc_offset_v"] is not None:
@@ -193,18 +187,23 @@ def build(slot):
     # --- the source's offset ----------------------------------------------
     # code = v_src_offset + round(v / |v_src_lsb|) and output rises with code,
     # so to lower the output the offset goes down.
-    d = int(round(m["src_offset_v"] / abs(TYP["v_src_lsb"])))
-    c["v_src_offset"] = TYP["v_src_offset"] - d
-    prov |= P_V_SRC_OFF
-    notes.append("v_src_offset %+d codes (%.3f mV of source offset)"
-                 % (-d, m["src_offset_v"] * 1e3))
+    if m["src_offset_v"] is not None:
+        d = int(round(m["src_offset_v"] / abs(TYP["v_src_lsb"])))
+        c["v_src_offset"] = TYP["v_src_offset"] - d
+        prov |= P_V_SRC_OFF
+        notes.append("v_src_offset %+d codes (%.3f mV of source offset)"
+                     % (-d, m["src_offset_v"] * 1e3))
 
     # --- cross-coupling, as a pair -----------------------------------------
-    # WRITTEN TOGETHER OR NOT AT ALL.  The two are degenerate at any single
-    # operating voltage, so writing one while leaving the other typical is how
-    # slot 1's current reading was broken once already.  Requiring both to be
-    # present makes that unrepeatable rather than merely discouraged.
-    if m.get("i_meas_rout") is not None and m.get("i_meas_offset") is not None:
+    # WRITTEN TOGETHER OR NOT AT ALL, and load_board() refuses a file that
+    # gives one.  amps = (icode + vcode*rout - i_meas_offset) * i_meas_lsb, so
+    # at any single operating voltage the two are degenerate: moving either
+    # shifts the reading the same way.  On this bench rout was once fitted
+    # from a 1 kohm load with i_meas_offset left typical, and the current
+    # reading broke: a BD139's beta came out 659.  Fit both from one voltage
+    # sweep, either into an open output (true current zero; tools/
+    # offstatefit.py) or into a precision resistor (true current v / R).
+    if m["i_meas_rout"] is not None:
         c["i_meas_rout"] = m["i_meas_rout"]
         c["i_meas_offset"] = m["i_meas_offset"]
         prov |= P_I_MEAS_ROUT | P_I_MEAS_OFF
@@ -212,10 +211,6 @@ def build(slot):
                      "(was %+d), from one fit"
                      % (m["i_meas_rout"], TYP["i_meas_rout"],
                         m["i_meas_offset"], TYP["i_meas_offset"]))
-    elif m.get("i_meas_rout") is not None or m.get("i_meas_offset") is not None:
-        notes.append("REFUSED to write the cross-coupling: rout and "
-                     "i_meas_offset must come from one fit, and only one of "
-                     "them was supplied")
 
     # --- the source current limit -----------------------------------------
     # Delivered = G*a + B.  Solving for the pair that makes delivered == a:
@@ -235,18 +230,18 @@ def build(slot):
     # Each converter's code at 298.000 K, the convention the firmware's
     # fixed 298000 mK / 2272596 already uses, so a reading can be scaled
     # by the record's value in place of the borrowed one.
-    if m.get("tdie_vadc_code") and m.get("tdie_iadc_code"):
+    if m["tdie_vadc_code"] is not None:
         c["tdie_vadc_code"] = m["tdie_vadc_code"]
         c["tdie_iadc_code"] = m["tdie_iadc_code"]
         prov |= P_TDIE_V | P_TDIE_I
         notes.append("die temperature codes at 298 K: V %d, I %d"
                      % (m["tdie_vadc_code"], m["tdie_iadc_code"]))
     cal_temp_c100 = 0
-    if m.get("cal_temp_c") is not None:
+    if m["cal_temp_c"] is not None:
         cal_temp_c100 = int(round(m["cal_temp_c"] * 100))
         prov |= P_CAL_TEMP
         notes.append("calibrated at %.2f C die temperature" % m["cal_temp_c"])
-    ref_ppm = int(m.get("ref_uncert_ppm") or 0)
+    ref_ppm = int(m["ref_uncert_ppm"] or 0)
     if ref_ppm:
         notes.append("reference uncertainty %d ppm" % ref_ppm)
 
@@ -271,7 +266,7 @@ def build(slot):
     struct.pack_into("<I", b, 54, int(time.time()))
     struct.pack_into("<h", b, 58, cal_temp_c100)   # 0 unless P_CAL_TEMP
     struct.pack_into("<H", b, 60, ref_ppm)         # 0 = not recorded
-    struct.pack_into("<H", b, 62, 1000 + slot)  # unit_id, provisional
+    struct.pack_into("<H", b, 62, m["unit_id"])
     struct.pack_into("<I", b, 76, zlib.crc32(bytes(b[:76])) & 0xFFFFFFFF)
     return bytes(b), c, prov, notes
 
@@ -347,23 +342,34 @@ def main():
     ap.add_argument("port", nargs="?", help="serial port to the RA4M1")
     ap.add_argument("--host", help="instead of a port: the board, through the host relay")
     ap.add_argument("slot", type=int)
+    ap.add_argument("--board", help="this board's constants, cal/<unit_id>.json "
+                                    "(required; see cal/example.json)")
     ap.add_argument("--backup-dir", default="docs")
     ap.add_argument("--commit", action="store_true")
+    ap.add_argument("--replace", action="store_true",
+                    help="write over another unit's record or a foreign one")
     args = ap.parse_args()
 
-    if args.slot not in MEASURED:
-        print("writecal: nothing measured for slot %d" % args.slot,
+    if not args.board:
+        print("writecal: --board is required.  Copy cal/example.json to "
+              "cal/<unit_id>.json and fill in what you measured on that board.",
               file=sys.stderr)
         return 2
+    try:
+        board = load_board(args.board)
+    except (OSError, ValueError) as e:
+        print("writecal: %s: %s" % (args.board, e), file=sys.stderr)
+        return 2
 
-    rec, fields, prov, notes = build(args.slot)
-    print("record for slot %d, %d bytes, provenance 0x%04X"
-          % (args.slot, len(rec), prov))
+    rec, fields, prov, notes = build(board)
+    print("record for unit %d in slot %d, %d bytes, provenance 0x%04X"
+          % (board["unit_id"], args.slot, len(rec), prov))
     for n in notes:
         print("  - " + n)
     print()
-    print("  " + MEASURED[args.slot]["note"])
-    print()
+    if board["note"]:
+        print("  " + board["note"])
+        print()
 
     if bool(args.port) == bool(args.host):
         print("writecal: give a serial port or --host, not both",
@@ -408,7 +414,34 @@ def main():
         print("  that region was %s"
               % ("blank (all 0xFF)" if allff else
                  "all zeros" if allzero else "NOT BLANK - read the file"))
+
+        # WHOSE IS IT?  Each copy on its own, because a write interrupted
+        # once can leave the two different.
+        refuse = []
+        for base in ADDRS:
+            copy = b"".join(prior[base + p] for p in range(0, REC_SIZE, PAGE))
+            st = record_state(copy)
+            if st == "blank":
+                print("  copy at 0x%02X: blank" % base)
+            elif st == "foreign":
+                print("  copy at 0x%02X: NOT a calibration record of this "
+                      "firmware's (a factory calibration, or another tool's)"
+                      % base)
+                refuse.append("0x%02X holds data that is not ours" % base)
+            elif st[1] != board["unit_id"]:
+                print("  copy at 0x%02X: unit %d's record" % (base, st[1]))
+                refuse.append("0x%02X is unit %d's record, and %s is unit %d"
+                              % (base, st[1], args.board, board["unit_id"]))
+            else:
+                print("  copy at 0x%02X: unit %d's record, replaced by this one"
+                      % (base, st[1]))
         print()
+
+        if refuse and not args.replace:
+            print("writecal: refusing to write: %s.  The backup above is "
+                  "saved; --replace writes anyway." % "; ".join(refuse),
+                  file=sys.stderr)
+            return 6
 
         if not args.commit:
             print("DRY RUN. Nothing written. Re-run with --commit to write.")

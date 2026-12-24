@@ -438,12 +438,47 @@ Curve. Fixed in source the same day:
   when no callback is registered, as here. So every overrun past 1 KB was
   detected and dropped. Read from this image's disassembly; it is also why
   the monitor has to be turned off before the stack pointer moves.
-- **Check at the next RA4M1 flash:** the `?` memory line should read a peak
-  under 4,096 B and `guarded`, and the identity report's reset cause should
-  never read `stack_error`.
+- **Confirmed on the board the same day**, after an over-the-air flash: the
+  `?` memory line read `stack peak 1520 B of 4096 B, guarded`, and the
+  RA4M1's identity report gave its reset cause as `pin or unknown`, the
+  flash's own reset.
 - **A fast wave is a staircase, and that stays.** No analog filter is
   planned, so it is no longer listed as a rough edge. Details.md, "As a
   waveform generator", says where full DAC resolution ends.
+
+## Setup review, 2026-12-24
+
+Findings from a review of what a new user meets, fixed the same day:
+
+- **`writecal.py` held this bench's two boards' constants**, keyed by slot,
+  so anyone following the calibration steps with `--commit` wrote them onto
+  their own boards, marked as measured, in place of any factory calibration.
+  The constants are now in a file per board, `cal/<unit_id>.json`, which is
+  gitignored; `cal/example.json` is tracked with every field null, and
+  `writecal.py` refuses to run without `--board`. It also refuses to write
+  over another unit's record, or anything that is not a record of this
+  firmware's, without `--replace`. This bench's files reproduce the records
+  on both boards byte for byte, apart from the date and checksum.
+- **First WiFi setup was not documented.** Details.md now has "Putting it on
+  your network": the setup AP's name and passphrase, the address of the
+  form, and where the token goes. `mkapitoken.py --print-only` now prints the
+  AP's name and passphrase as well as the token.
+- **Prerequisites were incomplete.** ESP_UNO_R4 was missing, and
+  Arduino_HTTP_HTML had no link or version; both are now listed with the
+  versions CI builds against, and the core versions with them.
+- **The seed step was missing.** `mkapitoken.py --new-seed` makes
+  `tools/.apiseed` and refuses to replace one, and `flashhost.py` stops
+  before touching the board when there is no seed.
+- **`flashhost.py` found esptool only on Windows**, and `--dry-run` failed
+  without a board in download mode. It now asks arduino-cli for its data
+  directory, falls back to each platform's default and then the path, and a
+  dry run needs no board.
+- **`runclass.py` mentioned a `fetchrun.py`** that does not exist; it now
+  names the route that fetches a run.
+- **There are no tags or prebuilt images.** A host image carries its board's
+  token digest, so an image built for one board refuses every gated route on
+  another; Details.md now says to build from source. A shared image would
+  need the token set at first boot instead, which is not planned.
 
 ## Next firmware work
 

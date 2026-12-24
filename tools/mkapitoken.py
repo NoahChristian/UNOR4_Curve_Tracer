@@ -7,6 +7,12 @@
     python tools/mkapitoken.py --print-only --host curvetracer.local
     python tools/mkapitoken.py --print-only --mac AA:BB:CC:11:22:33
 
+    python tools/mkapitoken.py --new-seed     # once per workstation
+
+--new-seed makes tools/.apiseed, 32 random bytes, and refuses if one exists:
+a new seed changes every board's token, so the boards already flashed with
+the old one would refuse every gated route until each was rebuilt.
+
 The second form is for when the page is asking for the token and you do not
 have it to hand: it derives, prints, checks the result against the digest in
 the api_token.h already built into the image, and WRITES NOTHING.
@@ -101,7 +107,26 @@ def main():
     ap.add_argument("--host",
                     help="with --print-only, read the MAC from this board "
                          "instead of passing --mac")
+    ap.add_argument("--new-seed", action="store_true",
+                    help="create the seed file, once per workstation; refuses "
+                         "if it exists")
     args = ap.parse_args()
+
+    if args.new_seed:
+        if os.path.exists(args.seed):
+            print("mkapitoken: %s already exists; refusing to replace it.  A "
+                  "new seed changes every board's token." % args.seed,
+                  file=sys.stderr)
+            return 2
+        # O_EXCL, so a seed made in the meantime is never overwritten, and
+        # owner-only where the platform honors the mode.
+        fd = os.open(args.seed, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write(base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
+                     + "\n")
+        print("wrote a new seed to %s.  Keep it: every board flashed from this "
+              "workstation derives its token from it." % args.seed)
+        return 0
 
     # --print-only exists because the web page needs the token typed in, and
     # the only thing that printed it also REWROTE api_token.h to do so - a
@@ -147,9 +172,9 @@ def main():
 
     seed = load_seed(args.seed)
     if not seed:
-        print("mkapitoken: no seed.  Put one in %s or set CT_API_SEED.\n"
-              "            Make it with: python -c \"import os,base64;"
-              "print(base64.urlsafe_b64encode(os.urandom(32)).decode())\""
+        print("mkapitoken: no seed in %s and no CT_API_SEED.\n"
+              "            Make one, once per workstation, with:\n"
+              "            python tools/mkapitoken.py --new-seed"
               % args.seed, file=sys.stderr)
         return 2
 
@@ -161,6 +186,15 @@ def main():
 
     digest = hashlib.sha256(token.encode("ascii")).digest()
     fp = hashlib.sha256(digest + mac).digest()[:4]
+
+    # The provisioning access point's name and passphrase, derived here the
+    # SAME WAY the firmware derives them in wifiprov.cpp - the name from the
+    # MAC's last three octets, the passphrase from the first six bytes of the
+    # token digest.  Both sides compute them from the same inputs rather than
+    # one telling the other, so they cannot disagree; and nothing has to store
+    # a third secret.
+    ap_ssid = "curvetracer-%02x%02x%02x" % (mac[3], mac[4], mac[5])
+    ap_pass = digest[:6].hex()
 
     if args.print_only:
         # Checked against the digest already compiled into the image, so a
@@ -178,11 +212,14 @@ def main():
                              re.findall(r"0x([0-9A-Fa-f]{2})", m.group(1)))
                 verdict = ("MATCHES api_token.h" if want == digest
                            else "DOES NOT MATCH api_token.h - wrong seed?")
-        print("  API token:  %s" % token)
-        print("  for MAC:    %s" % args.mac.upper())
+        print("  API token:        %s" % token)
+        print("  for MAC:          %s" % args.mac.upper())
+        print("  setup AP name:    %s" % ap_ssid)
+        print("  setup AP pass:    %s" % ap_pass)
         print("  %s" % verdict)
         print()
-        print("Not written anywhere.  Paste it into the page's token field.")
+        print("Not written anywhere.  Paste the token into the Token Admin page,")
+        print("or the WiFi form when the board is in its setup access point.")
         return 0 if verdict.startswith(("MATCHES", "no ")) else 1
 
     body = HEADER % {
@@ -192,15 +229,6 @@ def main():
 
     with open(args.out, "w", encoding="ascii", newline="\n") as fh:
         fh.write(body)
-
-    # The provisioning access point's name and passphrase, derived here the
-    # SAME WAY the firmware derives them in wifiprov.cpp - the name from the
-    # MAC's last three octets, the passphrase from the first six bytes of the
-    # token digest.  Both sides compute them from the same inputs rather than
-    # one telling the other, so they cannot disagree; and nothing has to store
-    # a third secret.
-    ap_ssid = "curvetracer-%02x%02x%02x" % (mac[3], mac[4], mac[5])
-    ap_pass = digest[:6].hex()
 
     print("wrote %s for %s" % (args.out, args.mac.upper()))
     print()

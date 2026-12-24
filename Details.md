@@ -33,14 +33,36 @@ your bench enumerates.
 
 **On the workstation**
 
-- `arduino-cli`, with the `arduino:renesas_uno` and `esp32:esp32` cores
-  installed.
-- Python 3 with `pyserial`.
-- The HtmlTpl library, which this firmware depends on for `<HtmlTpl.h>`
-  and which also ships the web asset generator. See
-  [Building](#building-both-halves).
+- `arduino-cli`, with the two cores at the versions continuous integration
+  (CI) builds against, in `.github/workflows/ci.yml`:
+
+  ```
+  arduino-cli core install esp32:esp32@3.3.12 arduino:renesas_uno@1.6.0
+  ```
+
+  The host refuses at compile time to build on an ESP32 core older than
+  3.3.12.
+- Two libraries for the host, in the Arduino libraries folder
+  (`$(arduino-cli config get directories.user)/libraries`):
+  - **Arduino_HTTP_HTML**, which provides `<HtmlTpl.h>`, tag `v0.11.0`:
+    <https://github.com/NoahChristian/Arduino_HTTP_HTML>
+  - **ESP_UNO_R4**, version 0.3.0, commit `00945b62f2759ceab85b548aa9a08759c96431b4`:
+    <https://github.com/vshymanskyy/ESP_UNO_R4>
+
+  ```
+  cd "$(arduino-cli config get directories.user)/libraries"
+  git clone --branch v0.11.0 https://github.com/NoahChristian/Arduino_HTTP_HTML.git
+  git clone https://github.com/vshymanskyy/ESP_UNO_R4.git
+  git -C ESP_UNO_R4 checkout 00945b62f2759ceab85b548aa9a08759c96431b4
+  ```
+- Python 3 with `pyserial` (`pip install pyserial`).
 - Optionally MATLAB, if you would rather drive runs from there than from
   Python. Both clients exist and are kept in step.
+
+**There are no prebuilt images.** Each host image has its board's token digest
+compiled in (see [the token](#the-application-programming-interface-token)),
+so an image built for one board refuses every gated route on another. Build
+from source with the versions above.
 
 ---
 
@@ -238,6 +260,17 @@ pass.
 
 ### The web host
 
+**Once per workstation, make the token seed:**
+
+```
+python tools/mkapitoken.py --new-seed
+```
+
+It writes 32 random bytes to `tools/.apiseed`, which is gitignored, and
+refuses if the file exists. Keep it: every board flashed from this workstation
+derives its token from it, and a new seed would lock out every board already
+flashed. `flashhost.py` stops before touching the board if there is no seed.
+
 **Use `tools/flashhost.py`. Do not assemble the steps by hand.**
 
 ```
@@ -245,6 +278,10 @@ python tools/flashhost.py --dry-run          # print the steps, change nothing
 python tools/flashhost.py                    # find the port, do everything
 python tools/flashhost.py --port COMx
 ```
+
+It finds esptool in the ESP32 core on Windows, macOS and Linux, or on the
+path. `--dry-run` needs no board: it says when no board is in download mode,
+then prints the steps a real run would take.
 
 The board must already be in **download mode, with the ESP32 download jumper
 fitted**, and the script refuses otherwise. That check is not a formality:
@@ -331,6 +368,44 @@ request's body as before: the board does not authenticate by the cookie.
 browser's local storage is moved into the cookie the first time any page
 loads.
 
+### Putting it on your network
+
+The image carries no WiFi credentials. **A freshly flashed board has no
+network to join, so it brings up a setup access point (AP) of its own**, and
+it stays up until the board joins a network.
+
+1. **Take the AP's name and passphrase from `flashhost.py`'s output.** It
+   prints three lines after writing the token:
+
+   ```
+     API token:        <24 characters>
+     setup AP name:    curvetracer-xxxxxx
+     setup AP pass:    <12 hex digits>
+   ```
+
+   The name ends in the last three octets of the board's MAC address. The
+   passphrase is derived from the token, so nothing extra is stored. If that
+   output is gone, print all three again, writing nothing:
+
+   ```
+   python tools/mkapitoken.py --print-only --mac <the MAC flashhost.py printed>
+   ```
+2. **Join `curvetracer-xxxxxx`** from a phone or computer, with that
+   passphrase. It is Wi-Fi Protected Access 2 (WPA2).
+3. **Open <http://192.168.4.1/>.** While the board is in its setup state, the
+   home page is the WiFi form.
+4. **Enter your network's name and passphrase, and the API token**, and press
+   **Save and join**. The token is what authorizes the change; reaching the
+   AP is not enough.
+5. **Rejoin your own network.** The board is then at
+   <http://curvetracer.local/>. If your network does not resolve `.local`
+   names, the board's address is in your router's list of clients.
+
+If the board cannot join, a wrong passphrase for example, the AP comes back
+by itself after about 20 seconds and the form can be used again. To move the
+board to another network later, use the **WiFi** page over the normal
+connection.
+
 ---
 
 ## Calibration
@@ -341,10 +416,26 @@ record is written, readings use the reference firmware's *typical* constants
 and carry that reference's own gain and offset error.
 
 ```
-python tools/writecal.py COMx <slot> --backup-dir docs                 dry run
-python tools/writecal.py COMx <slot> --backup-dir docs --commit
-python tools/writecal.py --host curvetracer.local <slot> --backup-dir docs --commit
+cp cal/example.json cal/<unit_id>.json      then fill in what you measured
+python tools/writecal.py COMx <slot> --board cal/<unit_id>.json              dry run
+python tools/writecal.py COMx <slot> --board cal/<unit_id>.json --commit
+python tools/writecal.py --host curvetracer.local <slot> --board cal/<unit_id>.json --commit
 ```
+
+**The constants come from a file per board, and `writecal.py` refuses to run
+without one.** `cal/example.json` lists the fields, all null. Copy it to
+`cal/<unit_id>.json`, pick a `unit_id` for that board, and fill in only what
+you measured on it; leave the rest null and they stay typical. Board files
+are gitignored, because they describe one physical board and must not travel
+to another with a clone. The file is strict: an unknown field is refused as a
+likely misspelling, and the pairs that come from one fit are written together
+or not at all.
+
+**The slot has to agree with the file.** `writecal.py` reads both copies of
+the slot's record first. It refuses to write if one is another unit's record,
+or anything that is neither blank nor a record of this firmware's, such as a
+factory calibration, which the new record would replace. `--replace` writes
+anyway, after the backup is saved.
 
 **Dry run is the default and `--commit` is required**, because the cal EEPROM
 is the one thing on a board that cannot be regenerated from anything else on
@@ -360,12 +451,13 @@ derives it. The relay passes five commands only (`?`, `C?`, `B?`, `G`, `W`)
 and is refused while a run, the supply or a waveform holds the outputs.
 After a write, `writecal.py` sends `B?` so the RA4M1 reloads the new record.
 
-The constants written are the ones in `MEASURED` in `tools/writecal.py`,
-per slot; everything else stays typical with its provenance bit clear.
+Only the fields the board file gives are written; everything else stays
+typical with its provenance bit clear.
 **The provenance bitmap is the whole reason this is honest**: partial
 calibration that cannot be told from full calibration is worse than none,
 because the first person to trust it has no way to know which half to doubt.
-Every run's `meta.json` carries the bitmap. As of 2026-12-19:
+Every run's `meta.json` carries the bitmap. What this bench's two boards
+carry, as of 2026-12-19:
 
 - **Both slots:** source offset and gain (2026-11-21), and the current
   reading's offset and voltage slope, refitted 2026-12-18 and 2026-12-19

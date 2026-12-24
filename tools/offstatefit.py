@@ -176,9 +176,10 @@ def main():
 
     if results:
         print()
-        print("paste into tools/writecal.py MEASURED[...]:")
+        print("put into the board file of the board in each slot, "
+              "cal/<unit_id>.json, for tools/writecal.py:")
         for slot, (rout, ioff, _r, _w, _s, _n) in sorted(results.items()):
-            print('  %d: "i_meas_rout": %.6f, "i_meas_offset": %.0f,'
+            print('  slot %d: "i_meas_rout": %.6f, "i_meas_offset": %.0f,'
                   % (slot, rout, round(ioff)))
     return 0
 

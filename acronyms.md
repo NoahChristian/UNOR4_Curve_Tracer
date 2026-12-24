@@ -139,6 +139,8 @@ Named as the LTC2485 datasheet names them, and tabulated in
 | `JSON` | JavaScript Object Notation, what every endpoint here returns |
 | `JVM` | Java virtual machine |
 | `MAC` | media access control; a MAC address identifies a network interface |
+| `AP` | access point, the WiFi network the board raises for its own setup |
+| `WPA2` | Wi-Fi Protected Access 2, the setup AP's encryption |
 | `NTFS` | New Technology File System, the Windows file system |
 | `OS` | operating system |
 | `PDF` | Portable Document Format, as datasheets arrive in |

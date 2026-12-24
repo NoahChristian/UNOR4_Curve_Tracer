@@ -134,7 +134,8 @@ Everything operational is in [`Details.md`](Details.md):
 - [What you need](Details.md#what-you-need) and
   [hooking up the boards](Details.md#hooking-up-the-boards)
 - [Building](Details.md#building-both-halves) and
-  [the first flash over Universal Serial Bus (USB)](Details.md#the-first-flash-over-usb)
+  [the first flash over Universal Serial Bus (USB)](Details.md#the-first-flash-over-usb),
+  then [putting it on your network](Details.md#putting-it-on-your-network)
 - [Calibration](Details.md#calibration) and
   [over-the-air updates](Details.md#deploying-after-the-first-flash)
 - [Running a measurement](Details.md#running-a-measurement), from the page or a script

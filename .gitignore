@@ -23,6 +23,12 @@ api_token.h
 # derived token into the generated header.
 tools/.apiseed
 
+# Each board's calibration constants, cal/<unit_id>.json, for tools/writecal.py.
+# They describe one physical board, so a clone must not carry them onto
+# another; the example, all null, is the one tracked.
+cal/*.json
+!cal/example.json
+
 # Other host boards' documents, kept locally and ignored because of their size:
 # about 140 MB together, one file 57 MB. Their source links are tracked in
 # datasheets/README.md, so a fresh clone can fetch them.

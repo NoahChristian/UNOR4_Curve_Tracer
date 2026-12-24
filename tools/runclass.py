@@ -15,8 +15,9 @@ comes back, in summary, as the `plan` object of GET /api/sweep and
 
 THE RUN IS THE BOARD'S, NOT THIS SCRIPT'S.  /api/sweep returns a run_id and
 the rows land in flash as they are measured, so killing this at any point
-loses nothing: the sweep keeps going and `fetchrun.py`, the web page, or a
-second call here will find it.  That is the same property the browser relies
+loses nothing: the sweep keeps going, and the web page or
+`GET /api/run?id=<n>&fmt=csv` (Details.md, "Getting the results off the
+board") will find it afterward.  That is the same property the browser relies
 on, and it is why this polls rather than streams.
 
 THE TOKEN GOES IN THE BODY, NOT THE QUERY STRING.  A query string reaches

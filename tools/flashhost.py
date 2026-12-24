@@ -36,6 +36,7 @@ order is a property of the file.
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -58,16 +59,60 @@ def run(cmd, **kw):
     return subprocess.run(cmd, cwd=REPO, **kw)
 
 
+def arduino_data_dirs():
+    """Where the ESP32 core's tools may be, most authoritative first.
+
+    arduino-cli's own answer, then each platform's default, so this works on
+    Windows, macOS and Linux without a flag.
+    """
+    dirs = []
+    try:
+        d = subprocess.run(["arduino-cli", "config", "get", "directories.data"],
+                           capture_output=True, text=True).stdout.strip()
+        if d:
+            dirs.append(d)
+    except OSError:
+        pass
+    home = os.path.expanduser("~")
+    if os.environ.get("LOCALAPPDATA"):
+        dirs.append(os.path.join(os.environ["LOCALAPPDATA"], "Arduino15"))
+    dirs.append(os.path.join(home, "Library", "Arduino15"))    # macOS
+    dirs.append(os.path.join(home, ".arduino15"))              # Linux
+    return dirs
+
+
 def find_esptool():
-    base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Arduino15",
-                        "packages", "esp32", "tools", "esptool_py")
-    if not os.path.isdir(base):
-        return None
-    for ver in sorted(os.listdir(base), reverse=True):
-        exe = os.path.join(base, ver, "esptool.exe")
-        if os.path.exists(exe):
-            return exe
+    """A command list that runs esptool, or None.
+
+    The core ships it as esptool.exe on Windows, and as an esptool binary or
+    esptool.py elsewhere depending on the core version; an esptool on PATH is
+    the last resort.
+    """
+    def version_key(v):
+        return [int(x) if x.isdigit() else -1 for x in re.split(r"[.\-]", v)]
+
+    for data in arduino_data_dirs():
+        base = os.path.join(data, "packages", "esp32", "tools", "esptool_py")
+        if not os.path.isdir(base):
+            continue
+        for ver in sorted(os.listdir(base), key=version_key, reverse=True):
+            for name in ("esptool.exe", "esptool"):
+                exe = os.path.join(base, ver, name)
+                if os.path.isfile(exe) and os.access(exe, os.X_OK):
+                    return [exe]
+            py = os.path.join(base, ver, "esptool.py")
+            if os.path.isfile(py):
+                return [sys.executable, py]
+    for name in ("esptool", "esptool.py"):
+        exe = shutil.which(name)
+        if exe:
+            return [exe]
     return None
+
+
+def seed_present():
+    return bool(os.environ.get("CT_API_SEED")) or \
+        os.path.isfile(os.path.join(REPO, "tools", ".apiseed"))
 
 
 def find_download_port():
@@ -109,19 +154,35 @@ def main():
     with open(fqbn_path, encoding="ascii") as fh:
         fqbn = fh.read().strip()
 
+    # THE SEED FIRST, before anything needs the board: without it step 2
+    # fails, after the jumper has already been fitted for nothing.
+    if not seed_present() and not (args.keep_token and os.path.exists(TOKEN_H)):
+        print("flashhost: no API token seed (tools/.apiseed or CT_API_SEED).\n"
+              "           Make one, once per workstation, with:\n"
+              "           python tools/mkapitoken.py --new-seed",
+              file=sys.stderr)
+        return 2
+
+    # A DRY RUN NEEDS NO BOARD.  It prints the steps against whatever port is
+    # found, or a placeholder; the identity check below is what a real run
+    # relies on, and a dry run writes nothing for it to protect.
     port = args.port or find_download_port()
-    if not port:
+    ident = {p.device: (p.vid, p.pid) for p in list_ports.comports()}
+    if args.dry_run and (not port or
+                         ident.get(port) != (ESPRESSIF_VID, DOWNLOAD_PID)):
+        print("(dry run) no board in download mode; a real run would refuse "
+              "here.\n           Ports now:\n%s" % describe_ports())
+        port = port or "<download-mode port>"
+    elif not port:
         print("flashhost: no Espressif %04X:%04X port.\n"
               "           Fit the ESP32 download jumper and reset the board.\n"
               "           Ports now:\n%s"
               % (ESPRESSIF_VID, DOWNLOAD_PID, describe_ports()),
               file=sys.stderr)
         return 2
-
     # Verify by identity even when --port was given by hand, because a typed
     # port is exactly as capable of being the wrong one.
-    ident = {p.device: (p.vid, p.pid) for p in list_ports.comports()}
-    if ident.get(port) != (ESPRESSIF_VID, DOWNLOAD_PID):
+    elif ident.get(port) != (ESPRESSIF_VID, DOWNLOAD_PID):
         print("flashhost: %s is %s, not Espressif %04X:%04X - refusing.\n"
               "           The normal identity means the jumper is not "
               "contacting." %
@@ -129,21 +190,24 @@ def main():
                "%04X:%04X" % ident[port] if port in ident else "absent",
                ESPRESSIF_VID, DOWNLOAD_PID), file=sys.stderr)
         return 2
-
-    print("download mode confirmed on %s" % port)
+    else:
+        print("download mode confirmed on %s" % port)
 
     # ---- 1. the MAC -------------------------------------------------------
     mac = args.mac
     if not mac:
         esptool = find_esptool()
-        if not esptool:
-            print("flashhost: esptool not found; pass --mac", file=sys.stderr)
-            return 2
         if args.dry_run:
-            print("  (dry run) would read the MAC with esptool read_mac")
+            print("  (dry run) would read the MAC with %s read_mac"
+                  % (" ".join(esptool) if esptool else
+                     "esptool, WHICH WAS NOT FOUND (pass --mac)"))
             mac = "AA:BB:CC:11:22:33"
+        elif not esptool:
+            print("flashhost: esptool not found in the ESP32 core or on PATH; "
+                  "install the esp32:esp32 core, or pass --mac", file=sys.stderr)
+            return 2
         else:
-            p = run([esptool, "--port", port, "read_mac"],
+            p = run(esptool + ["--port", port, "read_mac"],
                     capture_output=True, text=True)
             m = MAC_RE.search(p.stdout or "")
             if not m:

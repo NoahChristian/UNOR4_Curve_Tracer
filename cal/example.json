@@ -1,0 +1,16 @@
+{
+  "_about": "One EasySMU board's measured calibration constants, for tools/writecal.py. Copy this file to cal/<unit_id>.json, set unit_id, fill in only what you measured on THAT board, and leave the rest null. Keys starting with _ are notes and are ignored. Pairs are written together or not at all: i_meas_rout with i_meas_offset, ilim_scale with ilim_offset_a, tdie_vadc_code with tdie_iadc_code. Methods: Details.md, Calibration.",
+  "unit_id": null,
+  "gain_err_frac": null,
+  "adc_offset_v": null,
+  "src_offset_v": null,
+  "i_meas_rout": null,
+  "i_meas_offset": null,
+  "ilim_scale": null,
+  "ilim_offset_a": null,
+  "tdie_vadc_code": null,
+  "tdie_iadc_code": null,
+  "cal_temp_c": null,
+  "ref_uncert_ppm": null,
+  "note": ""
+}
