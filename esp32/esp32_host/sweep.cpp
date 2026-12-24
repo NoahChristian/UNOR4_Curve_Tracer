@@ -1781,6 +1781,34 @@ void seqPump(void) {
         break;
       }
 
+      // EVERY BOUND CARD'S LAST SETPOINT WAS ACKNOWLEDGED.  linkSetpoint()
+      // clears the flag and the RA4M1's `s` echo sets it, and the RA4M1 sends
+      // that echo only after its DAC writes succeed.  It handles commands in
+      // order, so the echo for this point's setpoint always arrives before
+      // this point's readings.  No echo here therefore means the setpoint was
+      // refused, and the output is still at the previous bias while the row
+      // would record the new command beside it.  That was caught only by the
+      // 50 mV clamp test, and only when the two differed by more (accuracy
+      // review, 2026-12-23).
+      {
+        int unacked = -1;
+        for (uint8_t k = 0; k < gPlan.n_bind && k < CT_MAX_BIND; k++) {
+          if (!linkLastSetpointCodes(gPlan.bind[k].card, nullptr, nullptr,
+                                     nullptr)) {
+            unacked = gPlan.bind[k].card;
+            break;
+          }
+        }
+        if (unacked >= 0) {
+          snprintf(gRunWhy, sizeof(gRunWhy),
+                   "slot %d setpoint not acknowledged at point %u",
+                   unacked, gDone);
+          gVerdict = CT_VERDICT_PARTIAL;
+          gPhase   = SQ_DISABLE;
+          break;
+        }
+      }
+
       // A FAILED CONVERSION IS NOT DATA.  `valid` says a reading line
       // arrived; `vok` and `iok` say each conversion came back and fell in
       // its plausible window.  This step used to check only `valid`, so a
