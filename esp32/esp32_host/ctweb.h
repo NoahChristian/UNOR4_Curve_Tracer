@@ -798,7 +798,11 @@ static void ctwebRoutes(WebServer &server) {
     // present output acknowledged.  `unacked` is the mask of slots that may
     // still be live; the slave keeps retrying those.
     uint8_t bad = 0xFF;
-    const bool replied = linkSafeAllWait(500, &bad);
+    // 1500 ms, not 500: the RA4M1 handles commands in order, and a
+    // temperature read ahead of the X holds it about 0.75 s, so a shorter
+    // wait reported NOT CONFIRMED SAFE for a safe that had worked (outside
+    // review, 2026-12-23).
+    const bool replied = linkSafeAllWait(1500, &bad);
     char b[96];
     snprintf(b, sizeof(b),
              "{\"safe\":%s,\"replied\":%s,\"unacked\":%u}",
