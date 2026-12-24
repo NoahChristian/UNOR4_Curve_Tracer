@@ -333,7 +333,7 @@ uint32_t runstoreOpen(const CtPlan *p) {
       "%s\"slot%u\":{\"key\":%d,\"v_src_lsb\":%.9g,\"v_meas_offset\":%ld,"
       "\"v_meas_lsb\":%.9g,\"i_meas_lsb\":%.9g,\"i_meas_rout\":%.9g,"
       "\"i_meas_offset\":%d,\"tdie_v\":%ld,\"tdie_i\":%ld,"
-      "\"selfcheck\":%u,\"rec\":%d,\"unit_id\":%u}",
+      "\"selfcheck\":%u,\"rec\":%d,\"unit_id\":%u,\"prov\":%lld}",
       k ? "," : "", s, (int)c->cal_key, (double)c->v_src_lsb,
       (long)c->v_meas_offset, (double)c->v_meas_lsb, (double)c->i_meas_lsb,
       (double)c->i_meas_rout, (int)c->i_meas_offset,
@@ -345,7 +345,10 @@ uint32_t runstoreOpen(const CtPlan *p) {
       // WHICH BOARD, not just which slot: the slot is a DIP setting, so a run
       // recorded after two boards traded places is told apart by this.
       linkUnitKnown(s) ? (int)linkUnitState(s) : -1,
-      (unsigned)linkUnitId(s));
+      (unsigned)linkUnitId(s),
+      // Which fields were measured on this unit (SMU_PROV_* in
+      // shared/smucalrec.h); -1 from a slave image that does not send it.
+      linkUnitProvKnown(s) ? (long long)linkUnitProv(s) : -1LL);
   }
 
   if (n > 0 && n < (int)sizeof(buf)) {

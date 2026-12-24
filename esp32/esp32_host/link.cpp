@@ -28,6 +28,8 @@ static uint16_t gCalChk[LINK_MAX_SLOTS];
 static bool     gUnitKnown[LINK_MAX_SLOTS];
 static uint8_t  gUnitState[LINK_MAX_SLOTS];
 static uint16_t gUnitId[LINK_MAX_SLOTS];
+static uint32_t gUnitProv[LINK_MAX_SLOTS];
+static bool     gUnitProvOk[LINK_MAX_SLOTS];
 
 static LinkReading gRd[LINK_MAX_SLOTS];
 static LinkTemp    gTm[LINK_MAX_SLOTS];
@@ -214,7 +216,11 @@ static void onCal(char *cur) {
   gCalOk[slot] = (chk == 0);
 }
 
-// u <slot> <state> <unit_id>
+// u <slot> <state> <unit_id> [<prov hex>]
+//
+// The provenance word is optional: an older slave image stops after unit_id,
+// and then linkUnitProvKnown() stays false rather than reporting 0, which
+// would read as "every field typical".
 static void onUnit(char *cur) {
   int32_t slot = 0, state = 0, unit = 0;
   if (!tokI32(&cur, &slot) || !slotOk(slot)) return;
@@ -223,6 +229,16 @@ static void onUnit(char *cur) {
   gUnitState[slot] = (uint8_t)state;
   gUnitId[slot]    = (uint16_t)unit;
   gUnitKnown[slot] = true;
+  gUnitProvOk[slot] = false;
+  char *t = nextTok(&cur);
+  if (t) {
+    char *end = nullptr;
+    const unsigned long v = strtoul(t, &end, 16);
+    if (end != t && end && !*end) {
+      gUnitProv[slot]   = (uint32_t)v;
+      gUnitProvOk[slot] = true;
+    }
+  }
 }
 
 static void onSetpointEcho(char *cur) {
@@ -622,6 +638,12 @@ uint8_t linkUnitState(uint8_t slot) {
 }
 uint16_t linkUnitId(uint8_t slot) {
   return linkUnitKnown(slot) ? gUnitId[slot] : 0;
+}
+bool linkUnitProvKnown(uint8_t slot) {
+  return linkUnitKnown(slot) && gUnitProvOk[slot];
+}
+uint32_t linkUnitProv(uint8_t slot) {
+  return linkUnitProvKnown(slot) ? gUnitProv[slot] : 0;
 }
 
 bool linkSetpoint(uint8_t slot, float volts, float iSrcA, float iSnkA) {

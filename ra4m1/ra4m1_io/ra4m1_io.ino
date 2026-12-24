@@ -115,6 +115,7 @@ static SmuCal   gCal[8];
 static bool     gCalReal[8];       /* a real record, not the typicals */
 static uint8_t  gCalState[8];      /* SMU_REC_*: blank, real, corrupt, unread */
 static uint16_t gUnitId[8];        /* which board answered; 0 = unassigned */
+static uint32_t gCalProv[8];       /* SMU_PROV_*: which fields were measured */
 
 // Live commanded state per slot, so a setpoint change can re-apply the whole
 // register set atomically instead of poking one channel and leaving a window
@@ -314,6 +315,7 @@ static void discover(void) {
     gCalReal[s]  = false;
     gCalState[s] = SMU_REC_UNREAD;
     gUnitId[s]   = 0;
+    gCalProv[s]  = 0;
     smuCalDefaults(&gCal[s]);
   }
 
@@ -321,7 +323,7 @@ static void discover(void) {
   for (uint8_t s = 0; s < 8; s++) {
     if (!(gSlotMask & (1u << s))) continue;
 
-    gCalState[s] = smuCalReadState(s, &gCal[s], &gUnitId[s]);
+    gCalState[s] = smuCalReadState(s, &gCal[s], &gUnitId[s], &gCalProv[s]);
     gCalReal[s]  = (gCalState[s] == SMU_REC_REAL);
 
     // Configure each converter ONCE.  Every read afterwards is a continuous
@@ -406,13 +408,16 @@ static void emitCal(uint8_t slot) {
   gOut->print(c->tdie_vadc_code);         gOut->print(' ');
   gOut->println(c->tdie_iadc_code);
 
-  // u <slot> <state> <unit_id> - which board is at this slot, and what its
-  // record looked like (SMU_REC_* in shared/smuio.h).  Its own line so the
-  // `c` line's shape is unchanged; a host that does not know `u` drops it.
+  // u <slot> <state> <unit_id> <prov> - which board is at this slot, what
+  // its record looked like (SMU_REC_* in shared/smuio.h), and which of its
+  // fields were measured on this unit (SMU_PROV_* in smucalrec.h, in hex).
+  // Its own line so the `c` line's shape is unchanged; a host that does not
+  // know `u` drops it, and one that stops after unit_id still parses it.
   gOut->print("u ");
   gOut->print(slot);            gOut->print(' ');
   gOut->print(gCalState[slot]); gOut->print(' ');
-  gOut->println(gUnitId[slot]);
+  gOut->print(gUnitId[slot]);   gOut->print(' ');
+  gOut->println(gCalProv[slot], HEX);
 }
 
 static void doSetpoint(uint8_t slot, float volts, float iSrc, float iSnk) {

@@ -212,6 +212,12 @@ float    linkTempMkPerCode(uint8_t slot, bool current);
 bool     linkUnitKnown(uint8_t slot);
 uint8_t  linkUnitState(uint8_t slot);
 uint16_t linkUnitId(uint8_t slot);
+// The record's provenance word (SMU_PROV_* in shared/smucalrec.h): one bit
+// per field measured on this unit, clear where the field is a typical value.
+// 0xFFFFFFFF for a v1 record, which carries none.  Known only from a slave
+// image that sends it as the `u` line's fourth field.
+bool     linkUnitProvKnown(uint8_t slot);
+uint32_t linkUnitProv(uint8_t slot);
 
 // Commands.  Each returns false if the line could not be queued, which on
 // this link means the slave is not up rather than that the write failed.
