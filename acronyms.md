@@ -117,6 +117,7 @@ Named as the LTC2485 datasheet names them, and tabulated in
 
 | Term | Expansion |
 |---|---|
+| `CI` | continuous integration, the checks and builds GitHub runs on every push |
 | `CRC` | cyclic redundancy check |
 | `ECC` | error-correcting code |
 | `NVS` | non-volatile storage, the ESP32's key-value area in flash |

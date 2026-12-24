@@ -1,0 +1,104 @@
+# Continuous integration (CI): the repository's own checks, and every sketch
+# built against the exact core and library versions the firmware is flashed
+# from.  Nothing here touches hardware, flashes anything or holds a secret.
+#
+# The host build needs esp32/esp32_host/api_token.h, which is never committed.
+# The tracked api_token.h.example is all zeros by design - "copy this to make
+# the build compile without a token" - so CI copies it.  An image built that
+# way refuses every gated route, and none is ever flashed from here.
+#
+# The checks are the repository-local ones the pre-commit hook runs, in
+# whole-tree mode.  The secrets and spelling gates live outside the
+# repository, on the workstation, so they are not run here.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Terms used in the docs are defined in acronyms.md
+        run: python tools/acrocheck.py
+      - name: acrocheck self-test
+        run: python tools/acrocheck.py --selftest
+      - name: Plan arguments agree across the three lists
+        run: python tools/planargcheck.py
+      - name: Vendored files match their recorded size and hash
+        run: python tools/vendorcheck.py
+      - name: Probe parser tests
+        run: python tools/test_probe_parse.py
+      - name: Generated web assets are up to date with web/
+        working-directory: esp32/esp32_host
+        run: >
+          python ../../tools/mkhtml.py --src web --out . --registry ct_vars.h
+          --budget 49152 --check
+
+  build:
+    runs-on: ubuntu-latest
+    env:
+      # Pinned to what the firmware is built and flashed from.  The host
+      # also refuses at compile time to build on an ESP32 core older than
+      # 3.3.12; see esp32_host.ino.
+      ESP32_CORE: esp32:esp32@3.3.12
+      RENESAS_CORE: arduino:renesas_uno@1.6.0
+      ESP32_INDEX: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+      HTTP_HTML_TAG: v0.11.0
+      ESP_UNO_R4_SHA: 00945b62f2759ceab85b548aa9a08759c96431b4   # version 0.3.0
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Cache the board cores
+        uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: cores-${{ env.ESP32_CORE }}-${{ env.RENESAS_CORE }}
+
+      - name: Install the board cores
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls "$ESP32_INDEX"
+          arduino-cli core update-index
+          arduino-cli core install "$ESP32_CORE" "$RENESAS_CORE"
+
+      - name: Fetch the two libraries the host uses outside the core
+        run: |
+          mkdir -p "$RUNNER_TEMP/libs"
+          git clone --depth 1 --branch "$HTTP_HTML_TAG" \
+            https://github.com/NoahChristian/Arduino_HTTP_HTML.git \
+            "$RUNNER_TEMP/libs/Arduino_HTTP_HTML"
+          git init -q "$RUNNER_TEMP/libs/ESP_UNO_R4"
+          git -C "$RUNNER_TEMP/libs/ESP_UNO_R4" fetch -q --depth 1 \
+            https://github.com/vshymanskyy/ESP_UNO_R4.git "$ESP_UNO_R4_SHA"
+          git -C "$RUNNER_TEMP/libs/ESP_UNO_R4" checkout -q FETCH_HEAD
+
+      - name: Build the ESP32 host
+        run: |
+          cp esp32/esp32_host/api_token.h.example esp32/esp32_host/api_token.h
+          arduino-cli compile --fqbn "$(cat FQBN_ESP32)" --library shared \
+            --libraries "$RUNNER_TEMP/libs" --warnings default \
+            esp32/esp32_host
+
+      - name: Build the RA4M1 firmware and the bench sketches
+        run: |
+          for sk in ra4m1_io ra4m1_probe ra4m1_bringup ra4m1_i2cmap \
+                    ra4m1_selftest ra4m1_enabletest; do
+            echo "::group::$sk"
+            arduino-cli compile --fqbn "$(cat FQBN_RA4M1)" --library shared \
+              "ra4m1/$sk"
+            echo "::endgroup::"
+          done

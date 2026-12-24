@@ -240,7 +240,28 @@ the same day, built, not yet flashed:
 - **`ra4m1_probe` had its own copy of the old decode**; it now matches the
   firmware.
 
-Still open: continuous integration.
+All of the above were flashed the same day. Checked on the board: the link
+came back with both cards and their provenance, and `/api/smu/safe` answers
+`200 {"safe":true,"replied":true,"unacked":0}`. Not exercised, since each
+needs a fault that cannot be made safely from the bench: a refused enable, a
+lease expiring mid-run, and a refused shutdown.
+
+**Continuous integration (CI) now runs on GitHub**, in
+`.github/workflows/ci.yml`, on every push to `main` and every pull request:
+
+- the repository's own checks in whole-tree mode (`acrocheck` and its
+  self-test, `planargcheck`, `vendorcheck`, the probe parser tests, and
+  `mkhtml --check` on the generated web assets);
+- every sketch built: the host against ESP32 core 3.3.12, and the RA4M1
+  firmware and the five bench sketches against the Renesas core 1.6.0. The
+  two outside libraries are pinned: `Arduino_HTTP_HTML` at `v0.11.0` and
+  `ESP_UNO_R4` at the commit that is version 0.3.0. The host is built with
+  the all-zero `api_token.h.example`, so the image CI builds refuses every
+  gated route and none is flashed.
+
+It does not run the secrets and spelling gates, which live on the
+workstation rather than in the repository, and the pre-commit hook itself
+is still untracked.
 
 ## Next firmware work
 
