@@ -182,8 +182,22 @@ void otaRoutes(WebServer &server) {
   server.on("/api/ota", HTTP_POST,
     // Completion handler.
     [srv]() {
-      if (Update.hasError()) {
-        srv->send(500, "application/json", "{\"ok\":false}");
+      // THE TOKEN AGAIN, AND PROOF AN IMAGE ARRIVED, before any reboot.
+      // The token and sweep checks live in the upload handler's START, and
+      // a POST that carries no file part never reaches START - so this
+      // handler used to see no error and reboot the board, with no token
+      // at all (outside review, 2026-12-23, from reading this code).  Now
+      // it reboots only for an authorized upload that Update.end() has
+      // finished; anything else is answered and the board keeps running.
+      if (!tokenOk(*srv)) {
+        srv->send(403, "application/json", "{\"ok\":false,\"err\":\"token\"}");
+        return;
+      }
+      if (gErr[0] || Update.hasError() || !Update.isFinished()) {
+        char b[160];
+        snprintf(b, sizeof(b), "{\"ok\":false,\"err\":\"%s\"}",
+                 gErr[0] ? gErr : "no complete image received");
+        srv->send(gErr[0] ? 500 : 400, "application/json", b);
         return;
       }
       srv->sendHeader("Connection", "close");
