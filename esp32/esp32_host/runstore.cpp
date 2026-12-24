@@ -536,49 +536,51 @@ bool runstoreClose(uint32_t runId, CtVerdict verdict, const char *why) {
   // needle sits near the front, so strstr() would still succeed and the
   // record would be silently replaced by a prefix of itself. Unlike the
   // writer, nothing downstream would notice.
-  static char buf[2048];
+  //
+  // IT WAS NOT.  This was 2048 while the writer allows 3584 (eight bound
+  // cards of calibration snapshot), so a run on more than about four cards
+  // would have been closed as a prefix of itself (outside review,
+  // 2026-12-23).  Now larger than the writer's buffer, and a file that still
+  // does not fit is refused rather than truncated: the run then keeps
+  // `verdict:null`, which is wrong but visibly so.
+  //
+  // Static for the same reason as the stream buffer in ctweb.h: automatic
+  // storage this size overflowed the loop task's 8 KB stack.  Only ever
+  // reached from the loop task.
+  static char buf[4096];
+  const size_t fsz = f.size();
+  if (fsz >= sizeof(buf)) { f.close(); return false; }
   const size_t got = f.readBytes(buf, sizeof(buf) - 1);
   buf[got] = '\0';
   f.close();
+  if (got != fsz) return false;
 
   const char *needle = "\"verdict\":null,\"why\":\"\"";
   char *at = strstr(buf, needle);
   if (!at) return false;
 
-  // Static for the same reason as the stream buffer in ctweb.h: three
-  // kilobytes of automatic storage here sat in a frame beside a four-kilobyte
-  // one and overflowed the loop task's 8 KB stack.  `buf` above was already
-  // static, which is what makes the rest standing out as stack so easy to
-  // miss. Only ever reached from the loop task.
-  static char tail[2048];
-  snprintf(tail, sizeof(tail), "%s", at + strlen(needle));
-
-  static char head[2048];
+  // WRITTEN IN THREE PIECES STRAIGHT FROM `buf` - the part before the
+  // placeholder, the two fields, and the part after it - rather than
+  // assembled in head, tail and out buffers first.  Those were three more
+  // static buffers, 6.5 KB, each of which needed its own size kept ahead of
+  // the writer's, and the last of them is where an overflow returned false
+  // and left a finished run reading as still running.
   const size_t headLen = (size_t)(at - buf);
-  if (headLen >= sizeof(head)) return false;
-  memcpy(head, buf, headLen);
-  head[headLen] = '\0';
+  const char *tail = at + strlen(needle);
 
-  // SIZED FOR THE RECORD PLUS THE LONGEST `why`, with room spare.  A real
-  // two-slot record measures 869 B against the 1024 the writer allows, and
-  // `why` comes from a 128-byte buffer - so the patched result can reach
-  // about 1170 today and more as the schema block and a third slot's cal
-  // arrive.
-  //
-  // IT MATTERS MORE HERE THAN AT CREATION.  An overflow in the writer removes
-  // the run and says so; an overflow here just returns false, and the run
-  // keeps `verdict:null` - which a reader is told means STILL RUNNING. A
-  // finished run that reads as running forever is the quiet failure.
-  static char out[2560];
-  int n = snprintf(out, sizeof(out), "%s\"verdict\":\"%s\",\"why\":\"%s\"%s",
-                   head, seqVerdictName(verdict), why ? why : "", tail);
-  if (n <= 0 || n >= (int)sizeof(out)) return false;
+  char fields[200];
+  const int fn = snprintf(fields, sizeof(fields), "\"verdict\":\"%s\",\"why\":\"%s\"",
+                          seqVerdictName(verdict), why ? why : "");
+  if (fn <= 0 || fn >= (int)sizeof(fields)) return false;
 
   f = LittleFS.open(path, FILE_WRITE);
   if (!f) return false;
-  f.print(out);
+  const size_t tailLen = strlen(tail);
+  const bool ok = f.write((const uint8_t *)buf, headLen) == headLen &&
+                  f.write((const uint8_t *)fields, (size_t)fn) == (size_t)fn &&
+                  f.write((const uint8_t *)tail, tailLen) == tailLen;
   f.close();
-  return true;
+  return ok;
 }
 
 /* ------------------------------------------------------------ listing  --- */
