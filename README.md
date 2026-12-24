@@ -93,9 +93,10 @@ All five measurement classes have run on real devices:
 | Self-linearity — two channels against each other | 3 | yes, outputs tied; about 2 parts per million (ppm) of span left after offset and gain |
 | Diode — I against V, two terminals | 4 | yes |
 
-The board serves one page per job, under a menu on every page: Temperature,
-Complex Curve (the measurements above), DVM (digital voltmeter), Waveform,
-Token Admin and WiFi.
+The board serves one page per job, under a menu on every page: Home,
+Complex Curve (the measurements above), Temperature, DVM (digital voltmeter),
+Waveform, Token Admin and WiFi. **Home** asks what you want to do and traces
+a diode or a transistor in one click, with the wiring said beside the button.
 The **DVM** page is a live trace: a constant-voltage or constant-current
 supply, a voltmeter, an ammeter, and a thermometer that reads the converters'
 own die temperature. Each card's resistance, V/I with its noise spread, is in

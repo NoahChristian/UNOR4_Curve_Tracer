@@ -67,6 +67,8 @@ Identifiers as they appear in code are not in scope and never will be:
 | `LED` | light-emitting diode |
 | `LSB` | least significant bit; as a unit, one code of a converter |
 | `MSB` | most significant bit |
+| `NPN` | a BJT whose collector and base are driven positive from the emitter |
+| `PNP` | a BJT whose collector and base are driven negative from the emitter |
 | `SIG` | the LTC2485's sign bit, as its Table 2 names it |
 | `PSRR` | power-supply rejection ratio |
 | `PTAT` | proportional to absolute temperature, as a sensor signal is |

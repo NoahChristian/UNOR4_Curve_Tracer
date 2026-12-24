@@ -494,15 +494,29 @@ keeps no calendar time):
 
 | Page | Path | What it is |
 |---|---|---|
-| Temperature | `/temperature` | latest die temperatures and the two-hour trend |
+| Home | `/` and `/home` | what do you want to do: trace a diode or a transistor in one click |
 | Complex Curve | `/control` | the chart, stored runs, and the Measurement panel |
+| Temperature | `/temperature` | latest die temperatures and the two-hour trend |
 | DVM (digital voltmeter) | `/dvm` | the live trace: supply, meters, probe, thermometer (`?mode=temp` opens it on the thermometer) |
 | Waveform | `/waveform` | the waveform generator |
 | Token Admin | `/token` | save, check or forget the API token |
 | WiFi | `/wifi` | the network setup form |
 
-`/` is the Complex Curve page, or the WiFi form while the board is
-provisioning. Save the token on the Token Admin page once; on the Complex
+`/` is the Home page, or the WiFi form while the board is provisioning.
+
+**Home** asks only what changes from part to part. A diode takes a maximum
+forward voltage and a current limit: anode to slot 0, cathode to slot 1,
+which holds 0 V as the return, 61 evenly spaced points. A transistor takes
+NPN or PNP, a maximum collector voltage, a list of base voltages and a
+collector current limit: collector to slot 0, base to slot 1, emitter to the
+common, 17 points per curve. A PNP runs from minus the maximum up to 0 V
+with the base voltages negated. Every other plan field is sent explicitly,
+never left to the server, because an omitted field comes from the saved
+defaults, which may hold another class's grid or a cooling rest. The declared
+power ceiling is the worst case the limits allow, |V| max times the current
+limit, shown beside each button. The run is stored and gated like any other.
+
+Save the token on the Token Admin page once; on the Complex
 Curve page the Measurement panel builds a plan, and **Save as defaults** at the
 bottom stores the form as the plan every later plan starts from, in
 non-volatile storage (NVS), surviving reboots and OTA updates.
