@@ -9,7 +9,7 @@ also what `tools/acrocheck.py` reads:
 python tools/acrocheck.py                       every tracked .md
 python tools/acrocheck.py --list                undefined terms, with counts
 python tools/acrocheck.py --first-use README.md ARCHITECTURE.md
-python tools/acrocheck.py --selftest            26 cases, both directions
+python tools/acrocheck.py --selftest            both directions; prints its own total
 ```
 
 The default check asks only *is this term defined anywhere a reader can reach*,
@@ -130,6 +130,7 @@ Named as the LTC2485 datasheet names them, and tabulated in
 |---|---|
 | `API` | application programming interface |
 | `CSV` | comma-separated values |
+| `ETag` | entity tag, the HTTP header a client uses to ask whether a cached copy is still current |
 | `HMAC` | hash-based message authentication code |
 | `HTTP` | Hypertext Transfer Protocol |
 | `JSON` | JavaScript Object Notation, what every endpoint here returns |
@@ -139,10 +140,12 @@ Named as the LTC2485 datasheet names them, and tabulated in
 | `OS` | operating system |
 | `PDF` | Portable Document Format, as datasheets arrive in |
 | `POST` | the HTTP method that sends a body, used here for every request that changes something |
+| `SHA` | Secure Hash Algorithm; SHA-256 is its 256-bit member |
 | `SVG` | Scalable Vector Graphics |
 | `SYN` | the TCP connection-opening packet |
 | `TCP` | Transmission Control Protocol |
 | `URL` | uniform resource locator |
+| `WSL` | Windows Subsystem for Linux, which supplies g++ for `tests/host` on this workstation |
 
 ## Names and units — defined here, not expanded in prose
 
@@ -163,6 +166,7 @@ inconvenient.
 | `MATLAB` | the numerical computing environment |
 | `MIT` | the Massachusetts Institute of Technology license |
 | `PC` | personal computer; here, the workstation driving the instrument |
+| `ppm` | parts per million, 10⁻⁶ of the stated quantity |
 | `SAM-BA` | SAM Boot Assistant, Atmel's bootloader protocol |
 | `SD` | Secure Digital, the removable card standard |
 | `UNO` | the Arduino UNO R4 WiFi board |

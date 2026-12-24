@@ -8,7 +8,8 @@
     python tools/acrocheck.py --first-use README.md [...]
                                               # stricter: is it expanded at its
                                               #   first appearance in the file?
-    python tools/acrocheck.py --selftest      # 24 cases, both directions
+    python tools/acrocheck.py --selftest      # both directions; prints its
+                                              #   own total
 
 WHY THIS EXISTS. The rule - expand an abbreviation on first use, then use the
 short form - was written once, in one document of one project on this bench,

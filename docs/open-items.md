@@ -4,8 +4,9 @@ What is not done, and what is known to be rough. The top-level README carries
 a one-line summary of the main ones; this is the full list. Paths are relative
 to the repository root.
 
-How each one gets closed, in what order, and what "done" means for it, is in
-[`closeout-2026-12-18.md`](closeout-2026-12-18.md).
+[`closeout-2026-12-18.md`](closeout-2026-12-18.md) is the dated plan for
+closing the 2026-12-18 list: how each item on it gets closed, in what order,
+and what "done" means for it. Where the two differ, this file supersedes it.
 
 ## Closed at the bench, 2026-12-18 and 2026-12-19
 
@@ -36,7 +37,9 @@ Taken off this list; each result is in
   202 us, the bookkeeping after each burst 118 us, the rest of the loop
   59 us. A hardware timer now paces the writes (`wavegen.h`); the longest
   time between ticks measured 115 to 125 us, and 2 ticks in three minutes
-  found the previous write still running.
+  found the previous write still running. That was on the earlier tick of
+  at least 110 us; the gap has not been re-measured since the tick went to
+  at least 130 us.
 - **Notes from the RA4M1 reached the host cut to 14 or 15 characters.** The
   serial-port (universal asynchronous receiver-transmitter, UART) driver
   does not refuse a transfer while one is in flight; its busy check is
@@ -150,7 +153,8 @@ reboot, and a temperature read returns all four converters valid. Not
 exercised, because each needs a fault that cannot be made safely from the
 bench: a dead converter, a refused off write, and a reboot mid-run.
 
-Fixed in source afterward, not yet flashed:
+Fixed in source afterward, and flashed later the same day with the third
+review's host image:
 
 - **`runstoreClose()` read 2 KB of a `meta.json` the writer allows to reach
   3,584 bytes**, so a run on more than about four cards would have been
@@ -163,8 +167,10 @@ Fixed in source afterward, not yet flashed:
 
 Still open:
 
-- No continuous integration, and the pre-commit hook is not tracked. The
-  review's PC harness could be the first automated regression test.
+- The pre-commit hook is not tracked. Continuous integration came later
+  the same day (`.github/workflows/ci.yml`, under the third review below);
+  the review's PC harness could still be the first automated regression
+  test.
 
 ## Measurement review, 2026-12-23
 
@@ -265,7 +271,11 @@ is still untracked.
 
 ## Fourth outside review, 2026-12-23
 
-Fixed in source the same day, built, not yet flashed:
+Fixed in source the same day, and both the ESP32 host and the RA4M1 flashed
+and confirmed on 2026-12-23: the link came back with both cards and their
+provenance, `/api/smu/safe` answered 200, and the RA4M1's memory line read a
+stack peak of 1544 B, 19476 B of paint left and 20252 of 20296 B of heap
+free, with no warning. The fixes:
 
 - **`/api/smu/safe` waits 1500 ms**, not 500. The RA4M1 handles commands in
   order, and a temperature read ahead of the `X` holds it about 0.75 s, so
@@ -283,13 +293,45 @@ Fixed in source the same day, built, not yet flashed:
   If either fails it sends a RAM note every 60 s, and the `?` memory line
   says `WARNING`.
 
-Still open:
+Then closed the same day:
 
-- **Behavior tests.** CI covers builds, docs, argument lists and the probe
-  parser, but nothing exercises the sequencer, the link or storage, which is
-  where most of the reviews' bugs were. The reviewer's PC harness, running
-  the real `sweep.cpp`, `link.cpp` and `runstore.cpp` against a simulated
-  RA4M1 and bus, found most of them.
+- **Behavior tests.** `tests/host` compiles the real `sweep.cpp`, `link.cpp`
+  and `runstore.cpp` on a PC against stand-ins for the Arduino core, drives
+  them with a fake RA4M1, and runs in CI. Its 20 tests replay the reviews'
+  findings. Three of them failed on first run against the flashed code, and
+  each passes now:
+  - **A stale setpoint echo acknowledged a refused setpoint.** With a rest
+    shorter than the echo's round trip, the 0 V rest's echo arrived after
+    the next point's `S`, and the run ended clean with an output at 0 V. The
+    code review found it in the source the same day; the harness reproduced
+    it. The host now counts setpoints outstanding per card, and an `x`
+    resets the count.
+  - **A lease expiry ended partial without naming the lease**, because the
+    lease state rode on the next ping, up to 2 s later. The RA4M1 now pings
+    between the lease note and the `x`.
+  - **A reboot ended partial as "output not enabled"**, once the boot `x 0`
+    below was added. The RA4M1 now pings before that `x`, and the sequencer
+    faults a run on a pending reboot before it judges its outputs.
+
+## Code review, 2026-12-23 (adversarial, after the fourth review)
+
+Fixed in source the same day, built, not yet flashed:
+
+- **Stale setpoint echo** (above).
+- **A setpoint could re-enable a slot whose shutdown was being retried.**
+  The RA4M1 now refuses `S` for a slot in the retry set.
+- **The run's final safe was not checked.** It is waited for (1500 ms), and
+  an unacknowledged or unanswered safe heads the run's reason with
+  `OUTPUTS NOT CONFIRMED SAFE`. `/api/status` and `/api/sweep` carry
+  `en_mask` and `safe_unacked`, and the RA4M1 repeats its unacknowledged
+  warning every 60 s.
+- **The live trace watched only its drive card.** It now requires every
+  card the mode holds live, so a refused return enable stops it.
+- **`/api/smu/safe` could take an earlier `x` for its own.** The receive
+  buffer is drained before the `X`; one still on the wire cannot be ruled
+  out without a token, which the protocol does not carry.
+- **After a reboot, one point could pass with the outputs off.** The RA4M1
+  sends a ping and `x 0` at boot, before it answers anything queued.
 
 ## Next firmware work
 
@@ -372,8 +414,9 @@ Still open:
 
 ## Rough edges
 
-- **The RA4M1's stack runs past its 1 KB block, by 432 bytes.** Peak
-  1,456 bytes, measured 2026-12-19 with the `?` memory line, which watches
+- **The RA4M1's stack runs past its 1 KB block, by about 520 bytes.** Peak
+  1,544 bytes on 2026-12-23 (1,456 bytes on 2026-12-19), from the `?` memory
+  line, which watches
   both the stack and the heap. The block's size is `BSP_CFG_STACK_MAIN_BYTES`
   in the board core, which a sketch cannot change, and nothing stops the
   stack at its end, so the overshoot lands in unused heap. **Harmless while
@@ -383,7 +426,11 @@ Still open:
   `iowhoReport()` is `noinline`); the frames `-fstack-usage` lists add to
   about 1,170 bytes, and the rest is the C library's `snprintf` under the
   vendored identity core. Getting under 1,024 needs that core to use less
-  stack, which is an upstream change.
+  stack, which is an upstream change. Since 2026-12-23 the RA4M1 says so if
+  that changes: when the heap's top comes within 128 bytes of the stack's
+  deepest point, it sends a RAM note and the `?` memory line ends in
+  `WARNING` (`memCheck()` in `ra4m1/ra4m1_io/iomem.h`). The reading after
+  that flash was a 1,544-byte peak, with no warning.
 - **A fast wave is a staircase.** One DAC write per tick of at least 130 us,
   about 7,690 a second, is the limit at 400 kHz in spec, so a 1 kHz sine
   gets 7 points a cycle, about 2 effective bits, and each point is held

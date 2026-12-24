@@ -90,7 +90,7 @@ All five measurement classes have run on real devices:
 | Curve family — I_C against V_CE, one curve per V_BE | 0 | yes, BD139 and 2N2222 |
 | Thermal — I_C against time through a power step | 1 | yes, BD139 |
 | Noise — the instrument's own floor, or a DUT's | 2 | yes, 1024 samples |
-| Self-linearity — two channels against each other | 3 | yes, outputs tied; about 2 ppm of span left after offset and gain |
+| Self-linearity — two channels against each other | 3 | yes, outputs tied; about 2 parts per million (ppm) of span left after offset and gain |
 | Diode — I against V, two terminals | 4 | yes |
 
 The board serves one page per job, under a menu on every page: Temperature,
@@ -170,7 +170,11 @@ The main ones:
   figures carry ≥10% systematic error. Time constants are unaffected.
 - A few DAC writes fail in a wave, about 1 in 30,000 to 1 in 60,000, for a
   reason not yet known. Each is retried at the next tick, about 130 us later.
-- The RA4M1's stack peaks 432 bytes past its 1 KB block, into unused heap.
+- The RA4M1's stack peaks about 520 bytes past its 1 KB block, into unused
+  heap; the RA4M1 warns if the heap grows to within 128 bytes of it.
+- The sequencer, the link and run storage now have behavior tests
+  (`tests/host`, run by continuous integration (CI)), but the RA4M1 firmware
+  and the web routes do not.
 - A miswired self-linearity run has not yet been seen to read `invalid`.
 - Op-amp gain and PSRR (`CLASS_GAIN`) need a buffering fixture.
 

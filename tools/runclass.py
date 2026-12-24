@@ -8,8 +8,10 @@
         ilim_c=0.020 ilim_b=0.002 p_max_w=0.300
 
 Every k=v goes to the board untouched, so this needs no change when a plan
-field is added - the gates and /api/sweep/plan are what decide whether a
-field was understood, and both report back.
+field is added - the host refuses an argument it does not know with a 400
+naming it, the gates decide whether the plan may run, and the accepted plan
+comes back, in summary, as the `plan` object of GET /api/sweep and
+/api/status.
 
 THE RUN IS THE BOARD'S, NOT THIS SCRIPT'S.  /api/sweep returns a run_id and
 the rows land in flash as they are measured, so killing this at any point

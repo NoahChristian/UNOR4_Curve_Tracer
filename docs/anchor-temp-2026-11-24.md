@@ -109,7 +109,9 @@ run 88 is exactly the run that was intended - by luck, not by construction.
 
 The defense exists and is documented: `/api/sweep/plan` returns the plan **as
 accepted**, which is where a dropped argument becomes visible. It was not
-consulted here.
+consulted here. [Correction, 2026-12-23: there is no `/api/sweep/plan` route.
+The accepted plan comes back as the `plan` object of `GET /api/sweep` and
+`/api/status`.]
 
 **Closed the same day: unrecognized arguments are now refused.** The asymmetry
 is what decided it - a misspelled current limit silently ran at the stored

@@ -36,7 +36,7 @@ your bench enumerates.
 - `arduino-cli`, with the `arduino:renesas_uno` and `esp32:esp32` cores
   installed.
 - Python 3 with `pyserial`.
-- The HtmlTpl library, which this firmware depends on for `<HtmlTplPort.h>`
+- The HtmlTpl library, which this firmware depends on for `<HtmlTpl.h>`
   and which also ships the web asset generator. See
   [Building](#building-both-halves).
 - Optionally MATLAB, if you would rather drive runs from there than from
@@ -67,8 +67,9 @@ powered still answers at its old slot, which is why the firmware treats a slot
 as the board's identity and never as a position in an array.
 
 Set every board to a different slot before powering up. Two boards on the same
-slot alias, and nothing in the firmware currently detects that — it is listed
-under *Rough edges* in the README for a reason.
+slot alias. Two calibrated boards there read as `rec` 2 (corrupt), which the
+firmware refuses; a calibrated board and a blank one go unseen, which is
+listed under *Rough edges* in [`docs/open-items.md`](docs/open-items.md).
 
 In the table below, a digital-to-analog converter (DAC) sets the output, two
 analog-to-digital converters (ADCs) read voltage and current,
@@ -123,9 +124,10 @@ parts ship in both E-B-C and C-B-E orderings depending on manufacturer, so
 reading the package outline is not enough.
 
 **A disabled output is not an open circuit.** It pulls to about +2.77 V through
-roughly 50 kΩ, which across a junction is a bias nobody asked for. That is why
-the diode class returns through a second channel held at 0 V rather than to
-ground, and why the word "safe" never appears for a merely disabled output.
+about 48 kΩ, so about 58 µA into a node at 0 V, which across a junction is a
+bias nobody asked for. That is why the diode class returns through a second
+channel held at 0 V rather than to ground, and why the word "safe" never
+appears for a merely disabled output.
 
 ---
 
@@ -168,17 +170,19 @@ When a `-D` flag is eventually needed, put every one of them in a **single**
 `compiler.cpp.extra_flags` string: a second `--build-property` with the same key
 silently replaces the first.
 
-### The web asset generator does not live in this repository
+### The web asset generator is vendored in this repository
 
 `esp32/esp32_host/web/*` is compiled to the `page_*.h` and `asset_*.h` headers
-by `mkhtml.py`, which ships with the HtmlTpl library. `tools/flashhost.py`
-resolves its path from `arduino-cli config get directories.user` and runs it
-before every compile, because `arduino-cli` has no pre-build hook. To run it by
-hand, from `esp32/esp32_host`:
+by `tools/mkhtml.py`, a vendored copy of the generator that ships with the
+HtmlTpl library. `tools/flashhost.py` runs it before every compile, because
+`arduino-cli` has no pre-build hook; it uses this repository's copy first and
+falls back to the library's, whose path it resolves from
+`arduino-cli config get directories.user`. To run it by hand, from
+`esp32/esp32_host`:
 
 ```
-python <libraries>/<htmltpl>/tools/mkhtml.py --src web --out . \
-    --registry ct_vars.h [--check]
+python ../../tools/mkhtml.py --src web --out . \
+    --registry ct_vars.h --budget 49152 [--check]
 ```
 
 > **2026-11-24 — the tool is now vendored, so that path resolves here.**
@@ -198,9 +202,9 @@ a path into this tree it was an invitation to go write the tool — which is a
 of it. That happened here, and the imitation's output differed from the real
 tool's in exactly one byte per compressed stream: Python's `zlib` stamps the
 gzip operating system field `0x0a`, New Technology File System, where the real
-tool writes `0xff` (unknown). The ETag could not catch it, because the ETag hashes
-the **source**, not the compressed bytes. `--check` catches it, which is the
-reason to run `--check` rather than to compare sizes and conclude.
+tool writes `0xff` (unknown). The entity tag (ETag) could not catch it, because
+the ETag hashes the **source**, not the compressed bytes. `--check` catches it,
+which is the reason to run `--check` rather than to compare sizes and conclude.
 
 ---
 
@@ -225,8 +229,12 @@ host:
 python tools/slavetalk.py COMx "?" "B?" "C? 0" "C? 1" "R 3"
 ```
 
-A group read takes about 400 ms, because it is a discard pass, a conversion and
-a collect pass.
+A group read here takes roughly 400 ms, because it is a discard pass, a
+conversion and a collect pass; `esp32/esp32_host/link.h` budgets about 470 ms
+for the same three steps when it sizes the link's staleness timeout. The
+153 ms in [`ARCHITECTURE.md`](ARCHITECTURE.md) and
+[`docs/README.md`](docs/README.md) is a Phase 0 group read without the discard
+pass.
 
 ### The web host
 
@@ -303,7 +311,8 @@ Three rules this arrangement exists to enforce:
 - **The seed stays on the workstation.** It is read from `tools/.apiseed`
   (gitignored) or `CT_API_SEED` in the environment, and is never written into
   the generated header, never printed and never committed.
-- **The image carries only SHA-256 of the token**, so reading one unit's flash
+- **The image carries only the Secure Hash Algorithm (SHA) SHA-256 digest of
+  the token**, so reading one unit's flash
   yields neither a fleet nor even that unit's own token, while the firmware can
   still hash what arrived and compare.
 - **The token is printed once, to the terminal, and nowhere else.** Paste it
@@ -380,13 +389,14 @@ Details and the measured residuals:
 ### The host, over the air
 
 ```
-python tools/otapush.py <host> <token> [--bin build/host/esp32_host.ino.bin]
-python tools/otapush.py <host> <token> --confirm-only
+python tools/otapush.py <host> [<token>] [--bin build/host/esp32_host.ino.bin]
+python tools/otapush.py <host> [<token>] --confirm-only
 ```
 
-There is no default host and no default token on purpose: both identify one
-board on one bench, and a committed default is how a tool carries somebody's
-address into a repository.
+The token is optional because, left out, it is derived from the board's MAC and
+the local seed, as described above. There is no default host and no default
+token on purpose: both identify one board on one bench, and a committed default
+is how a tool carries somebody's address into a repository.
 
 **The push does not confirm the image, and that is the design.** A pushed image
 boots unconfirmed and reverts to the previous one unless something posts
@@ -508,15 +518,21 @@ so saving a diode plan after a thermal one keeps the thermal timings. What the
 form can show back is a different question, because the struct has one field
 where the page has several boxes — `vce_max` is the family's V_CE maximum, the
 thermal class's V_CE on, the linearity top *and* the diode's forward maximum.
-Only the saved class's reading of the ambiguous fields is loaded:
+Only the saved class's reading of the ambiguous fields is loaded. The names
+below are the stored JavaScript Object Notation (JSON) names; three differ
+from the route arguments that set them (`kCtPlanArgs` in
+`esp32/esp32_host/ctweb.h`): `selflin_ilim_a` is set by `selflin_ilim`,
+`ilim_coll_a` by `ilim_c` and `ilim_base_a` by `ilim_b`. The rest are spelled
+the same both ways.
 
 - **Exclusive fields** — `base_s`, `step_s`, `relax_s`, `vce_low`,
-  `hold_power`, `n_samples`, `noise_v`, `selflin_ilim_a`, and the shared
-  grid-shape and thermal-rest boxes — have one box each and always load,
-  whatever class is selected.
-- **Ambiguous fields** — `vce_min`, `vce_max`, `n_vce`, `ilim_coll_a`,
-  `ilim_base_a`, `p_max_w`, `vbe` — load only for the saved class; the other
-  classes' boxes keep their built-in values.
+  `hold_power`, `n_samples`, `noise_v`, `selflin_ilim_a` (argument
+  `selflin_ilim`), and the shared grid-shape and thermal-rest boxes — have one
+  box each and always load, whatever class is selected.
+- **Ambiguous fields** — `vce_min`, `vce_max`, `n_vce`, `ilim_coll_a`
+  (argument `ilim_c`), `ilim_base_a` (argument `ilim_b`), `p_max_w`, `vbe` —
+  load only for the saved class; the other classes' boxes keep their built-in
+  values.
 
 Getting that split wrong is not cosmetic: loading only the active class's
 fields once left `base_s=111` in flash while the thermal box showed the
@@ -543,9 +559,11 @@ python tools/runclass.py . curvetracer.local fam.csv \
 ```
 
 Every `k=v` goes to the board untouched, so neither client needs changing when
-a plan field is added — the gates and `/api/sweep/plan` decide whether a field
-was understood, and both report back. The MATLAB version takes name/value pairs
-and returns the rows as a table plus the run's `meta`; it needs
+a plan field is added — the host refuses an argument it does not know with a
+`400` naming it, the gates decide whether the plan may run, and the accepted
+plan comes back, in summary, as the `plan` object of `GET /api/sweep` and
+`/api/status`. The MATLAB version takes name/value pairs and returns the rows
+as a table plus the run's `meta`; it needs
 `webread`/`webwrite` (R2014b+) and the Java virtual machine for the HMAC, and
 no toolboxes. **The two are meant to stay in step:** same arguments, same order
 of operations, same output file. Change what one sends and change the other.
@@ -591,9 +609,9 @@ otherwise make the instrument its own knee.
 
 | Quantity | Accepted |
 |---|---|
-| V_CE, V_BE | ±11.000 V (the hardware is ±12 V; the firmware keeps margin) |
-| compliance, either channel | 0.001 .. 0.020 A |
-| `n_vce` | 2 .. 128 |
+| V_CE, V_BE | ±12.5 V (measured range; the negative side binds at −12.8 V, so this keeps 300 mV of margin) |
+| compliance, either channel | 0.001 .. 0.040 A (self-linearity: at most 0.005 A) |
+| `n_vce` | 2 .. 128 (self-linearity: at least 3, for a line fit) |
 | settle | ≥ 150 ms — below one conversion no measurement window is clean |
 
 Test the gates without a DUT, or without touching hardware at all:
@@ -620,8 +638,8 @@ it records is a run — the ring is in random-access memory (RAM) and is
 overwritten continuously — and
 it yields to a sweep the instant one arms. A setpoint posted while a sweep runs
 returns `409` naming the run that owns the outputs. The ring holds 1024
-samples, about 390 s at the measured ~380 ms per sample; the buffer length on
-the page is clamped to that.
+samples, about 390 s at the measured ~380 ms per live-trace sample; the buffer
+length on the page is clamped to that.
 
 Six modes, and the only difference between them is which cards are enabled.
 
@@ -684,8 +702,8 @@ measures a ground-referenced source, and the difference between the two
 measures a floating one.
 
 **It is not a high-impedance input, and the panel does not pretend it is.** A
-disabled output here sits at about 2.77 V behind roughly 50 kΩ, so the
-instrument pulls about 55 µA on whatever you connect. This is a ±12 V bench
+disabled output here sits at about 2.77 V behind about 48 kΩ, so the
+instrument pulls about 58 µA on whatever you connect. This is a ±12 V bench
 meter and that is immaterial against what it is pointed at — a rail, a supply
 output, a divider, another card. The reading labeled
 `loading` is that current, *measured* at the same moment rather than assumed —
@@ -829,9 +847,10 @@ writes per second over the last second, and failed writes.
   everything past the 16 bytes in the transmit buffer, newline included.
 - **The status line carries the timing counters**: the longest time between
   two ticks since the last report, which is the timer's jitter (115 to
-  125 us measured); how many ticks found the previous write still running,
-  so skipped their point; and the characters sent and lines received during
-  the wave. `GET /api/wave` gives them as `gen.gap_max_us`, `gen.gaps`,
+  125 us, measured on the earlier tick of at least 110 us and not
+  re-measured since the tick went to 130 us); how many ticks found the
+  previous write still running, so skipped their point; and the characters
+  sent and lines received during the wave. `GET /api/wave` gives them as `gen.gap_max_us`, `gen.gaps`,
   `gen.tx_bytes` and `gen.rx_lines`, and the page shows the first two.
 - **A failed write is retried at the next tick**, and the output holds the
   old level one tick longer. Each failure sends a note, at most one per
@@ -854,8 +873,8 @@ Runs live on LittleFS in the ESP32-S3's own flash — the `spiffs` partition,
 
 ```
 GET /api/runs
-GET /api/runs/<id>/meta.json
-GET /api/runs/<id>/points.csv
+GET /api/run/meta?id=<n>              the run's meta.json
+GET /api/run?id=<n>&fmt=csv           the run's points.csv
 GET /api/run?fmt=json&id=<n>          both record shapes, one form
 GET /api/run/steps?id=<n>             the step list that actually ran
 GET /api/run/temp?id=<n>              the run's temperature anchors
@@ -954,9 +973,21 @@ python tools/capture.py COMx docs/selftest-<date>.capture.txt
 
 `ra4m1_selftest` exercises the pure logic of `shared/` on the real chip and
 touches no I2C, so the SMU boards can be unplugged. It runs on reset and
-re-runs when sent any byte. There is **no host C compiler on this machine**, so
-this is how the shipping C gets tested; a Python reimplementation would test the
+re-runs when sent any byte. It is how the shipping C in `shared/` gets tested
+on the chip it ships on; a Python reimplementation would test the
 reimplementation.
+
+The host's sequencer, link and run storage are tested on a personal computer
+(PC) instead: `tests/host/build.sh` compiles the real `sweep.cpp`, `link.cpp`
+and `runstore.cpp` with g++ against small stand-ins for the Arduino core,
+drives them with a fake RA4M1, and checks each run's verdict and its stored
+files. It needs g++ with C++17 - on this workstation, the Windows Subsystem for
+Linux (WSL) - and continuous integration runs it on every push.
+
+```
+bash tests/host/build.sh              # every test; ends "N test(s), 0 failed"
+bash tests/host/build.sh -k lease     # only tests whose name contains "lease"
+```
 
 **Pass criterion is the last line reading `# RESULT pass`, not a case count.**
 The committed capture ends `# 79 case(s), 0 failure(s)`, but that capture was
@@ -969,7 +1000,7 @@ Other checks that need nothing but the workstation:
 cd tools && python test_probe_parse.py      # the probe interpreter's own tests
 python tools/whoami_vendor_check.py         # 0 identical, 1 drifted, 2 NOT CHECKED
 python tools/acrocheck.py                   # abbreviations defined in acronyms.md
-python tools/acrocheck.py --selftest        # 30 cases, both directions
+python tools/acrocheck.py --selftest        # both directions; prints its own total
 python tools/planargcheck.py                # the three plan-argument lists agree
 python tools/planargcheck.py --selftest     # 6 planted differences, all refused
 python tools/vendorcheck.py                 # vendored generator matches vendored.md
@@ -978,7 +1009,10 @@ python tools/vendorcheck.py                 # vendored generator matches vendore
 `acrocheck.py`, `planargcheck.py` and `vendorcheck.py` run from this clone's
 pre-commit hook with `--staged`. The hook is not tracked, so a fresh clone
 has the checkers and no gate; each script's opening comment carries the lines
-to add.
+to add. Continuous integration (CI), in `.github/workflows/ci.yml`, runs the
+repository checks above, `mkhtml.py --check` and a build of every sketch on
+every push to `main`; it does not run the secrets or spelling gates, which
+live on the workstation.
 
 **`whoami_vendor_check.py` exit 2 is not a pass** — it means no reference
 checkout was found and nothing was compared. A runner that reports that as

@@ -88,9 +88,10 @@ Read against the schematic and the part datasheets on 2026-12-18:
   **47.47 kΩ, +2.76518 V and 58 µA** on slot 0
   ([`docs/pull-impedance-2026-11-23.md`](../docs/pull-impedance-2026-11-23.md)),
   and +2.77173 V on slot 1. The gap of 2 % in resistance is inside the LT1991's
-  input tolerance alone (420–780 kΩ), so the prediction cannot narrow the
-  slot 1 measurement still open in [`docs/open-items.md`](../docs/open-items.md).
-  It does say what that measurement should find, to within that tolerance.
+  input tolerance alone (420–780 kΩ), so the prediction cannot narrow a
+  measurement; it says what one should find, to within that tolerance. Slot 1
+  was measured on 2026-12-18 at **48.02 kΩ to 2.7695 V**
+  ([`docs/bench-2026-12-18.md`](../docs/bench-2026-12-18.md)), inside it.
 
 ## UNO R4 WiFi (ABX00087), in `uno-r4-wifi/`
 
@@ -108,7 +109,9 @@ driver, and its ESP32-S3 module is the web host. Board documents are at
   [Source](https://www.renesas.com/en/document/dst/ra4m1-group-datasheet)
 - `r01uh0887ej0110-ra4m1.pdf` — Renesas RA4M1 hardware user's manual,
   revision 1.10. It holds the ADC scan and die temperature sensor chapters
-  that the open coprocessor temperature item needs.
+  that the coprocessor temperature reading is built on: the RA4M1 reports
+  its sensor as codes (`ra4m1/ra4m1_io/mcutemp.h`) and the host converts
+  them to °C (`linkMcuTempC()` in `esp32/esp32_host/link.cpp`).
   [Source](https://www.renesas.com/en/document/mah/renesas-ra4m1-group-users-manual-hardware)
 - `esp32-s3-mini-1_mini-1u_datasheet_en.pdf` — Espressif ESP32-S3-MINI-1
   module datasheet, version 1.7.
