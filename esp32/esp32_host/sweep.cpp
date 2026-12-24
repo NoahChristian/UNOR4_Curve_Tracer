@@ -1627,6 +1627,16 @@ void seqPump(void) {
     seqPanic("link went down mid-sweep");
     return;
   }
+  // A REBOOT FAULTS THE RUN BEFORE ANYTHING JUDGES ITS OUTPUTS.  The RA4M1
+  // announces its boot with a ping and `x 0` together; the main loop's
+  // reboot handling runs after this function, so without this the cleared
+  // enable mask was found first and the run ended "output not enabled",
+  // partial, instead of faulted with the reason (tests/host/tests.cpp,
+  // ra4m1_reboot_mid_run_faults_it).
+  if (gPhase != SQ_SAFE_POST && linkSlaveRebootPending()) {
+    seqPanic("the RA4M1 rebooted during the run");
+    return;
+  }
 
   switch (gPhase) {
 
@@ -2234,9 +2244,16 @@ void seqPump(void) {
       gPhase = SQ_SAFE_POST;
       break;
 
-    case SQ_SAFE_POST:
+    case SQ_SAFE_POST: {
       if ((int32_t)(now - gDueMs) < 0) break;
-      linkSafeAll();
+      // WAIT FOR THE OUTCOME, and keep it with the run.  This was a
+      // fire-and-forget linkSafeAll(), so a run closed `done` while an output
+      // whose safe writes were refused might still be live, and nothing on
+      // the run said so (code review, 2026-12-23).  1500 ms for the same
+      // reason as /api/smu/safe: a temperature read ahead of the X holds the
+      // RA4M1 about 0.75 s.  Blocks that long only when it does not answer.
+      uint8_t unsafe = 0xFF;
+      const bool replied = linkSafeAllWait(1500, &unsafe);
       if (gVerdict == CT_VERDICT_RUNNING) gVerdict = CT_VERDICT_CLEAN;
 
       // PARTIAL MEANS THE LIST WAS NOT FINISHED, not that the row count came
@@ -2274,11 +2291,30 @@ void seqPump(void) {
                  "%u of %u rows current-limited: are the two outputs tied "
                  "to each other and nothing else?", gClampRows, gDone);
       }
+
+      // The data's verdict stands - rows already taken are not made wrong by
+      // the shutdown after them - but the reason says the outputs were not
+      // confirmed safe, ahead of anything else it said, so it is the first
+      // thing read.  /api/status carries the live mask as `safe_unacked`.
+      if (!replied || unsafe) {
+        char was[sizeof(gRunWhy)];
+        snprintf(was, sizeof(was), "%s", gRunWhy);
+        if (!replied) {
+          snprintf(gRunWhy, sizeof(gRunWhy),
+                   "OUTPUTS NOT CONFIRMED SAFE: no reply to the final safe%s%s",
+                   was[0] ? "; " : "", was);
+        } else {
+          snprintf(gRunWhy, sizeof(gRunWhy),
+                   "OUTPUTS NOT CONFIRMED SAFE: slot mask 0x%02X%s%s",
+                   (unsigned)unsafe, was[0] ? "; " : "", was);
+        }
+      }
       runstoreClose(gRunId, gVerdict, gRunWhy);
       gOwns  = false;
       gPhase = (gVerdict == CT_VERDICT_ABORTED) ? SQ_ABORT : SQ_DONE;
       gEndMs = millis();
       break;
+    }
 
     default:
       break;

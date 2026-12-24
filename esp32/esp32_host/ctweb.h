@@ -245,7 +245,8 @@ static bool ctPlanFromArgs(CtPlan *p) {
 static void ctStatusBody(char *b, size_t cap, int *nOut) {
   const CtPlan *p = seqPlan();
   *nOut = snprintf(b, cap,
-    "{\"link\":{\"up\":%s,\"slots\":%u,\"mask\":%u,\"note\":\"%s\"},"
+    "{\"link\":{\"up\":%s,\"slots\":%u,\"mask\":%u,\"en_mask\":%u,"
+    "\"safe_unacked\":%u,\"note\":\"%s\"},"
     "\"sweep\":{\"running\":%s,\"phase\":%u,\"run_id\":%lu,"
     "\"done\":%u,\"total\":%u,\"elapsed_ms\":%lu,\"cool_max_ms\":%lu,"
     "\"verdict\":\"%s\",\"why\":\"%s\"},"
@@ -257,6 +258,7 @@ static void ctStatusBody(char *b, size_t cap, int *nOut) {
     "\"vce_min\":%.4f,\"vce_max\":%.4f,\"n_vce\":%u},"
     "\"poll_ms\":%d}",
     linkUp() ? "true" : "false", linkSlotCount(), linkSlotMask(),
+    linkEnableMask(), linkSafeUnacked(),
     linkLastNote(),
     seqRunning() ? "true" : "false", (unsigned)seqPhase(),
     (unsigned long)seqRunId(), seqPointsDone(), seqPointsTotal(),

@@ -441,6 +441,16 @@ static void doSetpoint(uint8_t slot, float volts, float iSrc, float iSnk) {
     return;
   }
 
+  // NOT WHILE THIS SLOT'S SHUTDOWN IS BEING RETRIED.  Its `en` stays true to
+  // mean "may still be live", and applySlot() writes `en` as commanded: an
+  // `S` here re-enabled a card whose `E 0` had just been refused, as a stiff
+  // source at its limit, until retrySafe() landed (code review, 2026-12-23).
+  // Refused with no echo, which the host already treats as a failure.
+  if (gSafePend & (1u << slot)) {
+    note("setpoint refused: this slot's shutdown is still being retried");
+    return;
+  }
+
   gSt[slot].v  = (uint16_t)v;
   gSt[slot].hi = (uint16_t)hi;
   gSt[slot].lo = (uint16_t)lo;
@@ -807,9 +817,21 @@ static uint8_t safeAllRecorded(void) {
 #define SAFE_RETRY_MS 50UL
 
 static void retrySafe(uint32_t now) {
-  static uint32_t last = 0;
-  if (!gSafePend || (uint32_t)(now - last) < SAFE_RETRY_MS) return;
+  static uint32_t last = 0, lastWarn = 0;
+  if (!gSafePend) { lastWarn = 0; return; }
+  if ((uint32_t)(now - last) < SAFE_RETRY_MS) return;
   last = now;
+  // SAID AGAIN EVERY 60 s while it holds.  The warning was sent once, and the
+  // host keeps only the latest note, so any later note made an output that
+  // might still be live look settled (code review, 2026-12-23).
+  if (lastWarn && (uint32_t)(now - lastWarn) >= 60000UL) {
+    char m[80];
+    snprintf(m, sizeof(m), "SAFE STILL NOT ACKNOWLEDGED by slot mask 0x%02X; "
+             "retrying", (unsigned)gSafePend);
+    noteHost(m);
+    lastWarn = now;
+  }
+  if (!lastWarn) lastWarn = now ? now : 1;
   for (uint8_t s = 0; s < 8; s++) {
     const uint8_t bit = (uint8_t)(1u << s);
     if (!(gSafePend & bit)) continue;
@@ -1326,6 +1348,15 @@ void setup(void) {
   // addressed to a person goes to Serial above.
   gOut = &gLinkTx;
   note("ra4m1 slave up");
+  // AND SAY THE OUTPUTS ARE OFF, before any queued command is answered.  The
+  // host learned of a reboot only from the next ping's smaller uptime, and
+  // loop() answers queued `S` and `R` before its first ping, so one point
+  // taken with the outputs off could pass the host's enable check (code
+  // review, 2026-12-23).  An `x` clears the host's enable mask at once, and
+  // the ping ahead of it - uptime near zero - is what names it a reboot, so
+  // the host faults the run as a reboot rather than as an output found off.
+  emitPing();
+  gLinkTx.println("x 0");
   emitInventory();
 
   // Said here, once gOut exists, rather than from inside discover().
@@ -1451,6 +1482,11 @@ void loop(void) {
       note(quiet == IO_STREAM_USB
              ? "console lease expired: outputs disabled and limits zeroed"
              : "host lease expired: outputs disabled and limits zeroed");
+      // A ping now, so the host has state 2 before the `x`.  Without it the
+      // lease rode on the next ping, up to 2 s later, and a sweep that found
+      // its outputs off first said only "output not enabled" - found by
+      // tests/host/tests.cpp, lease_expiry_mid_run_ends_partial_and_says_why.
+      emitPing();
       safeAllRecorded();
       Serial.print(F("# lease: "));
       Serial.print(quiet == IO_STREAM_USB ? F("console") : F("host"));

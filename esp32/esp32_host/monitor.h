@@ -294,6 +294,16 @@ static void monReset(void) {
 // refusal to continue - a monitor that stops sampling while leaving a
 // setpoint applied would leave the DUT biased with nothing watching it, which
 // is the one thing this file must not do.
+// The cards this mode holds live: the drive card, and the return as well in
+// every mode but the probe.  A trace that checked the drive card alone went
+// on reading `driving: true` with the return off and pulling toward 2.77 V
+// through about 48 kohm (code review, 2026-12-23).
+static uint8_t monLiveMask(void) {
+  uint8_t m = (uint8_t)(1u << gMonSlot);
+  if (gMonMode != MON_MODE_PROBE) m |= (uint8_t)(1u << gMonRet);
+  return m;
+}
+
 static void monStop(void) {
   if (gMonOn) {
     linkEnable(gMonSlot, false);
@@ -550,12 +560,12 @@ static void monPump(void) {
       // judged.  Only while live: the ammeter's admission read is taken
       // before anything is enabled.
       if (MON_MODE_ENABLES(gMonMode) && gMonArm == MON_ARM_LIVE &&
-          gMonReadAfterEn && !(linkEnableMask() & (1u << gMonSlot))) {
+          gMonReadAfterEn && (linkEnableMask() & monLiveMask()) != monLiveMask()) {
         gMonHead = (uint16_t)((gMonHead + 1) % MON_CAP);
         gMonSeq++;
         monRefuse(linkSlaveState() == 2
                     ? "stopped: the RA4M1's lease expired and it took the outputs down"
-                    : "stopped: the RA4M1 reports the driven output off");
+                    : "stopped: the RA4M1 reports an output this trace holds live is off");
         return;
       }
 
@@ -652,7 +662,7 @@ static int monStateJson(char *b, size_t cap) {
   // mask is set only by the slave's own echoes.
   const bool driving = gMonOn && gMonArm == MON_ARM_LIVE &&
                        MON_MODE_ENABLES(gMonMode) &&
-                       (linkEnableMask() & (1u << gMonSlot)) != 0;
+                       (linkEnableMask() & monLiveMask()) == monLiveMask();
 
   return snprintf(b, cap,
       "{\"on\":%s,\"driving\":%s,\"arming\":%s,\"slot\":%u,\"ret\":%u,"

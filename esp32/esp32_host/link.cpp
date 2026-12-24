@@ -38,6 +38,17 @@ static bool        gGroupIsTemp = false;
 
 static uint16_t gSetVa[LINK_MAX_SLOTS], gSetVb[LINK_MAX_SLOTS], gSetVc[LINK_MAX_SLOTS];
 static bool     gSetOk[LINK_MAX_SLOTS];
+// SETPOINTS SENT AND NOT YET ECHOED, per slot.  A bare "an echo arrived"
+// flag took the echo of an EARLIER setpoint for the latest one: a 0 V rest
+// whose echo landed after the next point's `S` was sent made a refused `S`
+// read as acknowledged, and the run stored the commanded voltage against an
+// output sitting at 0 V (code review, 2026-12-23; replayed by
+// tests/host/tests.cpp).  The slave answers commands in order, so an echo
+// completes the oldest outstanding `S`, and only zero outstanding is an
+// acknowledgment of the latest.  A refused `S` gets no echo and stays
+// outstanding until the next `x`, which comes after everything sent before
+// the `X` was handled - so `x` is where the count is known to be zero again.
+static uint8_t  gSetPend[LINK_MAX_SLOTS];
 
 static uint32_t gGroupSeq    = 0;
 static bool     gGroupOpen   = false;
@@ -254,7 +265,8 @@ static void onSetpointEcho(char *cur) {
   gSetVa[slot] = (uint16_t)va;
   gSetVb[slot] = (uint16_t)vb;
   gSetVc[slot] = (uint16_t)vc;
-  gSetOk[slot] = true;
+  if (gSetPend[slot]) gSetPend[slot]--;
+  gSetOk[slot] = (gSetPend[slot] == 0);
 }
 
 static void onReading(char *cur) {
@@ -360,6 +372,10 @@ static void onSafe(char *cur) {
   gSafeBad  = (uint8_t)bad;
   gSafeSeq++;
   gWave.on  = false;
+  // Every `S` sent before the `X` has been answered or refused by now, and
+  // the safe zeroed every setpoint: nothing is outstanding and nothing set.
+  memset(gSetPend, 0, sizeof(gSetPend));
+  memset(gSetOk, 0, sizeof(gSetOk));
 }
 
 static void onWave(char *cur) {
@@ -490,6 +506,7 @@ void linkBegin(void) {
   memset(gCalOk, 0, sizeof(gCalOk));
   memset(gUnitKnown, 0, sizeof(gUnitKnown));
   memset(gSetOk, 0, sizeof(gSetOk));
+  memset(gSetPend, 0, sizeof(gSetPend));
   gNote[0] = '\0';
 }
 
@@ -670,6 +687,7 @@ bool linkSetpoint(uint8_t slot, float volts, float iSrcA, float iSnkA) {
   if (slot >= LINK_MAX_SLOTS) return false;
   if (isnan(volts) || isnan(iSrcA) || isnan(iSnkA)) return false;
   gSetOk[slot] = false;
+  if (gSetPend[slot] < 255) gSetPend[slot]++;
   char b[80];
   // %.6f on volts: the source step is 0.685 mV and the measure resolution is
   // 2.16 uV, so six places is below anything the hardware can act on and
@@ -747,9 +765,14 @@ bool linkSafeAll(void) {
 // (0 = every output off).  For callers that must answer with the outcome
 // rather than the request, such as POST /api/smu/safe.
 bool linkSafeAllWait(uint32_t waitMs, uint8_t *bad) {
-  const uint32_t seq0 = gSafeSeq;
   if (bad) *bad = 0xFF;
   if (gQuiet) return false;
+  // Take in what has already arrived first, so an unsolicited `x` sitting in
+  // the receive buffer - a lease expiry's - is not read as this one's reply
+  // (code review, 2026-12-23).  One still on the wire can only be ruled out
+  // by the slave echoing a token, which it does not.
+  linkPump();
+  const uint32_t seq0 = gSafeSeq;
   SERIAL_AT.print("X\n");
   const uint32_t t0 = millis();
   while ((uint32_t)(millis() - t0) < waitMs) {
@@ -774,12 +797,14 @@ const LinkReading *linkReading(uint8_t slot) {
 }
 
 bool linkLastSetpointCodes(uint8_t slot, uint16_t *va, uint16_t *vb, uint16_t *vc) {
-  if (slot >= LINK_MAX_SLOTS || !gSetOk[slot]) return false;
+  if (slot >= LINK_MAX_SLOTS || !gSetOk[slot] || gSetPend[slot]) return false;
   if (va) *va = gSetVa[slot];
   if (vb) *vb = gSetVb[slot];
   if (vc) *vc = gSetVc[slot];
   return true;
 }
+
+bool linkSlaveRebootPending(void) { return gRebootFlag; }
 
 bool linkTakeSlaveReboot(void) {
   if (!gRebootFlag) return false;
@@ -815,4 +840,5 @@ bool linkWaveQuery(void) {
 const LinkWave *linkWave(void) { return &gWave; }
 
 uint8_t  linkEnableMask(void)    { return gEnMask; }
+uint8_t  linkSafeUnacked(void)   { return gSafeBad & gEnMask; }
 uint32_t linkSlaveUptimeMs(void) { return gSlaveMs; }

@@ -261,6 +261,10 @@ bool     linkLastSetpointCodes(uint8_t slot, uint16_t *va, uint16_t *vb, uint16_
 // slave is reflashed far more often than the host, so re-seeding on its boot
 // rather than on a schedule is what keeps the two in step.
 bool     linkTakeSlaveReboot(void);
+// The same flag, looked at and left set, for the sequencer: it must fault a
+// run on a reboot before it judges that run's outputs, and the main loop
+// still needs to take the flag afterward.
+bool     linkSlaveRebootPending(void);
 
 // The slave's last log line, for the diagnostics page.  Not parsed.
 const char *linkLastNote(void);
@@ -300,4 +304,7 @@ const LinkWave *linkWave(void);
 // This half survives those resets and therefore answers it instead; see
 // health.h for where the record is kept.
 uint8_t  linkEnableMask(void);
+// Slots the last `x` reported NOT acknowledged safe; they may still be live.
+// Cleared by the next `x` that acknowledges them, and by a reboot.
+uint8_t  linkSafeUnacked(void);
 uint32_t linkSlaveUptimeMs(void);   // the slave's millis() at its last ping
