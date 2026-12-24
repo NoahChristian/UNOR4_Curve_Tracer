@@ -182,4 +182,6 @@ Full list, with rough edges: [`docs/open-items.md`](docs/open-items.md).
 
 ## License
 
-MIT, as the `SPDX-License-Identifier: MIT` line in each source file says.
+The MIT License, named for the Massachusetts Institute of Technology (MIT),
+where it was written, as the `SPDX-License-Identifier: MIT` line in each
+source file says.

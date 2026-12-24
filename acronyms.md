@@ -164,7 +164,7 @@ inconvenient.
 | `KB` | kilobyte, 1024 bytes |
 | `MB` | megabyte, 1024 kilobytes |
 | `MATLAB` | the numerical computing environment |
-| `MIT` | the Massachusetts Institute of Technology license |
+| `MIT` | Massachusetts Institute of Technology; the MIT License is named for it, where it was written |
 | `PC` | personal computer; here, the workstation driving the instrument |
 | `ppm` | parts per million, 10⁻⁶ of the stated quantity |
 | `SAM-BA` | SAM Boot Assistant, Atmel's bootloader protocol |
