@@ -350,7 +350,10 @@ static void ctStreamRun(uint32_t id, bool asJson, uint16_t fromSeq) {
   // is nothing to race with and no reentrancy to protect against.  That is a
   // property of this server, not a general license - an async server would
   // make this a shared-buffer bug instead of a fix.
-  static char line[192];
+  // Room for eight cards: a row grows by about 68 characters per card with
+  // its resistance pair, so 192 held two and would have split a three-card
+  // row into two garbage lines.
+  static char line[768];
   static char out[4096];
   size_t outN = 0;
   bool first = true;
@@ -414,17 +417,26 @@ static void ctStreamRun(uint32_t id, bool asJson, uint16_t fromSeq) {
     // and uses the count, so it reads BOTH shapes: the five-per-card layout
     // written from record 3, and the fixed transistor columns written before
     // it - which are still on this board and still have to render.
-    double f[8 + 5 * CT_MAX_BIND];
+    // EVERY FIELD COUNTED, AN EMPTY ONE AS NaN.  Since record 5 each row
+    // ends with two resistance columns per card, after skew_ms and clamp,
+    // and they are empty where no resistance could be computed.  The parser
+    // used to stop at the first empty field and then judge the row by how
+    // many it had read: a row whose cards all had a resistance came to
+    // 7 + 7n fields, failed the 7 + 5n test, and was dropped - the chart
+    // got 0 of 9 rows on such a run (outside review, 2026-12-23).  Rows with
+    // an empty resistance passed only by accident.  Static, for the stack
+    // reason above.
+    static double f[5 + 7 * CT_MAX_BIND];
     uint8_t nf = 0;
     {
       const char *q = line;
       while (nf < (uint8_t)(sizeof(f) / sizeof(f[0]))) {
         char *end = NULL;
-        f[nf++] = strtod(q, &end);
-        if (!end || end == q) { nf--; break; }
-        q = strchr(end, ',');
-        if (!q) break;
-        q++;
+        const double v = strtod(q, &end);
+        f[nf++] = (end == q) ? NAN : v;
+        const char *comma = strchr(q, ',');
+        if (!comma) break;
+        q = comma + 1;
       }
     }
 
@@ -441,10 +453,14 @@ static void ctStreamRun(uint32_t id, bool asJson, uint16_t fromSeq) {
       cvm[0] = f[5];  cv[0] = f[7];  ci[0] = f[8];   ccard[0] = -1;
       cvm[1] = f[6];  cv[1] = f[9];  ci[1] = f[10];  ccard[1] = -1;
     } else {
-      // 5 common columns + 5 per card + 2 tail.
-      if (nf < 12 || ((nf - 7) % 5) != 0) continue;
-      nch = (uint8_t)((nf - 7) / 5);
-      if (nch > CT_MAX_BIND) continue;
+      // 5 common columns + 5 per card + skew_ms and clamp, then whatever
+      // later records append (the resistance pairs, from record 5).  The
+      // card count comes from the HEADER, so appended columns cannot be
+      // mistaken for cards.  A header with no _vcmd columns cannot happen
+      // in a record of this layout; it falls back to the count the row
+      // implies without a tail.
+      nch = hdrN ? hdrN : (uint8_t)((nf >= 7) ? (nf - 7) / 5 : 0);
+      if (nch == 0 || nch > CT_MAX_BIND || nf < 7 + 5 * nch) continue;
       for (uint8_t k = 0; k < nch; k++) {
         const double *g = &f[5 + 5 * k];
         cvm[k] = g[0]; cv[k] = g[1]; ci[k] = g[2];
@@ -452,11 +468,25 @@ static void ctStreamRun(uint32_t id, bool asJson, uint16_t fromSeq) {
       }
     }
 
+    // An empty voltage or current field would print as nan, which is not
+    // JSON, and one bad token breaks the whole response, not just the row.
+    // Those fields are never empty in a written row; skipping is the guard.
+    {
+      bool hole = isnan(f[0]) || isnan(f[1]) || isnan(f[4]);
+      for (uint8_t k = 0; k < nch; k++) {
+        if (isnan(cvm[k]) || isnan(cv[k]) || isnan(ci[k])) hole = true;
+      }
+      if (hole) continue;
+    }
+
     const unsigned seq   = (unsigned)f[0];
     const unsigned curve = (unsigned)f[1];
     const unsigned long t_ms = (unsigned long)f[4];
-    const unsigned long skew = (unsigned long)f[nf - 2];
-    const unsigned clamp = (unsigned)f[nf - 1];
+    // By position after the card groups, not from the end of the row:
+    // the end moved when the resistance columns were added.
+    const uint8_t tail = legacy ? (uint8_t)(nf - 2) : (uint8_t)(5 + 5 * nch);
+    const unsigned long skew = isnan(f[tail]) ? 0UL : (unsigned long)f[tail];
+    const unsigned clamp = isnan(f[tail + 1]) ? 0U : (unsigned)f[tail + 1];
     if (seq < fromSeq) continue;
 
     char row[128 + 72 * CT_MAX_BIND];
