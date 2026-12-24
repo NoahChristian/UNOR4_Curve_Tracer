@@ -532,6 +532,30 @@ static void monPump(void) {
       s->v2 = (b && b->valid && b->vok) ? b->volts : NAN;
       s->i2 = (b && b->valid && b->iok) ? b->amps  : NAN;
 
+      // A CURRENT OVERRANGE STOPS THE TRACE AT ONCE, as it ends a sweep.  The
+      // converter reads to about 54.9 mA and the highest limit is 40 mA, so
+      // an overrange on a driven card means the limiter is not holding.
+      // Before this the supply went on driving - 16 s in the review's
+      // simulation - and since the reading above became a gap, there was no
+      // longer even an obviously wrong number on screen to see (outside
+      // review, 2026-12-23).  Only in modes that drive: a voltmeter has no
+      // limiter to fail.  The sample is kept, so the gap that caused the
+      // stop stays on the chart beside the reason.
+      if (MON_MODE_ENABLES(gMonMode)) {
+        const bool ovrA = (a->flags & LINK_FLAG_I_OVR) != 0;
+        const bool ovrB = b && b->valid && (b->flags & LINK_FLAG_I_OVR);
+        if (ovrA || ovrB) {
+          gMonHead = (uint16_t)((gMonHead + 1) % MON_CAP);
+          gMonSeq++;
+          char w[96];
+          snprintf(w, sizeof(w),
+                   "stopped: slot %u current overrange; the limiter is not holding",
+                   (unsigned)(ovrA ? gMonSlot : gMonRet));
+          monRefuse(w);
+          return;
+        }
+      }
+
       // Pulled off its commanded voltage means the CURRENT loop took over;
       // still sitting at the command means the voltage loop still has it.
       // Which of those is the good case depends on the mode, and the header
