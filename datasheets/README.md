@@ -173,7 +173,12 @@ the file name given, to reproduce the local set.
 `ventuno-q/`, Ventuno Q (ABX00181):
 
 - `ABX00181-datasheet.pdf` — [source](https://docs.arduino.cc/resources/datasheets/ABX00181-datasheet.pdf)
-- `ABX00181-schematics.pdf` — [source](https://docs.arduino.cc/resources/schematics/ABX00181-schematics.pdf)
+- `ABX00181-schematics.pdf` — the board schematic. PDF page 50 shows how the
+  USB and 7–24 V inputs are switched and joined, and page 26 shows header
+  `VIN`; both are used in the
+  [supply voltage](../docs/host-compatibility-2026-12-18.md#supply-voltage)
+  warning.
+  [Source](https://docs.arduino.cc/resources/schematics/ABX00181-schematics.pdf)
 - `ABX00181-full-pinout.pdf` — [source](https://docs.arduino.cc/resources/pinouts/ABX00181-full-pinout.pdf)
 - `stm32h5f5lj.pdf` — STM32H5F5 datasheet, DS14972 revision 1. The board
   carries the STM32H5F5LJH7Q.

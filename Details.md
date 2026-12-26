@@ -29,6 +29,12 @@ your bench enumerates.
 - A 12 V supply on the barrel jack, **in addition to** Universal Serial Bus
   (USB) power. The analog stage needs the barrel supply; USB alone brings the
   digital side up and leaves every measurement wrong.
+
+  > **Warning: never use a 24 V supply with an EasySMU fitted.** The UNO R4
+  > WiFi accepts up to 24 V, but it passes its input straight to every
+  > EasySMU, whose LTC3265 has an absolute maximum of **18 V** (16 V
+  > operating). 24 V will damage the boards. See
+  > [supply voltage](docs/host-compatibility-2026-12-18.md#supply-voltage).
 - A device under test (DUT), and some way to hold it.
 
 **On the workstation**
